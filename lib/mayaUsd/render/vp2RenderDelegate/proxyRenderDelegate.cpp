@@ -19,6 +19,7 @@
 #include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
+#include "selectionProfiler.h"
 #include "tokens.h"
 #include "usdProducer.h"
 
@@ -1186,6 +1187,7 @@ void ProxyRenderDelegate::_Execute(const MHWRender::MFrameContext& frameContext)
         _globalListAdjustment = GetListAdjustment();
         _selectionKind = GetSelectionKind();
         _pointInstancesPickMode = GetPointInstancesPickMode();
+        HdVP2SelectionProfiler::BeginSelectionPass(this);
         // The getInstancedSelectionPath caches below are only valid within a
         // single selection pass, so reset them at the start of each pass.
         _instancePathBatchCache.clear();
@@ -1426,6 +1428,7 @@ void ProxyRenderDelegate::update(MSubSceneContainer& container, const MFrameCont
 
     _currentFrameContext = nullptr;
     param->EndUpdate();
+    HdVP2SelectionProfiler::EndUpdate(this);
 }
 
 MDagPath ProxyRenderDelegate::GetProxyShapeDagPath() const
@@ -1460,11 +1463,15 @@ SdfPath ProxyRenderDelegate::GetScenePrimPath(
     int                 instanceIndex,
     HdInstancerContext* instancerContext) const
 {
+    HdVP2SelectionProfiler::PathResolution selectionProfilerPath(
+        HdVP2SelectionProfiler::kPathSingle);
     return _producer->GetScenePrimPath(rprimId, instanceIndex, instancerContext);
 }
 #else
 SdfPath ProxyRenderDelegate::GetScenePrimPath(const SdfPath& rprimId, int instanceIndex) const
 {
+    HdVP2SelectionProfiler::PathResolution selectionProfilerPath(
+        HdVP2SelectionProfiler::kPathSingle);
     return _producer->GetScenePrimPath(rprimId, instanceIndex, nullptr);
 }
 #endif
@@ -1488,6 +1495,8 @@ SdfPathVector ProxyRenderDelegate::GetScenePrimPaths(
     const SdfPath&   rprimId,
     std::vector<int> instanceIndexes) const
 {
+    HdVP2SelectionProfiler::PathResolution selectionProfilerPaths(
+        HdVP2SelectionProfiler::kPathBatch);
     return _producer->GetScenePrimPaths(rprimId, instanceIndexes);
 }
 
@@ -1497,6 +1506,8 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
     const MHWRender::MIntersection& intersection,
     MDagPath&                       dagPath) const
 {
+    HdVP2SelectionProfiler::PickHit selectionProfilerHit(this);
+
     // When point snapping, only the point position matters, so return the DAG path and avoid the
     // UFE global selection list to be updated.
     if (pointSnappingActive()) {
@@ -1613,6 +1624,7 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
     const TfToken&                   selectionKind = _selectionKind;
     const UsdPointInstancesPickMode& pointInstancesPickMode = _pointInstancesPickMode;
 
+    selectionProfilerHit.Mark(HdVP2SelectionProfiler::kPickPrim);
     UsdPrim prim = _proxyShapeData->UsdStage()->GetPrimAtPath(usdPath);
     // topLevelPath is only set for point instancing; skip the lookup when empty
     // rather than paying GetPrimAtPath(SdfPath()) on every hit.
@@ -1693,6 +1705,7 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
         return true;
     }
 
+    selectionProfilerHit.Mark(HdVP2SelectionProfiler::kPickUfe);
     const Ufe::PathSegment pathSegment = UsdUfe::usdPathToUfePathSegment(usdPath, instanceIndex);
     auto si = Ufe::Hierarchy::createItem(_proxyShapeData->ProxyShape()->ufePath() + pathSegment);
     if (!si) {
@@ -1714,6 +1727,8 @@ bool ProxyRenderDelegate::updateUfeIdentifiers(
 {
 
     if (MayaUsdCustomData::ItemDataDirty(renderItem)) {
+        HdVP2SelectionProfiler::Scope selectionProfilerScope(
+            this, HdVP2SelectionProfiler::kUfeIdentifiers);
         // Set the custom data clean right away, incase we get a re-entrant call into
         // updateUfeIdentifiers.
         MayaUsdCustomData::ItemDataDirty(renderItem, false);
@@ -1962,6 +1977,8 @@ void ProxyRenderDelegate::ColorManagementRefresh()
 //! \brief  Populate lead and active selection for Rprims under the proxy shape.
 void ProxyRenderDelegate::_PopulateSelection()
 {
+    HdVP2SelectionProfiler::Scope selectionProfilerScope(this, HdVP2SelectionProfiler::kPopulate);
+
     if (_proxyShapeData->ProxyShape() == nullptr) {
         return;
     }
@@ -1976,6 +1993,7 @@ void ProxyRenderDelegate::_PopulateSelection()
 
     const auto proxyPath = _proxyShapeData->ProxyShape()->ufePath();
     const auto globalSelection = Ufe::GlobalSelection::get();
+    HdVP2SelectionProfiler::CountUfeItems(this, globalSelection->size());
 
     // Populate lead selection from the last item in UFE global selection.
     auto it = globalSelection->crbegin();
@@ -1996,6 +2014,9 @@ void ProxyRenderDelegate::_PopulateSelection()
  */
 void ProxyRenderDelegate::_UpdateSelectionStates(bool dirtyAllRprims)
 {
+    HdVP2SelectionProfiler::Scope selectionProfilerScope(
+        this, HdVP2SelectionProfiler::kUpdate, _proxyShapeData->ProxyDagPath().partialPathName());
+
     const MHWRender::DisplayStatus previousStatus = _displayStatus;
     _displayStatus = MHWRender::MGeometryUtilities::displayStatus(_proxyShapeData->ProxyDagPath());
 
@@ -2049,6 +2070,7 @@ void ProxyRenderDelegate::_UpdateSelectionStates(bool dirtyAllRprims)
 
         // now that the appropriate prims have been marked dirty trigger
         // a sync so that they all update.
+        HdVP2SelectionProfiler::Scope selectionProfilerSync(this, HdVP2SelectionProfiler::kSync);
         HdRprimCollection collection(HdTokens->geometry, _defaultCollection->GetReprSelector());
         collection.SetRootPaths(rootPaths);
         _taskController->SetCollection(collection);
