@@ -22,6 +22,7 @@
                 "UsdShadeMaterial",
                 "UsdSkelRoot",
                 "UsdSkelSkeleton",
+                "UsdVolParticleField3DGaussianSplat",
                 "MayaUsd_SchemasALMayaReference",
                 "MayaUsd_SchemasMayaReference"
               ]
@@ -35,6 +36,7 @@
             },
             "PrimWriter": {
               "providesTranslator": [
+                "aiGaussianSplat",
                 "areaLight",
                 "camera",
                 "directionalLight",

@@ -17,6 +17,7 @@ set(TEST_SCRIPT_FILES
     testUsdExportFileFormat.py
     testUsdExportFilterTypes.py
     testUsdExportFrameOffset.py
+    testUsdExportGaussianSplat.py
     testUsdExportGeomSubset.py
     testUsdExportInstances.py
     testUsdExportLayerAttributes.py
@@ -73,6 +74,7 @@ set(TEST_SCRIPT_FILES
     testUsdImportColorSets.py
     testUsdImportDisplacement.py
     testUsdImportExportScope.py
+    testUsdImportGaussianSplat.py
     testUsdImportExportTypelessDefs.py
 
     # To investigate: following test asserts in TDNshapeEditorManager.cpp, but
