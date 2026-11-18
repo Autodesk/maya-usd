@@ -15,7 +15,6 @@
 # limitations under the License.
 #
 
-import atexit
 import math
 import os
 import struct
@@ -31,31 +30,18 @@ from pxr import Vt
 
 import fixturesUtils
 
-# mtoa's Arnold runtime and mayaUsd's usdUfe module interact badly during normal process
-# teardown on hosts with mtoa installed: a SIGSEGV happens in a static destructor well
-# after every test has already reported its result. Track pass/fail ourselves and, once
-# mtoa has been loaded, force-exit before that teardown runs instead of letting ctest see
-# a false failure.
-_testsFailed = False
-
-def _recordFailure(origMethod):
-    def wrapper(self, *args, **kwargs):
-        global _testsFailed
-        _testsFailed = True
-        return origMethod(self, *args, **kwargs)
-    return wrapper
-
-unittest.TestResult.addFailure = _recordFailure(unittest.TestResult.addFailure)
-unittest.TestResult.addError = _recordFailure(unittest.TestResult.addError)
-
-def _forceExit():
-    os._exit(1 if _testsFailed else 0)
-
 # Exactly representable in half precision, so float and half inputs give the same result.
 _POSITIONS = [(0.0, 0.0, 0.0), (1.0, 2.0, 3.0), (-0.5, 0.25, -4.0)]
 
 _SAMPLES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'testSamples', '3dgs')
+
+def _hasGaussianSplatNode():
+    try:
+        return cmds.attributeQuery('fileName', type='gaussianSplat', exists=True)
+    except RuntimeError:
+        # The node type is not known to this Maya.
+        return False
 
 def _readPlyVertices(plyPath):
     """Returns (propertyNames, vertices) of a binary .ply file with only float properties."""
@@ -86,21 +72,9 @@ class testUsdImportGaussianSplat(unittest.TestCase):
         fixturesUtils.setUpClass(__file__)
         cls._outputDir = os.path.abspath('.')
 
-        cls._hasMtoaGaussianSplat = False
-        try:
-            cmds.loadPlugin('mtoa', quiet=True)
-        except RuntimeError:
-            pass
-        else:
-            if cmds.pluginInfo('mtoa', query=True, loaded=True):
-                cls._hasMtoaGaussianSplat = cmds.attributeQuery(
-                    'filename', type='aiGaussianSplat', exists=True)
-                if cls._hasMtoaGaussianSplat:
-                    atexit.register(_forceExit)
-
     def setUp(self):
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
+        if not _hasGaussianSplatNode():
+            self.skipTest("the gaussianSplat node is not available")
         cmds.file(new=True, force=True)
         cmds.workspace(self._outputDir, openWorkspace=True)
 
@@ -144,37 +118,29 @@ class testUsdImportGaussianSplat(unittest.TestCase):
                     self.assertEqual(vertex['f_dc_%d' % i], 0.0)
                 self.assertFalse([n for n in vertex if n.startswith('f_rest_')])
 
-    def _importSplatWithColorSpace(self, name, colorSpace):
-        usdFile = self._createSplatStage(name)
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportSetsLoadOptions(self):
+        """The node loads the .ply as written: no preset conversion, up axis or unit change."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_LoadOptions.usda")
+        node, _ = self._importSingleSplat(usdFile)
+        self.assertEqual(cmds.getAttr(node + '.preset'), 1)  # Postshot
+        self.assertEqual(cmds.getAttr(node + '.sourceUpAxis'), 1)  # +Y
+        self.assertEqual(cmds.getAttr(node + '.fileUnits'), 1)  # cm
+        for name in ('pointEditIndices', 'pointEditOffsets'):
+            self.assertFalse(cmds.getAttr(node + '.' + name))
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportWithColorSpace(self):
+        """The node has no color space: a radiance color space is ignored, the import works."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_ColorSpace.usda")
         stage = Usd.Stage.Open(usdFile)
         splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
-        splat.GetRadianceSphericalHarmonicsCoefficientsAttr().SetColorSpace(colorSpace)
+        splat.GetRadianceSphericalHarmonicsCoefficientsAttr().SetColorSpace('lin_rec709')
         stage.GetRootLayer().Save()
-        node, _ = self._importSingleSplat(usdFile)
-        return node
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportKnownColorSpace(self):
-        """A color space known to Maya is set on the node."""
-        mayaSpaces = cmds.colorManagementPrefs(query=True, inputSpaceNames=True)
-        self.assertTrue(mayaSpaces)
-        node = self._importSplatWithColorSpace(
-            "UsdImportGaussianSplatTest_KnownColorSpace.usda", mayaSpaces[-1])
-        self.assertEqual(cmds.getAttr(node + '.inputColorSpace'), mayaSpaces[-1])
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportUnknownColorSpace(self):
-        """An unknown color space is ignored and the node keeps its default."""
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_DefaultColorSpace.usda")
-        cmds.usdImport(file=usdFile, primPath='/')
-        defaultSpace = cmds.getAttr(cmds.ls(type='aiGaussianSplat')[0] + '.inputColorSpace')
-
-        cmds.file(new=True, force=True)
-        node = self._importSplatWithColorSpace(
-            "UsdImportGaussianSplatTest_UnknownColorSpace.usda", 'notARealColorSpace')
-        self.assertEqual(cmds.getAttr(node + '.inputColorSpace'), defaultSpace)
+        _, plyPath = self._importSingleSplat(usdFile)
+        self._assertPly(plyPath, 0)
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
@@ -194,7 +160,7 @@ class testUsdImportGaussianSplat(unittest.TestCase):
             cmds.workspace(fileRule=['diskCache', originalRule or 'data'])
             os.remove(blocker)
 
-        self.assertEqual(cmds.ls(type='aiGaussianSplat'), [])
+        self.assertEqual(cmds.ls(type='gaussianSplat'), [])
         self.assertFalse(cmds.objExists('Splat'))
 
     def _assertWorldMatrixMatchesUsd(self, usdFile, usdPrimPath, mayaTransform):
@@ -273,9 +239,9 @@ class testUsdImportGaussianSplat(unittest.TestCase):
 
     def _importSingleSplat(self, usdFile):
         cmds.usdImport(file=usdFile, primPath='/')
-        nodes = cmds.ls(type='aiGaussianSplat', long=True)
+        nodes = cmds.ls(type='gaussianSplat', long=True)
         self.assertEqual(len(nodes), 1)
-        plyPath = cmds.getAttr(nodes[0] + '.filename')
+        plyPath = cmds.getAttr(nodes[0] + '.fileName')
         self.assertTrue(os.path.isabs(plyPath))
         self.assertTrue(os.path.isfile(plyPath))
         return nodes[0], plyPath

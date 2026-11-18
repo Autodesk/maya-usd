@@ -13,12 +13,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
+#include "gaussianSplatPointEdits.h"
+
 #include <mayaUsd/fileio/primReaderRegistry.h>
 #include <mayaUsd/fileio/translators/translatorUtil.h>
 #include <mayaUsd/fileio/utils/gaussianSplatPly.h>
 #include <mayaUsd/undo/OpUndoItems.h>
 #include <mayaUsd/utils/util.h>
-#include <mayaUsd/utils/utilFileSystem.h>
+
+#include <usdUfe/utils/fileSystem.h>
 
 #include <pxr/base/gf/quatf.h>
 #include <pxr/base/gf/quath.h>
@@ -33,7 +36,6 @@
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/attribute.h>
-#include <pxr/usd/usd/colorSpaceAPI.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/timeCode.h>
@@ -46,36 +48,29 @@
 #include <maya/MObject.h>
 #include <maya/MPlug.h>
 #include <maya/MString.h>
-#include <maya/MStringArray.h>
 #include <maya/MTypeId.h>
-
-#ifdef UFE_HAS_COLOR_MANAGEMENT_HANDLER
-#include <mayaUsd/ufe/Global.h>
-
-#include <ufe/colorManagementHandler.h>
-#endif
 
 #include <ghc/fs_std.hpp>
 
-#include <algorithm>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace MAYAUSD_NS_DEF {
 
 namespace {
 
-// Names of the mtoa aiGaussianSplat node and attributes.
-namespace GaussianSplatMayaNames {
-constexpr const char* kNodeType = "aiGaussianSplat";
-constexpr const char* kFilenameAttr = "filename";
-constexpr const char* kInputColorSpaceAttr = "inputColorSpace";
-} // namespace GaussianSplatMayaNames
+// Load options that make the node load the .ply written by saveSplatPly() unchanged: the
+// preset that matches its conventions (log scale, logit opacity, raw SH), +Y up so that no up
+// axis conversion is done, and centimeters, which the node does not scale.
+constexpr short kPresetPostshot = 1;
+constexpr short kUpAxisPosY = 1;
+constexpr short kFileUnitsCentimeters = 1;
 
 const char* const _kShapeNameSuffix = "Shape";
 
-bool isArnoldGaussianSplatNodeAvailable()
+bool isGaussianSplatNodeAvailable()
 {
     MNodeClass nodeClass(GaussianSplatMayaNames::kNodeType);
     return nodeClass.typeId() != MTypeId();
@@ -207,31 +202,6 @@ bool fillSplatCloud(
     return true;
 }
 
-// Maps a USD color space name to the name of a color space known to Maya, or returns an empty
-// string if there is none.
-std::string getMayaColorSpace(const PXR_NS::TfToken& usdColorSpace)
-{
-    const std::string& name = usdColorSpace.GetString();
-
-#ifdef UFE_HAS_COLOR_MANAGEMENT_HANDLER
-    // The handler recognizes OCIO names and aliases, including the standard USD names.
-    if (const auto cmHandler
-        = Ufe::ColorManagementHandler::colorManagementHandler(MayaUsd::ufe::getMayaRunTimeId())) {
-        if (cmHandler->isKnownColorSpace(name)) {
-            return cmHandler->getCanonicalName(name);
-        }
-    }
-#endif
-
-    MStringArray mayaSpaces;
-    MGlobal::executeCommand("colorManagementPrefs -q -inputSpaceNames", mayaSpaces);
-    const bool isKnownToMaya
-        = std::any_of(mayaSpaces.begin(), mayaSpaces.end(), [&](const MString& mayaSpace) {
-              return name == mayaSpace.asChar();
-          });
-    return isKnownToMaya ? name : std::string();
-}
-
 // The .ply goes in the Maya workspace "diskCache" file rule folder, falling back to "data":
 //     <workspace>/<diskCache rule>/<usdStem>_<primPath>.ply
 // A suffix is added to get a unique name. This only builds the path: it creates nothing on disk.
@@ -260,7 +230,7 @@ std::string getSplatPlyPath(const PXR_NS::UsdPrim& prim, fs::filesystem::path* d
 
     const std::string baseName
         = stem + PXR_NS::TfStringReplace(prim.GetPath().GetString(), "/", "_");
-    return PXR_NS::UsdMayaUtilFileSystem::ensureUniqueFileName(
+    return UsdUfe::FileSystem::ensureUniqueFileName(
         (*dataDir / (baseName + ".ply")).generic_string());
 }
 
@@ -296,9 +266,9 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
     const UsdPrim& prim = args.GetUsdPrim();
     const SdfPath  primPath = prim.GetPath();
 
-    if (!MayaUsd::isArnoldGaussianSplatNodeAvailable()) {
+    if (!MayaUsd::isGaussianSplatNodeAvailable()) {
         TF_WARN(
-            "%s: the %s node type is not available (is mtoa loaded?); skipping.",
+            "%s: the %s node type is not available in this version of Maya; skipping.",
             primPath.GetText(),
             MayaUsd::GaussianSplatMayaNames::kNodeType);
         return false;
@@ -317,8 +287,8 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
         return false;
     }
 
-    // Write the .ply first so that no node is left behind if it cannot be written. The Arnold node
-    // can only load its data from a file, so the splats have to be saved to disk.
+    // Write the .ply first so that no node is left behind if it cannot be written. The node can
+    // only load its data from a file, so the splats have to be saved to disk.
     fs::filesystem::path dataDir;
     const std::string    plyPath = MayaUsd::getSplatPlyPath(prim, &dataDir);
     std::string          errorMsg;
@@ -350,38 +320,31 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
     CHECK_MSTATUS_AND_RETURN(status, false);
     context.RegisterNewMayaNode(primPath.AppendChild(TfToken(shapeName)).GetString(), shapeObj);
 
-    MPlug filenamePlug
-        = depFn.findPlug(MayaUsd::GaussianSplatMayaNames::kFilenameAttr, true, &status);
+    const std::pair<const char*, short> loadOptions[] = {
+        { MayaUsd::GaussianSplatMayaNames::kPresetAttr, MayaUsd::kPresetPostshot },
+        { MayaUsd::GaussianSplatMayaNames::kSourceUpAxisAttr, MayaUsd::kUpAxisPosY },
+        { MayaUsd::GaussianSplatMayaNames::kFileUnitsAttr, MayaUsd::kFileUnitsCentimeters },
+    };
+    for (const auto& option : loadOptions) {
+        MPlug plug = depFn.findPlug(option.first, true, &status);
+        CHECK_MSTATUS_AND_RETURN(status, false);
+        status = plug.setShort(option.second);
+        CHECK_MSTATUS_AND_RETURN(status, false);
+    }
+
+    // Set the file last, so that the node loads it only once, with the options above.
+    MPlug fileNamePlug
+        = depFn.findPlug(MayaUsd::GaussianSplatMayaNames::kFileNameAttr, true, &status);
     CHECK_MSTATUS_AND_RETURN(status, false);
-    status = filenamePlug.setString(plyPath.c_str());
+    status = fileNamePlug.setString(plyPath.c_str());
     CHECK_MSTATUS_AND_RETURN(status, false);
 
-    // The node has its own input color space, which we set from the color space of the
-    // radiance attribute.
-    const TfToken usdColorSpace
-        = radianceAttr ? UsdColorSpaceAPI::ComputeColorSpaceName(radianceAttr) : TfToken();
-    if (!usdColorSpace.IsEmpty()) {
-        const std::string mayaColorSpace = MayaUsd::getMayaColorSpace(usdColorSpace);
-        if (mayaColorSpace.empty()) {
-            TF_WARN(
-                "%s: color space '%s' is not recognized by Maya; using the node default.",
-                primPath.GetText(),
-                usdColorSpace.GetText());
-        } else {
-            MPlug colorSpacePlug = depFn.findPlug(
-                MayaUsd::GaussianSplatMayaNames::kInputColorSpaceAttr, true, &status);
-            if (status == MS::kSuccess && !colorSpacePlug.isNull()) {
-                status = colorSpacePlug.setString(mayaColorSpace.c_str());
-            }
-            if (status != MS::kSuccess) {
-                TF_WARN(
-                    "%s: could not set %s to '%s': %s",
-                    primPath.GetText(),
-                    MayaUsd::GaussianSplatMayaNames::kInputColorSpaceAttr,
-                    mayaColorSpace.c_str(),
-                    status.errorString().asChar());
-            }
-        }
+    // The node has no color space attribute, so the color space of the radiance is lost.
+    if (radianceAttr && radianceAttr.HasColorSpace()) {
+        TF_WARN(
+            "%s: the color space of the radiance is not supported by the %s node and is ignored.",
+            primPath.GetText(),
+            MayaUsd::GaussianSplatMayaNames::kNodeType);
     }
 
     return true;

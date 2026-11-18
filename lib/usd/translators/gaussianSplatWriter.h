@@ -30,8 +30,12 @@
 
 namespace MAYAUSD_NS_DEF {
 
-/// Exports an mtoa aiGaussianSplat node as a UsdVolParticleField3DGaussianSplat prim by
-/// reading the splat cloud directly from the node's .ply file.
+/// Exports a Maya gaussianSplat node as a UsdVolParticleField3DGaussianSplat prim.
+///
+/// The node's splats can only be read from its .ply file, which is not done, so only the prim
+/// type is defined. The point edits made in Maya are authored as sparse array edits by the
+/// GaussianSplatUpdater when an edited USD prim is merged back, since that is the only case
+/// where the base arrays they apply to exist.
 class GaussianSplatWriter : public PXR_NS::UsdMayaPrimWriter
 {
 public:
@@ -44,11 +48,8 @@ public:
 
     bool ExportsGprims() const override { return true; }
 
-    // MtoA registers a generic ArnoldDagWriter fallback for every Arnold DAG node type it
-    // doesn't explicitly ignore, including aiGaussianSplat. That writer and this one both
-    // target the same Maya type, so this one must claim Supported to win the
-    // UsdMayaPrimWriterRegistry tie-break deterministically instead of depending on
-    // registration order.
+    // Claims Supported so that this writer wins over any fallback writer registered for the same
+    // Maya type, instead of depending on registration order.
     static ContextSupport
     CanExport(const PXR_NS::UsdMayaJobExportArgs& exportArgs, const MObject& exportObj);
 };

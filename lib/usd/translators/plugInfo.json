@@ -30,17 +30,18 @@
             "PrimUpdater": {
               "providesTranslator": [
                 "UsdShadeMaterial",
+                "UsdVolParticleField3DGaussianSplat",
                 "MayaUsd_SchemasALMayaReference",
                 "MayaUsd_SchemasMayaReference"
               ]
             },
             "PrimWriter": {
               "providesTranslator": [
-                "aiGaussianSplat",
                 "areaLight",
                 "camera",
                 "directionalLight",
                 "file",
+                "gaussianSplat",
                 "instancer",
                 "joint",
                 "locator",

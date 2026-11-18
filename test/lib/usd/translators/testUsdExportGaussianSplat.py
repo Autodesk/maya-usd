@@ -15,198 +15,219 @@
 # limitations under the License.
 #
 
-import atexit
+import math
 import os
 import unittest
 
 from maya import cmds
+from maya.api import OpenMaya as om
 
+from pxr import Gf
+from pxr import Sdf
 from pxr import Usd
 from pxr import UsdVol
+from pxr import Vt
 
 import fixturesUtils
+import mayaUsd.lib
+import mayaUtils
 
-# mtoa's Arnold runtime and mayaUsd's usdUfe module interact badly during normal process
-# teardown on hosts with mtoa installed: a SIGSEGV happens in a static destructor well
-# after every test has already reported its result. Track pass/fail ourselves and, once
-# mtoa has been loaded, force-exit before that teardown runs instead of letting ctest see
-# a false failure.
-_testsFailed = False
+_POSITIONS = [(0.0, 0.0, 0.0), (1.0, 2.0, 3.0), (-0.5, 0.25, -4.0), (2.0, -1.0, 0.5)]
+_SCALE = (0.5, 0.25, 2.0)
+_ORIENTATION = Gf.Quatf(1.0)
 
-def _recordFailure(origMethod):
-    def wrapper(self, *args, **kwargs):
-        global _testsFailed
-        _testsFailed = True
-        return origMethod(self, *args, **kwargs)
-    return wrapper
+def _hasGaussianSplatNode():
+    try:
+        return cmds.attributeQuery('fileName', type='gaussianSplat', exists=True)
+    except RuntimeError:
+        # The node type is not known to this Maya.
+        return False
 
-unittest.TestResult.addFailure = _recordFailure(unittest.TestResult.addFailure)
-unittest.TestResult.addError = _recordFailure(unittest.TestResult.addError)
+def _setVectors(depFn, name, vectors):
+    data = om.MFnFloatVectorArrayData().create(
+        om.MFloatVectorArray([om.MFloatVector(*v) for v in vectors]))
+    depFn.findPlug(name, True).setMObject(data)
 
-def _forceExit():
-    os._exit(1 if _testsFailed else 0)
+def _setPointEdits(node, indices, offsets=(), rotations=(), scales=()):
+    sel = om.MSelectionList()
+    sel.add(node)
+    depFn = om.MFnDependencyNode(sel.getDependNode(0))
+    depFn.findPlug('pointEditIndices', True).setMObject(
+        om.MFnIntArrayData().create(om.MIntArray(list(indices))))
+    _setVectors(depFn, 'pointEditOffsets', offsets)
+    _setVectors(depFn, 'pointEditRotations', rotations)
+    _setVectors(depFn, 'pointEditScales', scales)
 
 class testUsdExportGaussianSplat(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        inputPath = fixturesUtils.setUpClass(__file__)
+        fixturesUtils.setUpClass(__file__)
+        cls._outputDir = os.path.abspath('.')
 
-        cls._plyDir = os.path.join(
-            inputPath, os.pardir, os.pardir, os.pardir, "testSamples", "3dgs", "ply")
-
-        cls._hasMtoaGaussianSplat = False
-        try:
-            cmds.loadPlugin('mtoa', quiet=True)
-        except RuntimeError:
-            pass
-        else:
-            if cmds.pluginInfo('mtoa', query=True, loaded=True):
-                cls._hasMtoaGaussianSplat = cmds.attributeQuery(
-                    'filename', type='aiGaussianSplat', exists=True)
-                if cls._hasMtoaGaussianSplat:
-                    atexit.register(_forceExit)
-
-    def _assertSplatCounts(self, prim, count, degree):
-        self.assertTrue(prim)
-        self.assertEqual(len(prim.GetPositionsAttr().Get()), count)
-        self.assertEqual(len(prim.GetScalesAttr().Get()), count)
-        self.assertEqual(len(prim.GetOrientationsAttr().Get()), count)
-        self.assertEqual(len(prim.GetOpacitiesAttr().Get()), count)
-        self.assertEqual(prim.GetRadianceSphericalHarmonicsDegreeAttr().Get(), degree)
-        self.assertEqual(
-            len(prim.GetRadianceSphericalHarmonicsCoefficientsAttr().Get()),
-            count * (degree + 1) ** 2)
-        self.assertEqual(len(prim.GetExtentAttr().Get()), 2)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testExportDegree0(self):
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
-
+    def setUp(self):
+        if not _hasGaussianSplatNode():
+            self.skipTest("the gaussianSplat node is not available")
         cmds.file(new=True, force=True)
+        cmds.workspace(self._outputDir, openWorkspace=True)
 
-        node = cmds.createNode('aiGaussianSplat')
-        plyPath = os.path.join(self._plyDir, "tennisball_degree0_ascii_10.ply")
-        cmds.setAttr(node + '.filename', plyPath, type='string')
-        transform = cmds.listRelatives(node, parent=True)[0]
-
-        usdFile = os.path.abspath("UsdExportGaussianSplatTest_Degree0.usda")
-        cmds.usdExport(mergeTransformAndShape=True, file=usdFile,
-            shadingMode='none')
-
-        stage = Usd.Stage.Open(usdFile)
-        prim = UsdVol.ParticleField3DGaussianSplat.Get(stage, '/' + transform)
-        self._assertSplatCounts(prim, 10, 0)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testExportDegree1(self):
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
-
-        cmds.file(new=True, force=True)
-
-        node = cmds.createNode('aiGaussianSplat')
-        plyPath = os.path.join(self._plyDir, "tennisball_degree1_ascii_10.ply")
-        cmds.setAttr(node + '.filename', plyPath, type='string')
-        transform = cmds.listRelatives(node, parent=True)[0]
-
-        usdFile = os.path.abspath("UsdExportGaussianSplatTest_Degree1.usda")
-        cmds.usdExport(mergeTransformAndShape=True, file=usdFile,
-            shadingMode='none')
-
-        stage = Usd.Stage.Open(usdFile)
-        prim = UsdVol.ParticleField3DGaussianSplat.Get(stage, '/' + transform)
-        self._assertSplatCounts(prim, 10, 1)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testExportDegree3IsAuthored(self):
+    def _createStage(self, name):
         """
-        Degree 3 is the schema fallback, but it must still be authored: Hydra ignores the
-        SH coefficients (every splat renders grey) when the degree is not authored.
+        A splat prim with base arrays in a base layer, under an empty layer that is the edit
+        target, like a shot layer over an asset.
         """
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
+        baseFile = os.path.join(self._outputDir, name + '_base.usda')
+        base = Sdf.Layer.CreateNew(baseFile)
+        stage = Usd.Stage.Open(base)
+        splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, '/Splat')
+        count = len(_POSITIONS)
+        splat.CreatePositionsAttr(Vt.Vec3fArray(_POSITIONS))
+        splat.CreateScalesAttr(Vt.Vec3fArray([_SCALE] * count))
+        splat.CreateOrientationsAttr(Vt.QuatfArray([_ORIENTATION] * count))
+        splat.CreateOpacitiesAttr(Vt.FloatArray([0.5] * count))
+        splat.CreateRadianceSphericalHarmonicsCoefficientsAttr(
+            Vt.Vec3fArray([(0.5, 0.25, -0.5)] * count))
+        splat.CreateRadianceSphericalHarmonicsDegreeAttr(0)
+        base.Save()
 
-        cmds.file(new=True, force=True)
+        topFile = os.path.join(self._outputDir, name + '.usda')
+        top = Sdf.Layer.CreateNew(topFile)
+        top.subLayerPaths.append(os.path.basename(baseFile))
+        top.Save()
 
-        node = cmds.createNode('aiGaussianSplat')
-        plyPath = os.path.join(self._plyDir, "tennisball_degree3_binary_10.ply")
-        cmds.setAttr(node + '.filename', plyPath, type='string')
-        transform = cmds.listRelatives(node, parent=True)[0]
+        proxyShape, stage = mayaUtils.createProxyFromFile(topFile)
+        stage.SetEditTarget(stage.GetRootLayer())
+        return proxyShape, stage
 
-        usdFile = os.path.abspath("UsdExportGaussianSplatTest_Degree3.usda")
-        cmds.usdExport(mergeTransformAndShape=True, file=usdFile, shadingMode='none')
+    def _editAsMaya(self, proxyShape):
+        ufePath = proxyShape + ',/Splat'
+        with mayaUsd.lib.OpUndoItemList():
+            self.assertTrue(mayaUsd.lib.PrimUpdaterManager.editAsMaya(ufePath))
+        nodes = cmds.ls(type='gaussianSplat', long=True)
+        self.assertEqual(len(nodes), 1)
+        return nodes[0]
 
-        stage = Usd.Stage.Open(usdFile)
-        prim = UsdVol.ParticleField3DGaussianSplat.Get(stage, '/' + transform)
-        self._assertSplatCounts(prim, 10, 3)
-        self.assertTrue(
-            prim.GetRadianceSphericalHarmonicsDegreeAttr().HasAuthoredValue())
+    def _mergeToUsd(self, node):
+        transform = cmds.listRelatives(node, parent=True, fullPath=True)[0]
+        with mayaUsd.lib.OpUndoItemList():
+            self.assertTrue(mayaUsd.lib.PrimUpdaterManager.mergeToUsd(transform))
+
+    def _attrSpec(self, stage, name):
+        return stage.GetRootLayer().GetAttributeAtPath('/Splat.' + name)
+
+    def _assertVec3(self, actual, expected):
+        for a, e in zip(actual, expected):
+            self.assertAlmostEqual(a, e, places=5)
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testExportValues(self):
-        """The first splat of the .ply fixture is exported with the right values."""
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
+    def testMergeAuthorsSparseEdits(self):
+        """The point edits are authored as sparse array edits over the base arrays."""
+        proxyShape, stage = self._createStage('UsdExportGaussianSplatTest_Edits')
+        node = self._editAsMaya(proxyShape)
 
-        cmds.file(new=True, force=True)
+        angle = math.pi / 2.0
+        _setPointEdits(node, [1, 3],
+            offsets=[(10.0, 0.0, 0.0), (0.0, -1.0, 2.0)],
+            rotations=[(0.0, angle, 0.0)],
+            scales=[(2.0, 4.0, 0.5), (1.0, 1.0, 3.0)])
+        self._mergeToUsd(node)
 
-        node = cmds.createNode('aiGaussianSplat')
-        plyPath = os.path.join(self._plyDir, "tennisball_degree0_ascii_10.ply")
-        cmds.setAttr(node + '.filename', plyPath, type='string')
+        for name, editType in (('positions', Vt.Vec3fArrayEdit),
+                               ('orientations', Vt.QuatfArrayEdit),
+                               ('scales', Vt.Vec3fArrayEdit)):
+            spec = self._attrSpec(stage, name)
+            self.assertTrue(spec, name)
+            self.assertIsInstance(spec.default, editType, name)
+
+        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
+        positions = splat.GetPositionsAttr().Get()
+        scales = splat.GetScalesAttr().Get()
+        orientations = splat.GetOrientationsAttr().Get()
+        self.assertEqual(len(positions), len(_POSITIONS))
+
+        # Edited splats get the final values, the others are untouched.
+        self._assertVec3(positions[1], (11.0, 2.0, 3.0))
+        self._assertVec3(positions[3], (2.0, -2.0, 2.5))
+        for i in (0, 2):
+            self._assertVec3(positions[i], _POSITIONS[i])
+            self._assertVec3(scales[i], _SCALE)
+            self.assertEqual(orientations[i], _ORIENTATION)
+        self._assertVec3(scales[1], (1.0, 1.0, 1.0))
+        self._assertVec3(scales[3], (0.5, 0.25, 6.0))
+
+        # A quarter turn around Y on splat 1; splat 3 has no rotation edit.
+        expected = Gf.Quatf(math.cos(angle / 2.0), 0.0, math.sin(angle / 2.0), 0.0)
+        self.assertAlmostEqual(orientations[1].GetReal(), expected.GetReal(), places=5)
+        self._assertVec3(orientations[1].GetImaginary(), expected.GetImaginary())
+        self.assertEqual(orientations[3], _ORIENTATION)
+
+        # The base layer is untouched.
+        baseLayer = Sdf.Layer.Find(
+            os.path.join(self._outputDir, 'UsdExportGaussianSplatTest_Edits_base.usda'))
+        self.assertEqual(list(baseLayer.GetAttributeAtPath('/Splat.positions').default),
+            [Gf.Vec3f(*p) for p in _POSITIONS])
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testMergeKeepsEarlierEdits(self):
+        """An earlier edit opinion in the edit target is kept, and new edits go over it."""
+        proxyShape, stage = self._createStage('UsdExportGaussianSplatTest_EarlierEdits')
+        earlier = Vt.Vec3fArrayEditBuilder() \
+            .Write(Gf.Vec3f(5.0, 5.0, 5.0), 0) \
+            .Write(Gf.Vec3f(7.0, 7.0, 7.0), 2) \
+            .FinalizeAndReset()
+        primSpec = Sdf.CreatePrimInLayer(stage.GetRootLayer(), '/Splat')
+        spec = Sdf.AttributeSpec(primSpec, 'positions', Sdf.ValueTypeNames.Point3fArray)
+        spec.default = earlier
+
+        node = self._editAsMaya(proxyShape)
+        # The node loaded the composed value, so its edits are relative to it.
+        _setPointEdits(node, [2, 3], offsets=[(1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+        self._mergeToUsd(node)
+
+        self.assertIsInstance(self._attrSpec(stage, 'positions').default, Vt.Vec3fArrayEdit)
+        positions = UsdVol.ParticleField3DGaussianSplat(
+            stage.GetPrimAtPath('/Splat')).GetPositionsAttr().Get()
+        self._assertVec3(positions[0], (5.0, 5.0, 5.0))
+        self._assertVec3(positions[1], _POSITIONS[1])
+        self._assertVec3(positions[2], (8.0, 7.0, 7.0))
+        self._assertVec3(positions[3], (2.0, 0.0, 0.5))
+
+        # Channels without edits are not authored.
+        self.assertFalse(self._attrSpec(stage, 'scales'))
+        self.assertFalse(self._attrSpec(stage, 'orientations'))
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testMergeWithoutEditsAuthorsNothing(self):
+        """Without point edits, no splat array is authored in the edit target."""
+        proxyShape, stage = self._createStage('UsdExportGaussianSplatTest_NoEdits')
+        node = self._editAsMaya(proxyShape)
+        self._mergeToUsd(node)
+
+        for name in ('positions', 'orientations', 'scales', 'opacities',
+                     'radiance:sphericalHarmonicsCoefficients'):
+            self.assertFalse(self._attrSpec(stage, name), name)
+        positions = UsdVol.ParticleField3DGaussianSplat(
+            stage.GetPrimAtPath('/Splat')).GetPositionsAttr().Get()
+        self.assertEqual(list(positions), [Gf.Vec3f(*p) for p in _POSITIONS])
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testExportDefinesPrimOnly(self):
+        """A plain export has no base arrays to edit: only the prim type is exported."""
+        node = cmds.createNode('gaussianSplat')
         transform = cmds.listRelatives(node, parent=True)[0]
+        _setPointEdits(node, [0], offsets=[(1.0, 0.0, 0.0)])
 
-        usdFile = os.path.abspath("UsdExportGaussianSplatTest_Values.usda")
+        usdFile = os.path.abspath("UsdExportGaussianSplatTest_PrimOnly.usda")
         cmds.usdExport(mergeTransformAndShape=True, file=usdFile, shadingMode='none')
 
         stage = Usd.Stage.Open(usdFile)
         prim = UsdVol.ParticleField3DGaussianSplat.Get(stage, '/' + transform)
         self.assertTrue(prim)
-
-        # Maya's default linear unit (cm) matches the exported stage, so no unit scaling.
-        position = prim.GetPositionsAttr().Get()[0]
-        for actual, expected in zip(position, (-22.629562, 8.323967, -68.072632)):
-            self.assertAlmostEqual(actual, expected, places=3)
-
-        # The PLY stores the rotation as (w, x, y, z).
-        orientation = prim.GetOrientationsAttr().Get()[0]
-        self.assertAlmostEqual(orientation.GetReal(), -0.300490, places=4)
-        for actual, expected in zip(orientation.GetImaginary(), (0.931352, 0.185303, 0.089176)):
-            self.assertAlmostEqual(actual, expected, places=4)
-
-        # The extent contains every splat position.
-        extent = prim.GetExtentAttr().Get()
-        for point in prim.GetPositionsAttr().Get():
-            for axis in range(3):
-                self.assertLessEqual(extent[0][axis], point[axis])
-                self.assertGreaterEqual(extent[1][axis], point[axis])
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testExportMissingFile(self):
-        """A missing .ply file must not crash the export and writes no splat data."""
-        if not self._hasMtoaGaussianSplat:
-            self.skipTest("mtoa with aiGaussianSplat is not available")
-
-        cmds.file(new=True, force=True)
-
-        node = cmds.createNode('aiGaussianSplat')
-        cmds.setAttr(node + '.filename', os.path.join(self._plyDir, "doesNotExist.ply"),
-            type='string')
-        transform = cmds.listRelatives(node, parent=True)[0]
-
-        usdFile = os.path.abspath("UsdExportGaussianSplatTest_MissingFile.usda")
-        cmds.usdExport(mergeTransformAndShape=True, file=usdFile, shadingMode='none')
-
-        stage = Usd.Stage.Open(usdFile)
-        prim = UsdVol.ParticleField3DGaussianSplat.Get(stage, '/' + transform)
-        if prim:
-            self.assertFalse(prim.GetPositionsAttr().HasAuthoredValue())
+        self.assertFalse(prim.GetPositionsAttr().HasAuthoredValue())
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

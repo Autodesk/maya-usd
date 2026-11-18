@@ -45,9 +45,17 @@ target_sources(${TARGET_NAME}
 if(USD_VERSION VERSION_GREATER_EQUAL "0.26.05")
     target_sources(${TARGET_NAME}
         PRIVATE
+            gaussianSplatPointEdits.cpp
             gaussianSplatReader.cpp
             gaussianSplatWriter.cpp
     )
+    # Edit as Maya requires UFE path mapping.
+    if(CMAKE_UFE_V3_FEATURES_AVAILABLE)
+        target_sources(${TARGET_NAME}
+            PRIVATE
+                gaussianSplatUpdater.cpp
+        )
+    endif()
 endif()
 
 # Edit as Maya requires UFE path mapping.
