@@ -26,6 +26,7 @@
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/pxr.h>
 
@@ -37,22 +38,35 @@ namespace MAYAUSD_NS_DEF {
 
 namespace GaussianSplatViewCore {
 
+/// How the splats are ordered (UsdVol sortingModeHint).
+enum class SortMode
+{
+    ZDepth,         ///< depth along the view direction (default)
+    CameraDistance, ///< squared world space distance from the camera
+    RayHitDistance  ///< squared world space distance from the camera (no ray tracing here)
+};
+
+/// Maps a sortingModeHint token to a mode. Empty or unknown tokens give ZDepth.
+SortMode SortModeFromHint(const PXR_NS::TfToken& hint);
+
 /// Immutable splat data handed over by the commit lambda. Never modified after it is published.
-/// The points are copy-on-write (VtArray): copying a SplatData to change the matrix shares them
-/// without copying the elements.
+/// The points are copy-on-write (VtArray): copying a SplatData to change the matrix or the hint
+/// shares them without copying the elements.
 struct SplatData
 {
     /// Splat centres in prim local space. Defines the splat count.
     PXR_NS::VtVec3fArray points;
+    /// Sort metric, from the authored sortingModeHint.
+    SortMode sortMode = SortMode::ZDepth;
     /// Prim local-to-world matrix.
     PXR_NS::GfMatrix4d localToWorld = PXR_NS::GfMatrix4d(1.0);
 
     size_t Count() const { return points.size(); }
 };
 
-/// Writes the splat indices of `data` ordered back to front (farthest first along the view
-/// direction) for `viewMatrix`. Stable: equal keys keep index order. NaN keys come last. Uses a
-/// parallel radix sort.
+/// Writes the splat indices of `data` ordered back to front (farthest first, by its sort metric)
+/// for `viewMatrix`. Stable: equal keys keep index order. NaN keys come last. Uses
+/// a parallel radix sort.
 void SortBackToFront(
     const SplatData&          data,
     const PXR_NS::GfMatrix4d& viewMatrix,

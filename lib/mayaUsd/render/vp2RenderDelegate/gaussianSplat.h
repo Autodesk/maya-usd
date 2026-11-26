@@ -61,6 +61,10 @@ struct HdVP2GaussianSplatSharedData
     //! The colorSpace metadata of the coefficients attribute. Empty when not authored (sRGB).
     std::string _colorSpace;
 
+    //! Sort metric from the UsdVol sortingModeHint. It has no dirty bit, so it is read on every
+    //! Sync.
+    GaussianSplatViewCore::SortMode _sortMode = GaussianSplatViewCore::SortMode::ZDepth;
+
     //! Position buffer of the Rprim to be shared among all its draw items.
     std::unique_ptr<MHWRender::MVertexBuffer> _positionsBuffer;
 

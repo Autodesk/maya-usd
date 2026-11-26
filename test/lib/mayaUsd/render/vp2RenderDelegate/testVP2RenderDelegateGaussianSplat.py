@@ -1047,6 +1047,49 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self.assertTrue(self.near(raw, inRendering, 4), (raw, inRendering))
         self.assertGreater(raw[0] - srgb[0], 20, (srgb, raw))
 
+    # ------------------------------------------------------------------
+    # Sorting mode hint
+    # ------------------------------------------------------------------
+
+    def drawDepthVsDistance(self, fileName, hint=None):
+        """
+        A red splat 20 degrees off to the side and a blue one on the axis of the camera at z=5,
+        overlapping on screen. Red is nearer by depth (10 against 10.4) but farther by distance
+        (10.64 against 10.4): the hint decides which one is on top. Returns the red-blue balance
+        of the pixel between them.
+        """
+        self.disableColorManagement()
+        path = self.createSplatStage(
+            fileName, [(3.64, 0, -5), (0, 0, -5.4)], colors=[self.RED, self.BLUE],
+            scales=[(1.8, 1.8, 1.8)] * 2, opacities=[0.9, 0.9], extent=self.BOX)
+        if hint is not None:
+            stage = Usd.Stage.Open(path)
+            stage.GetPrimAtPath(SPLAT_PRIM_PATH).CreateAttribute(
+                'sortingModeHint', Sdf.ValueTypeNames.Token, variability=Sdf.VariabilityUniform
+            ).Set(hint)
+            stage.GetRootLayer().Save()
+            del stage
+        self.createProxy(path)
+        panel = mayaUtils.activeModelPanel()
+        cmds.modelPanel(panel, edit=True, camera=self.createCamera('camHint', self.FRONT))
+        self.setStyle(panel, 'shaded')
+        image = self.shot(panel, fileName.replace('.usda', '.png'))
+        # Between the two centers, on the center row: the red one is at about 0.85 of the width.
+        r, _, b = self.samplePixel(image, image.width() * 68 // 100, image.height() // 2)
+        return r - b
+
+    def testSortingModeHintChangesOrder(self):
+        balances = {None: self.drawDepthVsDistance('tp57_default.usda')}
+        for hint in ('zDepth', 'cameraDistance', 'rayHitDistance'):
+            cmds.file(force=True, new=True)
+            mayaUtils.loadPlugin('mayaUsdPlugin')
+            balances[hint] = self.drawDepthVsDistance('tp57_{}.usda'.format(hint), hint)
+        # By depth the red splat is on top, by distance the blue one.
+        self.assertLessEqual(abs(balances[None] - balances['zDepth']), 4, balances)
+        for hint in ('cameraDistance', 'rayHitDistance'):
+            self.assertGreater(balances['zDepth'] - balances[hint], 20, balances)
+            self.assertLessEqual(abs(balances[hint] - balances['cameraDistance']), 4, balances)
+
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

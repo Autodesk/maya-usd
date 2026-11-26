@@ -38,6 +38,8 @@ struct LocalCamera
     // Direction vector d such that dot(p - position, d) is the depth along the view direction of
     // the world space camera for any local point p, also with a non-uniform scale.
     GfVec3f forward;
+    // Linear part of localToWorld (row-vector convention: worldOffset = localOffset * linear).
+    float linear[3][3];
 };
 
 GfMatrix4d SafeInverse(const GfMatrix4d& m)
@@ -58,6 +60,11 @@ LocalCamera ToLocalCamera(const SplatData& data, const GfMatrix4d& viewMatrix)
     cam.position = GfVec3f(worldToLocal.Transform(camWorld));
     // worldOffset = localOffset * L, so dot(worldOffset, f) = dot(localOffset, L * f).
     cam.forward = GfVec3f(data.localToWorld.GetTranspose().TransformDir(fwdWorld));
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            cam.linear[r][c] = static_cast<float>(data.localToWorld[r][c]);
+        }
+    }
     return cam;
 }
 
@@ -159,7 +166,22 @@ void RadixSortIndices(std::vector<uint32_t>& keysIn, std::vector<uint32_t>& orde
     orderOut = std::move(vals[src]);
 }
 
+//! Values of the sort mode hint.
+constexpr const char* kCameraDistanceHint = "cameraDistance";
+constexpr const char* kRayHitDistanceHint = "rayHitDistance";
+
 } // namespace
+
+SortMode SortModeFromHint(const TfToken& hint)
+{
+    if (hint == kCameraDistanceHint) {
+        return SortMode::CameraDistance;
+    }
+    if (hint == kRayHitDistanceHint) {
+        return SortMode::RayHitDistance;
+    }
+    return SortMode::ZDepth;
+}
 
 void SortBackToFront(
     const SplatData&       data,
@@ -167,6 +189,7 @@ void SortBackToFront(
     std::vector<uint32_t>& order)
 {
     const size_t      n = data.Count();
+    const SortMode    mode = data.sortMode;
     const LocalCamera cam = ToLocalCamera(data, viewMatrix);
     const GfVec3f*    points = data.points.data();
 
@@ -175,7 +198,22 @@ void SortBackToFront(
         n,
         [&](size_t begin, size_t end) {
             for (size_t i = begin; i != end; ++i) {
-                keys[i] = DescendingKey(GfDot(points[i] - cam.position, cam.forward));
+                const GfVec3f off = points[i] - cam.position;
+                float         d;
+                if (mode == SortMode::ZDepth) {
+                    d = GfDot(off, cam.forward);
+                } else {
+                    // Distance in world space, also with a non-uniform scale or a shear.
+                    const GfVec3f w(
+                        off[0] * cam.linear[0][0] + off[1] * cam.linear[1][0]
+                            + off[2] * cam.linear[2][0],
+                        off[0] * cam.linear[0][1] + off[1] * cam.linear[1][1]
+                            + off[2] * cam.linear[2][1],
+                        off[0] * cam.linear[0][2] + off[1] * cam.linear[1][2]
+                            + off[2] * cam.linear[2][2]);
+                    d = GfDot(w, w);
+                }
+                keys[i] = DescendingKey(d);
             }
         },
         kKeyGrain);

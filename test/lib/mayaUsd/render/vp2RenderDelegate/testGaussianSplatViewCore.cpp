@@ -35,10 +35,11 @@ namespace {
 
 using Order = std::vector<uint32_t>;
 
-std::shared_ptr<SplatData> MakeData(const std::vector<GfVec3f>& points)
+std::shared_ptr<SplatData> MakeData(const std::vector<GfVec3f>& points, const char* hint = "")
 {
     auto data = std::make_shared<SplatData>();
     data->points = VtVec3fArray(points.begin(), points.end());
+    data->sortMode = SortModeFromHint(TfToken(hint));
     return data;
 }
 
@@ -64,6 +65,10 @@ Order Sorted(const SplatData& d, const GfMatrix4d& view)
     SortBackToFront(d, view, o);
     return o;
 }
+
+// Two splats where depth and distance disagree: camera at the origin looking down -Z.
+// p0 has depth 1 but distance ~100. p1 has depth 5 and distance 5.
+std::vector<GfVec3f> DepthVsDistancePoints() { return { GfVec3f(100, 0, -1), GfVec3f(0, 0, -5) }; }
 
 struct Lcg
 {
@@ -99,6 +104,46 @@ TEST(GaussianSplatViewCore, ZdepthOrdersBackToFront)
     // Empty data is fine.
     data = MakeData({});
     EXPECT_TRUE(Sorted(*data, ViewAt(GfVec3d(0))).empty());
+}
+
+TEST(GaussianSplatViewCore, DefaultHintUsesZdepth)
+{
+    EXPECT_EQ(SortModeFromHint(TfToken()), SortMode::ZDepth);
+    EXPECT_EQ(SortModeFromHint(TfToken("zDepth")), SortMode::ZDepth);
+
+    auto data = MakeData(DepthVsDistancePoints());
+    EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 1, 0 }));
+    data = MakeData(DepthVsDistancePoints(), "zDepth");
+    EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 1, 0 }));
+}
+
+TEST(GaussianSplatViewCore, DistanceHintsUseCameraDistance)
+{
+    EXPECT_EQ(SortModeFromHint(TfToken("cameraDistance")), SortMode::CameraDistance);
+    EXPECT_EQ(SortModeFromHint(TfToken("rayHitDistance")), SortMode::RayHitDistance);
+
+    for (const char* hint : { "cameraDistance", "rayHitDistance" }) {
+        auto data = MakeData(DepthVsDistancePoints(), hint);
+        EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 0, 1 })) << hint;
+    }
+
+    // Non-uniform scale: the distance is measured in world space. In local space p0 (3,0,0) is
+    // closer than p1 (0,0,-4), with x scaled by 3 it is at world distance 9 against 4.
+    for (const char* hint : { "cameraDistance", "rayHitDistance" }) {
+        auto data = MakeData({ GfVec3f(3, 0, 0), GfVec3f(0, 0, -4) }, hint);
+        EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 1, 0 })) << hint;
+        data->localToWorld.SetScale(GfVec3d(3, 1, 1));
+        EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 0, 1 })) << hint;
+        data->localToWorld.SetScale(GfVec3d(1, 1, 3));
+        EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 1, 0 })) << hint;
+    }
+}
+
+TEST(GaussianSplatViewCore, UnknownHintUsesZdepth)
+{
+    EXPECT_EQ(SortModeFromHint(TfToken("somethingElse")), SortMode::ZDepth);
+    auto data = MakeData(DepthVsDistancePoints(), "somethingElse");
+    EXPECT_EQ(Sorted(*data, ViewAt(GfVec3d(0))), (Order { 1, 0 }));
 }
 
 TEST(GaussianSplatViewCore, LocalSpaceSortMatchesWorldSpace)

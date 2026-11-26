@@ -190,6 +190,12 @@ void HdVP2GaussianSplat::Sync(
         _rprimId.asChar(),
         "HdVP2GaussianSplat::Sync");
 
+    // The sorting mode hint has no dirty bit of its own (UsdImaging reports no change for it): a
+    // change is seen at the next Sync caused by something else, so it is read every time.
+    _splatSharedData._sortMode = GaussianSplatViewCore::SortModeFromHint(
+        delegate->Get(GetId(), PXR_NS::UsdVolTokens->sortingModeHint)
+            .GetWithDefault<PXR_NS::TfToken>());
+
     // All splat attributes (positions, shape, opacity, SH coefficients) are primvars.
     const bool primvarDirty = (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) != 0;
     if (primvarDirty) {
@@ -303,8 +309,8 @@ void HdVP2GaussianSplat::_UpdateColorBuffer()
 
 /*! \brief  Build the immutable data sorted by the pre-draw callback.
 
-    A new version is built when the positions or the local-to-world matrix changed. Each commit
-    lambda registers the latest one on the main thread.
+    A new version is built when the positions, the sorting mode hint or the local-to-world matrix
+    changed. Each commit lambda registers the latest one on the main thread.
 */
 void HdVP2GaussianSplat::_UpdateSplatData(bool primvarDirty)
 {
@@ -313,12 +319,14 @@ void HdVP2GaussianSplat::_UpdateSplatData(bool primvarDirty)
     const PXR_NS::GfMatrix4d&               matrix = _sharedData.bounds.GetMatrix();
     const std::shared_ptr<const SplatData>& previous = _latestSplatData;
 
-    if (!primvarDirty && previous && previous->localToWorld == matrix) {
+    if (!primvarDirty && previous && previous->localToWorld == matrix
+        && previous->sortMode == _splatSharedData._sortMode) {
         return;
     }
 
     auto splat = std::make_shared<SplatData>();
     splat->points = _splatSharedData._points; // shares the array (copy-on-write)
+    splat->sortMode = _splatSharedData._sortMode;
     splat->localToWorld = matrix;
     _latestSplatData = std::move(splat);
 }
