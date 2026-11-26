@@ -670,6 +670,66 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self.setStyle(panel, 'shaded', textures=True)
         self.assertTrue(self.isRed(self.centerPixel(self.shot(panel, 'tp27_back2.png'))))
 
+    # ------------------------------------------------------------------
+    # View cache: a cached order must never be drawn for another view
+    # ------------------------------------------------------------------
+
+    def assertBlueOnTop(self, image):
+        r, _, b = self.overlapPixel(image)
+        self.assertGreater(b, r, (r, b))
+
+    def assertRedOnTop(self, image):
+        r, _, b = self.overlapPixel(image)
+        self.assertGreater(r, b, (r, b))
+
+    def testTransformEditResorts(self):
+        # Same camera before and after: only the new data can make the cached order stale.
+        shape = self.drawOverlapping()
+        panel = mayaUtils.activeModelPanel()
+        cmds.modelPanel(panel, edit=True, camera=self.createCamera('camFront', self.FRONT))
+        self.assertBlueOnTop(self.shot(panel, 'vc_transform_before.png'))
+
+        # Turned around, the red splat (z=0) is in front of the blue one (now z=-0.2). The
+        # overlap stays at the centre: the two splats swap their x.
+        transform = cmds.listRelatives(shape, parent=True)[0]
+        cmds.setAttr('{}.rotateY'.format(transform), 180)
+        self.assertRedOnTop(self.shot(panel, 'vc_transform_after.png'))
+
+    def testCameraMoveAndReturnResorts(self):
+        # One camera, moved: the slot of the view is the same, only its matrix changes.
+        self.drawOverlapping()
+        panel = mayaUtils.activeModelPanel()
+        camera = self.createCamera('camMoving', self.FRONT)
+        cmds.modelPanel(panel, edit=True, camera=camera)
+        reference = self.shot(panel, 'vc_move_ref.png')
+        self.assertBlueOnTop(reference)
+
+        cmds.setAttr('{}.translate'.format(camera), *self.BACK['translate'], type='float3')
+        cmds.setAttr('{}.rotate'.format(camera), *self.BACK['rotate'], type='float3')
+        self.assertRedOnTop(self.shot(panel, 'vc_move_back.png'))
+
+        cmds.setAttr('{}.translate'.format(camera), *self.FRONT['translate'], type='float3')
+        cmds.setAttr('{}.rotate'.format(camera), *self.FRONT['rotate'], type='float3')
+        self.assertImagesEqual(self.shot(panel, 'vc_move_return.png'), reference)
+
+    def testMoreViewsThanSlotsDrawSorted(self):
+        # More cameras than the cache keeps slots for (kMaxSlots, 6), front and back
+        # alternately. Each pane is drawn on its own, in turn: every draw then needs a slot that
+        # was evicted, and must still get the order of its own camera.
+        self.drawOverlapping()
+        panes = []
+        for i in range(7):
+            placement = self.FRONT if i % 2 == 0 else self.BACK
+            camera = self.createCamera('cam{}'.format(i), placement)
+            panes.append((self.createModelPane(camera=camera), placement))
+        for round_ in range(2):
+            for i, (panel, placement) in enumerate(panes):
+                image = self.snapshotPanel(panel, 'vc_slots{}_{}.png'.format(round_, i))
+                if placement is self.FRONT:
+                    self.assertBlueOnTop(image)
+                else:
+                    self.assertRedOnTop(image)
+
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

@@ -17,8 +17,9 @@
 #define HDVP2_GAUSSIAN_SPLAT_CALLBACK_H
 
 // The splat shader and its pre-draw callback. The shader is shared by every splat render item,
-// like the points fallback shader. The callback finds the data of each item it draws through the
-// item registry below, and sorts that item's index buffer back to front for the view.
+// like the points fallback shader. The callback finds the view cache of each item it draws
+// through the item registry below, which gives that item's index buffer the back-to-front order
+// of the view.
 // Main thread only.
 
 #include "gaussianSplatViewCore.h"
@@ -41,16 +42,18 @@ namespace MAYAUSD_NS_DEF {
 MHWRender::MShaderInstance* CreateGaussianSplatShader();
 
 /*! \brief  Register what the pre-draw callback sorts for a render item: its data and its index
-            buffer (one entry per splat). Replaces the previous entry of the item. Main thread only
-            (commit lambdas).
+            buffer (one entry per splat). The first call creates the view cache of the item, later
+            ones update it. `indexResized`: the commit sized the index buffer again. Main thread
+            only (commit lambdas).
 */
 void SetSplatItemData(
     const MHWRender::MRenderItem&                           renderItem,
     std::shared_ptr<const GaussianSplatViewCore::SplatData> data,
-    MHWRender::MIndexBuffer*                                indexBuffer);
+    MHWRender::MIndexBuffer*                                indexBuffer,
+    bool                                                    indexResized);
 
-//! Forget the entry of a render item, by its MRenderItem::InternalObjectId. The item itself may
-//! already be destroyed. Main thread only.
+//! Forget the view cache of a render item, by its MRenderItem::InternalObjectId. The item itself
+//! may already be destroyed. Main thread only.
 void RemoveSplatItemData(MUint64 renderItemId);
 
 } // namespace MAYAUSD_NS_DEF

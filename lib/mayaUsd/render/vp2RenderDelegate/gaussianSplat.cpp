@@ -584,16 +584,13 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             return;
         }
 
-        // Register the data of the Rprim for the pre-draw callback, on the main thread. The draw
-        // only reads it, and it runs during a draw, never during a commit.
-        SetSplatItemData(*renderItem, splatData, indexBuffer);
-
         if (stateToCommit._enabled != nullptr) {
             renderItem->enable(*stateToCommit._enabled);
         }
 
         PXR_NS::ProxyRenderDelegate& drawScene = param->GetDrawScene();
 
+        bool indexResized = false;
         if (numSplats > 0 && (stateToCommit._geometryDirty || stateToCommit._boundingBox)) {
             // The geometry shader pairs the streams with its fields by type, dimension and
             // the order they are bound in, not by name. The two float4 streams are paired in
@@ -611,6 +608,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                     = static_cast<uint32_t*>(indexBuffer->acquire(numSplats, true))) {
                     std::iota(indices, indices + numSplats, 0u);
                     indexBuffer->commit(indices);
+                    indexResized = true;
                 }
             }
 
@@ -636,6 +634,11 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         if (stateToCommit._worldMatrix != nullptr) {
             renderItem->setMatrix(stateToCommit._worldMatrix);
         }
+
+        // Register the data of the Rprim for the pre-draw callback, on the main thread, after the
+        // index buffer is sized. The draw only reads it, and it runs during a draw, never during
+        // a commit.
+        SetSplatItemData(*renderItem, splatData, indexBuffer, indexResized);
     });
 }
 

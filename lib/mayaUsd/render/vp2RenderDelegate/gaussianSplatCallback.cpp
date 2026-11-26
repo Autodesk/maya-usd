@@ -15,17 +15,14 @@
 //
 #include "gaussianSplatCallback.h"
 
-#include <pxr/base/gf/matrix4d.h>
+#include "gaussianSplatViewCache.h"
 
 #include <maya/MDrawContext.h>
-#include <maya/MMatrix.h>
 #include <maya/MStringArray.h>
 #include <maya/MViewport2Renderer.h>
 
-#include <algorithm>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -41,21 +38,14 @@ const MString kSplatStructOutputName = "outSurfaceFinal";
 //! Name of the geometry stage input of the splat shader, and of the stage it is connected to.
 const MString kGpuStageName = "GPUStage";
 
-//! What the callback needs for one render item: the data to sort and the index buffer to write.
-//! The render item list of the callback is const, so the buffer is not read from the item.
-struct ItemData
+//! Render item (MRenderItem::InternalObjectId) to its view cache. The cache holds the index
+//! buffer: the render item list of the callback is const, so the buffer is not read from the
+//! item. Only accessed on the main thread, so it needs no lock.
+using ItemCacheMap = std::unordered_map<MUint64, GaussianSplatViewCache>;
+ItemCacheMap& _ItemCaches()
 {
-    std::shared_ptr<const GaussianSplatViewCore::SplatData> data;
-    MHWRender::MIndexBuffer*                                indexBuffer = nullptr;
-};
-
-//! Render item (MRenderItem::InternalObjectId) to its data. Only accessed on the main thread, so
-//! it needs no lock.
-using ItemDataMap = std::unordered_map<MUint64, ItemData>;
-ItemDataMap& _ItemData()
-{
-    static ItemDataMap sItemData;
-    return sItemData;
+    static ItemCacheMap sItemCaches;
+    return sItemCaches;
 }
 
 //! True for the beauty pass of a view: a color pass. Shadow, depth and normal-depth passes carry
@@ -71,23 +61,9 @@ bool _IsBeautyPass(const MHWRender::MDrawContext& context)
     return false;
 }
 
-//! Rewrites an index buffer at its existing size. Does nothing when the buffer does not have that
-//! size: the commit that sizes it for the current count has not run yet.
-void _RewriteIndexBuffer(MHWRender::MIndexBuffer* buffer, const std::vector<uint32_t>& order)
-{
-    if (!buffer || buffer->size() != order.size()) {
-        return;
-    }
-    void* const data = buffer->acquire(static_cast<unsigned int>(order.size()), true);
-    if (!data) {
-        return;
-    }
-    std::copy(order.begin(), order.end(), static_cast<uint32_t*>(data));
-    buffer->commit(data);
-}
-
-//! The pre-draw callback of the splat shader: sorts the index buffer of each item drawn with it
-//! back to front for the current view. Beauty pass only, the order is kept for the other passes.
+//! The pre-draw callback of the splat shader: gives the index buffer of each item drawn with it
+//! the back-to-front order of the current view, from the view cache of the item. Beauty pass
+//! only, the order is kept for the other passes.
 void _PreDrawCallback(
     MHWRender::MDrawContext&          context,
     const MHWRender::MRenderItemList& renderItems,
@@ -97,30 +73,16 @@ void _PreDrawCallback(
         return;
     }
 
-    MStatus       status;
-    const MMatrix mayaViewMatrix = context.getMatrix(MHWRender::MFrameContext::kViewMtx, &status);
-    if (!status) {
-        return;
-    }
-    GfMatrix4d viewMatrix;
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            viewMatrix[row][col] = mayaViewMatrix(row, col);
-        }
-    }
-
-    std::vector<uint32_t> order;
+    const GaussianSplatViewCache::View view = GaussianSplatViewCache::ReadView(context);
     for (int i = 0; i < renderItems.length(); ++i) {
         const MHWRender::MRenderItem* const item = renderItems.itemAt(i);
         if (!item) {
             continue;
         }
-        const auto found = _ItemData().find(item->InternalObjectId());
-        if (found == _ItemData().end() || !found->second.data) {
-            continue;
+        const auto found = _ItemCaches().find(item->InternalObjectId());
+        if (found != _ItemCaches().end()) {
+            found->second.OnDraw(view);
         }
-        GaussianSplatViewCore::SortBackToFront(*found->second.data, viewMatrix, order);
-        _RewriteIndexBuffer(found->second.indexBuffer, order);
     }
 }
 
@@ -146,11 +108,14 @@ MHWRender::MShaderInstance* CreateGaussianSplatShader()
 void SetSplatItemData(
     const MHWRender::MRenderItem&                           renderItem,
     std::shared_ptr<const GaussianSplatViewCore::SplatData> data,
-    MHWRender::MIndexBuffer*                                indexBuffer)
+    MHWRender::MIndexBuffer*                                indexBuffer,
+    bool                                                    indexResized)
 {
-    _ItemData()[renderItem.InternalObjectId()] = ItemData { std::move(data), indexBuffer };
+    GaussianSplatViewCache& cache = _ItemCaches()[renderItem.InternalObjectId()];
+    cache.OnDataSynced(std::move(data));
+    cache.OnIndexBufferCommitted(indexBuffer, indexResized);
 }
 
-void RemoveSplatItemData(MUint64 renderItemId) { _ItemData().erase(renderItemId); }
+void RemoveSplatItemData(MUint64 renderItemId) { _ItemCaches().erase(renderItemId); }
 
 } // namespace MAYAUSD_NS_DEF

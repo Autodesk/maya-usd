@@ -41,6 +41,7 @@ if(PXR_VERSION GREATER_EQUAL 2605)
         PRIVATE
             gaussianSplat.cpp
             gaussianSplatCallback.cpp
+            gaussianSplatViewCache.cpp
             gaussianSplatViewCore.cpp
     )
     # The splat sort uses WorkParallelForN (pxr/base/work).
