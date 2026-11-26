@@ -22,8 +22,9 @@
 #include "material.h"
 #include "mesh.h"
 #include "points.h"
-#if PXR_VERSION >= 2605
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
 #include "gaussianSplat.h"
+#include "gaussianSplatCallback.h"
 #endif
 #include "renderPass.h"
 #include "tokens.h"
@@ -66,14 +67,14 @@ namespace {
  */
 inline const TfTokenVector& _SupportedRprimTypes()
 {
-    static const TfTokenVector SUPPORTED_RPRIM_TYPES
-        = { HdPrimTypeTokens->basisCurves,
-            HdPrimTypeTokens->mesh,
-            HdPrimTypeTokens->points,
-#if PXR_VERSION >= 2605
-            HdPrimTypeTokens->particleField,
+    static const TfTokenVector SUPPORTED_RPRIM_TYPES = {
+        HdPrimTypeTokens->basisCurves,
+        HdPrimTypeTokens->mesh,
+        HdPrimTypeTokens->points,
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
+        HdPrimTypeTokens->particleField,
 #endif
-          };
+    };
     return SUPPORTED_RPRIM_TYPES;
 }
 
@@ -256,6 +257,13 @@ public:
             _fallbackCPVShaders[i] = shader;
         }
 
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
+        _gaussianSplatShader = MayaUsd::CreateGaussianSplatShader();
+        if (!_gaussianSplatShader) {
+            TF_WARN("The Gaussian splat shader could not be built: splats are not drawn.");
+        }
+#endif
+
         _isInitialized = true;
     }
 
@@ -328,6 +336,10 @@ public:
     /*! \brief  Returns a 3d CPV fat point shader instance.
      */
     MHWRender::MShaderInstance* Get3dCPVFatPointShader() const { return _3dCPVFatPointShader; }
+
+    /*! \brief  Returns the Gaussian splat shader, null when splats are not supported.
+     */
+    MHWRender::MShaderInstance* GetGaussianSplatShader() const { return _gaussianSplatShader; }
 
     /*! \brief  Returns a 3d solid shader with the specified color.
      */
@@ -546,6 +558,7 @@ public:
             _3dDefaultMaterialShader = nullptr;
             _3dCPVSolidShader = nullptr;
             _3dCPVFatPointShader = nullptr;
+            _gaussianSplatShader = nullptr;
         }
         _isInitialized = false;
     }
@@ -575,6 +588,7 @@ private:
 
     MHWRender::MShaderInstance* _3dCPVSolidShader { nullptr };    //!< 3d CPV solid-color shader
     MHWRender::MShaderInstance* _3dCPVFatPointShader { nullptr }; //!< 3d CPV fat point shader
+    MHWRender::MShaderInstance* _gaussianSplatShader { nullptr }; //!< Gaussian splat shader
 
     HdVP2ShaderCache _userCache; //!< A thread-safe cache of user generated shaders.
 };
@@ -843,7 +857,7 @@ HdRprim* HdVP2RenderDelegate::CreateRprim(
     //    return new HdVP2Volume(this, rprimId, instancerId);
     // #endif
     //}
-#if PXR_VERSION >= 2605
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
     if (typeId == HdPrimTypeTokens->particleField) {
 #if defined(HD_API_VERSION) && HD_API_VERSION >= 36
         return new MayaUsd::HdVP2GaussianSplat(this, rprimId);
@@ -1205,6 +1219,13 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::Get3dCPVFatPointShader() const
 MHWRender::MShaderInstance* HdVP2RenderDelegate::Get3dFatPointShader(const MColor& color) const
 {
     return sShaderCache.Get3dFatPointShader(color);
+}
+
+/*! \brief  Returns the Gaussian splat shader, shared by every splat render item.
+ */
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetGaussianSplatShader() const
+{
+    return sShaderCache.GetGaussianSplatShader();
 }
 
 /*! \brief  Returns a sampler state as specified by the description.

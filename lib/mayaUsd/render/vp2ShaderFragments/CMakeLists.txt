@@ -74,6 +74,15 @@ list(APPEND SHADERFRAGMENTS_XMLS
     plugInfo.json
 )
 
+# Gaussian splat fragments need USD 26.05 or later, like the splat sources in vp2RenderDelegate.
+if(PXR_VERSION GREATER_EQUAL 2605)
+    list(APPEND SHADERFRAGMENTS_XMLS
+        GaussianSplatGeometry.xml
+        GaussianSplatPixel.xml
+        GaussianSplatShader.xml
+    )
+endif()
+
 set(HEADERS
     shaderFragments.h
 )
