@@ -341,6 +341,41 @@ public:
      */
     MHWRender::MShaderInstance* GetGaussianSplatShader() const { return _gaussianSplatShader; }
 
+    /*! \brief  Returns the Gaussian splat shader tinted with a highlight color, null when splats
+                are not supported.
+     */
+    MHWRender::MShaderInstance* GetGaussianSplatShader(const MColor& highlightColor)
+    {
+        if (!_gaussianSplatShader) {
+            return nullptr;
+        }
+
+        // Look for it first with reader lock
+        tbb::spin_rw_mutex::scoped_lock lock(_gaussianSplatHighlightShaders._mutex, false);
+        auto it = _gaussianSplatHighlightShaders._map.find(highlightColor);
+        if (it != _gaussianSplatHighlightShaders._map.end()) {
+            return it->second;
+        }
+
+        // Upgrade to writer lock.
+        lock.upgrade_to_writer();
+
+        // Double check that it wasn't inserted by another thread
+        it = _gaussianSplatHighlightShaders._map.find(highlightColor);
+        if (it != _gaussianSplatHighlightShaders._map.end()) {
+            return it->second;
+        }
+
+        MHWRender::MShaderInstance* shader = nullptr;
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
+        shader = MayaUsd::CreateGaussianSplatHighlightShader(*_gaussianSplatShader, highlightColor);
+        if (shader) {
+            _gaussianSplatHighlightShaders._map[highlightColor] = shader;
+        }
+#endif
+        return shader;
+    }
+
     /*! \brief  Returns a 3d solid shader with the specified color.
      */
     MHWRender::MShaderInstance* Get3dSolidShader(const MColor& color)
@@ -554,6 +589,7 @@ public:
             }
             _3dSolidShaders._map.clear();
             _3dFatPointShaders._map.clear();
+            _gaussianSplatHighlightShaders._map.clear();
             _userCache._map.clear();
             _3dDefaultMaterialShader = nullptr;
             _3dCPVSolidShader = nullptr;
@@ -580,6 +616,7 @@ private:
     MShaderMap _fallbackShaders[FallbackShaderTypeCount];
     MShaderMap _3dSolidShaders;
     MShaderMap _3dFatPointShaders;
+    MShaderMap _gaussianSplatHighlightShaders; //!< Gaussian splat shaders by highlight color
 
     //!< Fallback shaders with CPV support
     MHWRender::MShaderInstance* _fallbackCPVShaders[FallbackShaderTypeCount] { nullptr };
@@ -1226,6 +1263,15 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::Get3dFatPointShader(const MColo
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetGaussianSplatShader() const
 {
     return sShaderCache.GetGaussianSplatShader();
+}
+
+/*! \brief  Returns the Gaussian splat shader tinted with a highlight color, shared by every splat
+            render item with that color.
+ */
+MHWRender::MShaderInstance*
+HdVP2RenderDelegate::GetGaussianSplatShader(const MColor& highlightColor) const
+{
+    return sShaderCache.GetGaussianSplatShader(highlightColor);
 }
 
 /*! \brief  Returns a sampler state as specified by the description.

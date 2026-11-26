@@ -34,6 +34,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/usdVol/tokens.h>
 
+#include <maya/MColor.h>
 #include <maya/MProfiler.h>
 #include <maya/MSelectionMask.h>
 
@@ -51,6 +52,10 @@ constexpr float kDefaultOpacity = 1.0f;
 
 //! Band 0 spherical harmonics constant (3DGS reference implementation).
 constexpr float kSH_C0 = 0.28209479177387814f;
+
+//! Highlight colors with alpha below this make the splats translucent (alpha multiplies the
+//! opacity of each splat).
+constexpr float kOpaqueAlphaThreshold = 0.999f;
 
 //! Names of the per-splat vertex streams bound to the render item (consumed by the shader
 //! fragments).
@@ -556,6 +561,26 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         renderItem->setSelectionMask(selectionMask);
     }
 
+    // The tint: selected splats and splats in template mode mix their color with the highlight
+    // color (the mix strength is a constant of the shader). The item switches to the shared splat
+    // shader of that color.
+    if (itemDirtyBits & DirtySelectionHighlight) {
+        MHWRender::MShaderInstance* shader = nullptr;
+        if (_selectionStatus != kUnselected || inTemplateMode) {
+            MColor tintColor = _GetHighlightColor(PXR_NS::HdPrimTypeTokens->points);
+            if (tintColor.a >= kOpaqueAlphaThreshold) {
+                tintColor.a = 1.0f;
+            }
+            shader = _delegate->GetGaussianSplatShader(tintColor);
+        } else {
+            shader = _delegate->GetGaussianSplatShader();
+        }
+        if (shader != nullptr && shader != drawItemData._shader) {
+            drawItemData._shader = shader;
+            stateToCommit._shader = shader;
+        }
+    }
+
     // Reset dirty bits because we've prepared commit state for this draw item.
     drawItem->ResetDirtyBits();
 
@@ -586,6 +611,10 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
 
         if (stateToCommit._enabled != nullptr) {
             renderItem->enable(*stateToCommit._enabled);
+        }
+
+        if (stateToCommit._shader != nullptr) {
+            renderItem->setShader(stateToCommit._shader);
         }
 
         PXR_NS::ProxyRenderDelegate& drawScene = param->GetDrawScene();

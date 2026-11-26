@@ -731,5 +731,216 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
                     self.assertRedOnTop(image)
 
 
+    # ------------------------------------------------------------------
+    # Selection tint and template mode
+    # ------------------------------------------------------------------
+
+    BLUE = (-2.0, -2.0, 2.0)
+
+    def testSelectionPassLeavesBeautyUnchanged(self):
+        self.drawOverlapping()
+        panel = mayaUtils.activeModelPanel()
+        front = self.createCamera('camFront', self.FRONT)
+        cmds.modelPanel(panel, edit=True, camera=front)
+        before = self.snapshotPanel(panel, 'tp28_before.png')
+        r, _, b = self.overlapPixel(before)
+        self.assertGreater(b, r, (r, b))
+
+        # A marquee in the corner, away from the splats: a selection pass runs and
+        # selects nothing.
+        view = OMUI.M3dView.active3dView()
+        widget = wrapInstance(int(view.widget()), QWidget)
+        widget.update()
+        QtCore.QCoreApplication.processEvents(
+            QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 10)
+        topLeft = widget.rect().topLeft() + QtCore.QPoint(2, 2)
+        qtInputHelpers.send_mouse_drag(widget, topLeft, topLeft + QtCore.QPoint(15, 15))
+        QtCore.QCoreApplication.processEvents(
+            QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 10)
+        self.assertFalse(cmds.ls(selection=True))
+
+        after = self.snapshotPanel(panel, 'tp28_after.png')
+        self.assertImagesEqual(before, after)
+
+    def testOpaqueHighlightStillSorted(self):
+        # A selected prim with an opaque highlight color is still drawn sorted, from both
+        # sides, as transparent geometry, and its splats show the highlight tint.
+        shape = self.drawOverlapping()
+        panel = mayaUtils.activeModelPanel()
+        front = self.createCamera('camFront', self.FRONT)
+        back = self.createCamera('camBack', self.BACK)
+
+        cmds.modelPanel(panel, edit=True, camera=front)
+        plainFront = self.snapshotPanel(panel, 'tp29_plain_front.png')
+
+        cmds.select(cmds.listRelatives(shape, parent=True)[0])
+        selFront = self.snapshotPanel(panel, 'tp29_front.png')
+        cmds.modelPanel(panel, edit=True, camera=back)
+        selBack = self.snapshotPanel(panel, 'tp29_back.png')
+
+        # Sorted from both sides: the splat in front wins the overlap (the tint moves both splats
+        # toward green by the same amount, so the red-blue order is kept).
+        self.assertBlueOnTop(selFront)
+        self.assertRedOnTop(selBack)
+
+        # The highlight color half: the overlap pixel moved toward the highlight color (the
+        # default lead color is a light green, so green goes up by a few levels at the 5% tint)
+        # while the order is kept.
+        self.assertGreater(self.overlapPixel(selFront)[1], self.overlapPixel(plainFront)[1] + 3)
+
+    def twoColorSplats(self, fileName, opacities=None):
+        """A red splat on the left and a blue one on the right, apart from each other."""
+        self.disableColorManagement()
+        path = self.createSplatStage(
+            fileName, [(-0.6, 0, 0), (0.6, 0, 0)], colors=[self.RED, self.BLUE],
+            opacities=opacities, scales=[(0.2, 0.2, 0.2)] * 2, extent=self.BOX)
+        shape = self.createProxy(path)
+        self.setCamera(translate=(0, 0, 5))
+        panel = mayaUtils.activeModelPanel()
+        self.setStyle(panel, 'shaded')
+        return shape, panel, cmds.listRelatives(shape, parent=True)[0]
+
+    def splatCenters(self, image):
+        """Pixel of the strongest red and of the strongest blue (left and right splat)."""
+        xr, yr = self.interior(image)
+        best = {}
+        for y in yr:
+            for x in xr:
+                r, g, b = self.samplePixel(image, x, y)
+                for key, score in (('red', r - g - b), ('blue', b - r - g)):
+                    if key not in best or score > best[key][0]:
+                        best[key] = (score, (x, y))
+        return best['red'][1], best['blue'][1]
+
+    def leadColor(self):
+        return tuple(cmds.displayRGBColor('lead', query=True))
+
+    # Share of the highlight color in a tinted splat: kHighlightStrength in GaussianSplatGeometry.xml.
+    HIGHLIGHT_STRENGTH = 0.05
+
+    def expectedMix(self, splat, highlight):
+        k = self.HIGHLIGHT_STRENGTH
+        return tuple(int(round(255 * ((1 - k) * a + k * b))) for a, b in zip(splat, highlight))
+
+    def testSelectedPrimIsTintedNotReplaced(self):
+        shape, panel, transform = self.twoColorSplats('tp40.usda')
+        before = self.shot(panel, 'tp40_before.png')
+        redAt, blueAt = self.splatCenters(before)
+        redBefore = self.samplePixel(before, *redAt)
+        blueBefore = self.samplePixel(before, *blueAt)
+        self.assertTrue(self.near(redBefore, (255, 0, 0), 20), redBefore)
+        self.assertTrue(self.near(blueBefore, (0, 0, 255), 20), blueBefore)
+
+        cmds.select(transform)
+        after = self.shot(panel, 'tp40_after.png')
+        redAfter = self.samplePixel(after, *redAt)
+        blueAfter = self.samplePixel(after, *blueAt)
+        # Not replaced: both still differ from each other, and from the before color.
+        self.assertGreater(sum(abs(a - b) for a, b in zip(redAfter, blueAfter)), 100)
+        self.assertGreater(redAfter[0], redAfter[2] + 30)
+        self.assertGreater(blueAfter[2], blueAfter[0] + 30)
+        # A fixed 5% mix of the highlight color into the splat color.
+        lead = self.leadColor()
+        self.assertTrue(self.near(redAfter, self.expectedMix((1, 0, 0), lead)),
+                        (redAfter, self.expectedMix((1, 0, 0), lead)))
+        self.assertTrue(self.near(blueAfter, self.expectedMix((0, 0, 1), lead)),
+                        (blueAfter, self.expectedMix((0, 0, 1), lead)))
+
+    def testNewHighlightColorChangesTint(self):
+        shape, panel, transform = self.twoColorSplats('tp41.usda')
+        before = self.shot(panel, 'tp41_before.png')
+        redAt, _ = self.splatCenters(before)
+        cmds.select(transform)
+        first = self.samplePixel(self.shot(panel, 'tp41_first.png'), *redAt)
+        original = self.leadColor()
+        try:
+            cmds.displayRGBColor('lead', 0.1, 0.1, 1.0)
+            second = self.samplePixel(self.shot(panel, 'tp41_second.png'), *redAt)
+        finally:
+            cmds.displayRGBColor('lead', *original)
+        self.assertGreater(second[2], first[2] + 3)
+        self.assertTrue(self.near(second, self.expectedMix((1, 0, 0), (0.1, 0.1, 1.0))), second)
+
+    def testDeselectRestoresColors(self):
+        shape, panel, transform = self.twoColorSplats('tp42.usda')
+        before = self.shot(panel, 'tp42_before.png')
+        cmds.select(transform)
+        selected = self.shot(panel, 'tp42_selected.png')
+        redAt, _ = self.splatCenters(before)
+        self.assertGreater(
+            sum(abs(a - b) for a, b in zip(self.samplePixel(before, *redAt),
+                                            self.samplePixel(selected, *redAt))), 20)
+        cmds.select(clear=True)
+        after = self.shot(panel, 'tp42_after.png')
+        self.assertImagesEqual(before, after)
+
+    def testTintKeepsOpacity(self):
+        # One splat at half opacity: the tint changes the color, not the coverage. The edge of
+        # the splat (falloff) must keep the same footprint, and the center the same alpha.
+        self.disableColorManagement()
+        path = self.createSplatStage(
+            'tp43.usda', [(0, 0, 0)], colors=[self.RED], opacities=[0.5],
+            scales=[(0.4, 0.4, 0.4)], extent=self.BOX)
+        shape = self.createProxy(path)
+        self.setCamera(translate=(0, 0, 5))
+        panel = mayaUtils.activeModelPanel()
+        self.setStyle(panel, 'shaded')
+        before = self.shot(panel, 'tp43_before.png')
+        cmds.select(cmds.listRelatives(shape, parent=True)[0])
+        after = self.shot(panel, 'tp43_after.png')
+
+        # Premultiplied blending: center = opacity * color + (1 - opacity) * background, so the
+        # opacity is recovered per channel from the pixel, the color and the background.
+        bg = self.samplePixel(before, 160, 70)
+        cx, cy = self.center(before)
+        cb, ca = self.samplePixel(before, cx, cy), self.samplePixel(after, cx, cy)
+        # Unselected: the green channel of the red splat is 0.
+        unselected = tuple(int(round(0.5 * c + 0.5 * g)) for c, g in zip((255, 0, 0), bg))
+        self.assertTrue(self.near(cb, unselected, 10), (cb, unselected))
+        # Half opacity over the background in both: center = 0.5 * color + 0.5 * bg.
+        lead = self.leadColor()
+        mix = self.expectedMix((1, 0, 0), lead)
+        expected = tuple(int(round(0.5 * m + 0.5 * b)) for m, b in zip(mix, bg))
+        self.assertTrue(self.near(ca, expected, 18), (ca, expected))
+
+    def testTemplateLayerIsTinted(self):
+        shape, panel, transform = self.twoColorSplats('tp44.usda')
+        before = self.shot(panel, 'tp44_before.png')
+        redAt, blueAt = self.splatCenters(before)
+        cmds.createDisplayLayer(name='tmplLayer', noRecurse=True)
+        cmds.editDisplayLayerMembers('tmplLayer', cmds.ls(shape, long=True)[0], noRecurse=True)
+        original = cmds.displayRGBColor('templateDormant', query=True)
+        self.addCleanup(cmds.displayRGBColor, 'templateDormant', *original)
+        cmds.displayRGBColor('templateDormant', 0.2, 0.9, 0.2)
+        cmds.setAttr('tmplLayer.displayType', 1)
+        image = self.shot(panel, 'tp44_template.png')
+        red = self.samplePixel(image, *redAt)
+        blue = self.samplePixel(image, *blueAt)
+        # Tinted toward the template color, and the two splats still differ.
+        self.assertGreater(red[1], 6)
+        self.assertGreater(red[0], red[2] + 30)
+        self.assertGreater(blue[2], blue[0] + 30)
+        self.assertTrue(self.near(red, self.expectedMix((1, 0, 0), (0.2, 0.9, 0.2)), 25), red)
+
+    def testTranslucentHighlightBlendsSorted(self):
+        # Maya reports every highlight color (displayRGBColor) with alpha 1, so a translucent
+        # highlight color cannot be produced from a test. What is checked: translucent splats
+        # that are tinted blend and stay sorted from both sides (the sorted path that the
+        # translucent highlight shares with the opaque one).
+        shape = self.drawOverlapping()
+        panel = mayaUtils.activeModelPanel()
+        front = self.createCamera('camFront', self.FRONT)
+        back = self.createCamera('camBack', self.BACK)
+        cmds.select(cmds.listRelatives(shape, parent=True)[0])
+        cmds.modelPanel(panel, edit=True, camera=front)
+        selFront = self.snapshotPanel(panel, 'tp45_front.png')
+        cmds.modelPanel(panel, edit=True, camera=back)
+        selBack = self.snapshotPanel(panel, 'tp45_back.png')
+        # The tint moves both splats toward green by the same amount: the splat in front still
+        # wins the overlap.
+        self.assertBlueOnTop(selFront)
+        self.assertRedOnTop(selBack)
+
+
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

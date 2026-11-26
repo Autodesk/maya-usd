@@ -29,8 +29,11 @@ orientation, opacity.
 The shape is computed here from the uniforms of the viewport being drawn (world-view, projection,
 viewport size), never from CPU camera state.
 
-The color is evaluated on the CPU from band 0 of the spherical harmonics. It is not premultiplied:
-the pixel stage does it.
+The color is evaluated on the CPU from band 0 of the spherical harmonics. This stage mixes it
+with the highlight color when the prim is selected or in template mode (highlightEnabled is 1), at
+a fixed strength. It is not premultiplied: the pixel stage does it. The alpha of highlightColor is
+1, or the factor applied to the opacity of every splat when the highlight is translucent. The two
+uniforms are set on the shared splat shader of each highlight color, in the render delegate.
 
 Bodies: GLSL (verified on Metal-backed OpenGL) and HLSL (a port, NOT VERIFIED: no DirectX 11
 machine).
@@ -60,8 +63,12 @@ There is deliberately no Cg body: the legacy path draws nothing and warns.
     <float2 name="viewportPixelSize" semantic="viewportpixelsize" />
     <float name="nearClip" semantic="nearClipPlane" />
     <float2 name="quadPositionUV" semantic="quadPositionUVType5" size="4" />
+    <float name="highlightEnabled" />
+    <float4 name="highlightColor" />
   </properties>
   <values>
+    <float name="highlightEnabled" value="0.0" />
+    <float4 name="highlightColor" value="0.0 0.0 0.0 1.0" />
   </values>
   <outputs>
     <triStream name="outStream" size="4" struct_name="geometryInS" isInOutParam="true" />
@@ -84,15 +91,21 @@ void gaussianSplatGeometry(
     float2 viewportPixelSize,
     float nearClip,
     float2 quadPosition[4],
+    float highlightEnabled,
+    float4 highlightColor,
     inout TriangleStream<geometryInS> outStream)
 {
     const float kLowPass = 0.3;
     const float kMaxSigmaExtent = 3.0;
     const float kMinRadius = 0.5;
+    // Share of the highlight color in the color of a highlighted splat.
+    const float kHighlightStrength = 0.05;
 
     geometryInS outS = inputs[0];
 
     float opacity = outS.splatOpacity;
+    if (highlightEnabled > 0.5)
+        opacity *= highlightColor.a;
     if (opacity < 1.0 / 255.0)
         return;
 
@@ -167,7 +180,11 @@ void gaussianSplatGeometry(
     if (max(radius1, radius2) < kMinRadius)
         return;
 
-    float4 color = float4(outS.splatColor.rgb, opacity);
+    float3 rgb = outS.splatColor.rgb;
+    if (highlightEnabled > 0.5)
+        rgb = lerp(rgb, highlightColor.rgb, kHighlightStrength);
+
+    float4 color = float4(rgb, opacity);
 
     [unroll] for (int i = 0; i < 4; ++i)
     {
@@ -195,7 +212,9 @@ void gaussianSplatGeometry(
     mat4x4 projection,
     vec2 viewportPixelSize,
     float nearClip,
-    vec2 quadPosition[4])
+    vec2 quadPosition[4],
+    float highlightEnabled,
+    vec4 highlightColor)
 {
     // Low-pass term added to the diagonal of the screen covariance, in pixels squared, so that a
     // thin splat does not vanish.
@@ -204,11 +223,15 @@ void gaussianSplatGeometry(
     // this radius in pixels.
     const float kMaxSigmaExtent = 3.0;
     const float kMinRadius = 0.5;
+    // Share of the highlight color in the color of a highlighted splat.
+    const float kHighlightStrength = 0.05;
 
     GEO_OUT_struct outS = copyFromGEO_IN(0);
 
     // Splats that do not contribute are not emitted. Opacity is already in 0..1.
     float opacity = outS.splatOpacity;
+    if (highlightEnabled > 0.5)
+        opacity *= highlightColor.a;
     if (opacity < 1.0 / 255.0)
         return;
 
@@ -286,8 +309,14 @@ void gaussianSplatGeometry(
     if (max(radius1, radius2) < kMinRadius)
         return;
 
+    // The color comes from the CPU. A highlighted splat (selected, or in template mode) is mixed
+    // with the highlight color at a fixed strength.
+    vec3 rgb = outS.splatColor.rgb;
+    if (highlightEnabled > 0.5)
+        rgb = mix(rgb, highlightColor.rgb, kHighlightStrength);
+
     // Straight color and opacity: the pixel stage premultiplies.
-    vec4 color = vec4(outS.splatColor.rgb, opacity);
+    vec4 color = vec4(rgb, opacity);
 
     for( int i = 0; i < 4; ++i )
     {

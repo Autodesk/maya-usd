@@ -17,6 +17,8 @@
 
 #include "gaussianSplatViewCache.h"
 
+#include <pxr/base/tf/diagnostic.h>
+
 #include <maya/MDrawContext.h>
 #include <maya/MStringArray.h>
 #include <maya/MViewport2Renderer.h>
@@ -37,6 +39,10 @@ const MString kSplatStructOutputName = "outSurfaceFinal";
 
 //! Name of the geometry stage input of the splat shader, and of the stage it is connected to.
 const MString kGpuStageName = "GPUStage";
+
+//! Parameters of the splat shader that tint a selected or highlighted splat.
+const MString kHighlightEnabledParam = "highlightEnabled";
+const MString kHighlightColorParam = "highlightColor";
 
 //! Render item (MRenderItem::InternalObjectId) to its view cache. The cache holds the index
 //! buffer: the render item list of the callback is const, so the buffer is not read from the
@@ -101,6 +107,23 @@ MHWRender::MShaderInstance* CreateGaussianSplatShader()
         kSplatShaderName, kSplatStructOutputName, true, _PreDrawCallback, nullptr);
     if (shader) {
         shader->addInputFragment(kSplatGeometryName, kGpuStageName, kGpuStageName);
+    }
+    return shader;
+}
+
+MHWRender::MShaderInstance* CreateGaussianSplatHighlightShader(
+    const MHWRender::MShaderInstance& splatShader,
+    const MColor&                     highlightColor)
+{
+    MHWRender::MShaderInstance* const shader = splatShader.clone();
+    if (!shader) {
+        return nullptr;
+    }
+    const float color[4]
+        = { highlightColor.r, highlightColor.g, highlightColor.b, highlightColor.a };
+    if (shader->setParameter(kHighlightEnabledParam, 1.0f) != MStatus::kSuccess
+        || shader->setParameter(kHighlightColorParam, color) != MStatus::kSuccess) {
+        TF_WARN("The Gaussian splat highlight could not be set.");
     }
     return shader;
 }

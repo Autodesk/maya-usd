@@ -28,6 +28,7 @@
 
 #include <pxr/pxr.h>
 
+#include <maya/MColor.h>
 #include <maya/MHWGeometry.h>
 #include <maya/MShaderManager.h>
 
@@ -40,6 +41,14 @@ namespace MAYAUSD_NS_DEF {
             null on failure.
 */
 MHWRender::MShaderInstance* CreateGaussianSplatShader();
+
+/*! \brief  Create a copy of the splat shader that mixes the splat colors with a highlight color.
+            The copy keeps the pre-draw callback. Called by the shader cache of the render
+            delegate, once per highlight color. Returns null on failure.
+*/
+MHWRender::MShaderInstance* CreateGaussianSplatHighlightShader(
+    const MHWRender::MShaderInstance& splatShader,
+    const MColor&                     highlightColor);
 
 /*! \brief  Register what the pre-draw callback sorts for a render item: its data and its index
             buffer (one entry per splat). The first call creates the view cache of the item, later
