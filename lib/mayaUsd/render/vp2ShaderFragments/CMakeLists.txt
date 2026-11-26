@@ -79,7 +79,10 @@ if(PXR_VERSION GREATER_EQUAL 2605)
     list(APPEND SHADERFRAGMENTS_XMLS
         GaussianSplatGeometry.xml
         GaussianSplatPixel.xml
+        GaussianSplatColorRgb.xml
+        GaussianSplatColorRgba.xml
         GaussianSplatShader.xml
+        GaussianSplatShaderColorManaged.xml
     )
 endif()
 

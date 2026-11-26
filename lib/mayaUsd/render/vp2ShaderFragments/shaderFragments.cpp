@@ -70,6 +70,8 @@ TF_DEFINE_PRIVATE_TOKENS(
     // The tokens are always defined, since preprocessor directives inside a macro argument list
     // are not portable.
     (GaussianSplatGeometry)
+    (GaussianSplatColorRgb)
+    (GaussianSplatColorRgba)
     (GaussianSplatPixel)
     (GaussianSplatShader)
 
@@ -164,6 +166,8 @@ static const TfTokenVector _FragmentNames = { _tokens->BasisCurvesCubicColorDoma
 
 #ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
                                               _tokens->GaussianSplatGeometry,
+                                              _tokens->GaussianSplatColorRgb,
+                                              _tokens->GaussianSplatColorRgba,
                                               _tokens->GaussianSplatPixel,
 #endif
 

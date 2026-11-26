@@ -32,6 +32,7 @@
 #include <maya/MHWGeometry.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace MAYAUSD_NS_DEF {
@@ -56,6 +57,9 @@ struct HdVP2GaussianSplatSharedData
     //! Spherical harmonics coefficients, (degree + 1)^2 per splat. Empty when not authored. Only
     //! the first coefficient of each splat (band 0) is used.
     PXR_NS::VtVec3fArray _shCoeffs;
+
+    //! The colorSpace metadata of the coefficients attribute. Empty when not authored (sRGB).
+    std::string _colorSpace;
 
     //! Position buffer of the Rprim to be shared among all its draw items.
     std::unique_ptr<MHWRender::MVertexBuffer> _positionsBuffer;

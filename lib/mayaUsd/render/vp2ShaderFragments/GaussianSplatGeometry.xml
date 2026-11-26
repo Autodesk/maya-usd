@@ -31,9 +31,10 @@ viewport size), never from CPU camera state.
 
 The color is evaluated on the CPU from band 0 of the spherical harmonics. This stage mixes it
 with the highlight color when the prim is selected or in template mode (highlightEnabled is 1), at
-a fixed strength. It is not premultiplied: the pixel stage does it. The alpha of highlightColor is
-1, or the factor applied to the opacity of every splat when the highlight is translucent. The two
-uniforms are set on the shared splat shader of each highlight color, in the render delegate.
+a fixed strength. It is not premultiplied: the pixel stage does it, after any color transform.
+The alpha of highlightColor is 1, or the factor applied to the opacity of every splat when the
+highlight is translucent. The two uniforms are set on the shared splat shader of each highlight
+color, in the render delegate.
 
 Bodies: GLSL (verified on Metal-backed OpenGL) and HLSL (a port, NOT VERIFIED: no DirectX 11
 machine).
@@ -315,7 +316,7 @@ void gaussianSplatGeometry(
     if (highlightEnabled > 0.5)
         rgb = mix(rgb, highlightColor.rgb, kHighlightStrength);
 
-    // Straight color and opacity: the pixel stage premultiplies.
+    // Straight color and opacity: the pixel stage premultiplies, after any color transform.
     vec4 color = vec4(rgb, opacity);
 
     for( int i = 0; i < 4; ++i )

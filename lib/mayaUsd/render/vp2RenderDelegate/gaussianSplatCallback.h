@@ -33,14 +33,47 @@
 #include <maya/MShaderManager.h>
 
 #include <memory>
+#include <string>
 
 namespace MAYAUSD_NS_DEF {
 
-/*! \brief  Acquire the splat shader: the GaussianSplatShader graph with the geometry stage and
-            the pre-draw callback. Called once by the shader cache of the render delegate. Returns
-            null on failure.
+//! The transform of the splat colors from their color space to the rendering space.
+struct GaussianSplatColorTransform
+{
+    //! Identifies the transform: its source and rendering spaces.
+    std::string key;
+    //! The source space, sRGB when the declared one is empty or unknown.
+    std::string sourceSpace;
+    //! The OCIO fragment that Maya returns for the source space, and its input and output.
+    MString fragmentName;
+    MString inputName;
+    MString outputName;
+};
+
+/*! \brief  Find the transform of splat colors declared in `declaredColorSpace` (the colorSpace
+            metadata of the coefficients, empty when not authored: sRGB). An unknown space is
+            warned about once and taken as sRGB.
+
+    Returns false when no transform applies: color management is off, the source is the rendering
+    space, or Maya has no fragment for it. Main thread only.
 */
-MHWRender::MShaderInstance* CreateGaussianSplatShader();
+bool GetGaussianSplatColorTransform(
+    const std::string&           declaredColorSpace,
+    GaussianSplatColorTransform& transform);
+
+/*! \brief  A key for splat colors declared in `declaredColorSpace` under the current color
+            management preferences: equal keys get the same transform. Empty when color
+            management is off. Cheap: it asks Maya for no transform. Main thread only.
+*/
+std::string GetGaussianSplatColorSpaceKey(const std::string& declaredColorSpace);
+
+/*! \brief  Acquire a splat shader: the GaussianSplatShader graph, or the same graph with
+            `colorTransform` between the geometry color and the Gaussian falloff, with the
+            geometry stage and the pre-draw callback. Called by the shader cache of the render
+            delegate, once per transform. Returns null on failure. Main thread only.
+*/
+MHWRender::MShaderInstance*
+CreateGaussianSplatShader(const GaussianSplatColorTransform* colorTransform = nullptr);
 
 /*! \brief  Create a copy of the splat shader that mixes the splat colors with a highlight color.
             The copy keeps the pre-draw callback. Called by the shader cache of the render

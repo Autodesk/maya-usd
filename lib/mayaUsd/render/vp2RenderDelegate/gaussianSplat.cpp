@@ -32,6 +32,8 @@
 #include <pxr/imaging/hd/repr.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usdVol/tokens.h>
 
 #include <maya/MColor.h>
@@ -235,6 +237,19 @@ void HdVP2GaussianSplat::_ReadSplatData(PXR_NS::HdSceneDelegate* sceneDelegate)
     _GetVec3fArray(
         sceneDelegate->Get(id, PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients),
         data._shCoeffs);
+
+    // The color space is metadata of the coefficients attribute, not a primvar value: it is read
+    // from the USD prim, as basisCurves.cpp does. It is re-read whenever the primvars are.
+    data._colorSpace.clear();
+    auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
+    const PXR_NS::UsdPrim usdPrim = param->GetDrawScene().GetUsdPrim(id);
+    if (usdPrim) {
+        const PXR_NS::UsdAttribute attr
+            = usdPrim.GetAttribute(PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients);
+        if (attr) {
+            data._colorSpace = attr.GetColorSpace().GetString();
+        }
+    }
 }
 
 /*! \brief  Fill the color buffer from band 0 of the spherical harmonics (view independent).
@@ -561,23 +576,23 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         renderItem->setSelectionMask(selectionMask);
     }
 
-    // The tint: selected splats and splats in template mode mix their color with the highlight
-    // color (the mix strength is a constant of the shader). The item switches to the shared splat
-    // shader of that color.
-    if (itemDirtyBits & DirtySelectionHighlight) {
-        MHWRender::MShaderInstance* shader = nullptr;
-        if (_selectionStatus != kUnselected || inTemplateMode) {
-            MColor tintColor = _GetHighlightColor(PXR_NS::HdPrimTypeTokens->points);
+    // The shader: the shared splat shader of the color space of the splats and, for selected
+    // splats and splats in template mode, of the highlight color they mix their color with (the
+    // mix strength is a constant of the shader). Read here, the commit looks the shader up: a new
+    // color space builds its color transform, which is done on the main thread.
+    const bool updateShader
+        = (itemDirtyBits & (PXR_NS::HdChangeTracker::DirtyPrimvar | DirtySelectionHighlight)) != 0;
+    bool        tintEnabled = false;
+    MColor      tintColor(0.0f, 0.0f, 0.0f, 1.0f);
+    std::string colorSpace;
+    if (updateShader) {
+        colorSpace = _splatSharedData._colorSpace;
+        tintEnabled = _selectionStatus != kUnselected || inTemplateMode;
+        if (tintEnabled) {
+            tintColor = _GetHighlightColor(PXR_NS::HdPrimTypeTokens->points);
             if (tintColor.a >= kOpaqueAlphaThreshold) {
                 tintColor.a = 1.0f;
             }
-            shader = _delegate->GetGaussianSplatShader(tintColor);
-        } else {
-            shader = _delegate->GetGaussianSplatShader();
-        }
-        if (shader != nullptr && shader != drawItemData._shader) {
-            drawItemData._shader = shader;
-            stateToCommit._shader = shader;
         }
     }
 
@@ -592,6 +607,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
     MHWRender::MIndexBuffer*  indexBuffer = drawItemData._indexBuffer.get();
     const std::shared_ptr<const GaussianSplatViewCore::SplatData> splatData = _latestSplatData;
     const unsigned int numSplats = static_cast<unsigned int>(_splatSharedData._points.size());
+    PXR_NS::HdVP2RenderDelegate* const delegate = _delegate;
 
     _delegate->GetVP2ResourceRegistry().EnqueueCommit([drawItem,
                                                        stateToCommit,
@@ -603,7 +619,12 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                                                        opacityBuffer,
                                                        indexBuffer,
                                                        splatData,
-                                                       numSplats]() {
+                                                       numSplats,
+                                                       delegate,
+                                                       updateShader,
+                                                       tintEnabled,
+                                                       tintColor,
+                                                       colorSpace]() {
         MHWRender::MRenderItem* renderItem = drawItem->GetRenderItem();
         if (ARCH_UNLIKELY(!renderItem)) {
             return;
@@ -613,8 +634,13 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             renderItem->enable(*stateToCommit._enabled);
         }
 
-        if (stateToCommit._shader != nullptr) {
-            renderItem->setShader(stateToCommit._shader);
+        if (updateShader) {
+            MHWRender::MShaderInstance* const shader = tintEnabled
+                ? delegate->GetGaussianSplatShader(colorSpace, tintColor)
+                : delegate->GetGaussianSplatShader(colorSpace);
+            if (shader && shader != renderItem->getShader()) {
+                renderItem->setShader(shader);
+            }
         }
 
         PXR_NS::ProxyRenderDelegate& drawScene = param->GetDrawScene();

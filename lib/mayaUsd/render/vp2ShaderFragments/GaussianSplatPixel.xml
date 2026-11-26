@@ -11,10 +11,11 @@ otherwise accompanies this software in either electronic or hard copy form.
 Pixel stage of Gaussian splats.
 
 Inputs come from the GaussianSplatGeometry stage through the stock ColorFromGS and UVFromGS
-fragments (connected in the GaussianSplatShader graph). The color is straight (rgb, opacity).
-The alpha is scaled by the falloff, then the rgb is premultiplied by it: the output has the
-premultiplied color and a transparency of 1 - alpha, which mayaComputeSurfaceFinal turns into the
-premultiplied outSurfaceFinal. This fragment reads no texture.
+fragments (connected in the GaussianSplatShader graph). The color is straight (rgb, opacity),
+so that a color transform can act on it before this stage. The alpha is scaled by the falloff,
+then the rgb is premultiplied by it: the output has the premultiplied color and a transparency
+of 1 - alpha, which mayaComputeSurfaceFinal turns into the premultiplied outSurfaceFinal. This
+fragment reads no texture.
 
 The Gaussian falloff exp(-d^2 / 2) is computed from the corner distance d in sigma units. Pixels
 beyond the extent written in uvFromGS.z (where the splat is under 1/255) are discarded.

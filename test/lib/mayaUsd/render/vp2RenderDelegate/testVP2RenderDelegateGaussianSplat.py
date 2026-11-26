@@ -498,6 +498,19 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         path = samplePath('twoOverlapping')
         return self.createProxy(path)
 
+    def drawOverlappingRaw(self):
+        """The overlapping sample, with its coefficients declared in the rendering space so that
+        no color conversion applies: the pixel expectations of the tests that use it are
+        raw colors, and they test sorting and highlight, not color management. (Turning color
+        management off changes the pixel balance these thresholds were tuned on.)"""
+        stage = Usd.Stage.Open(samplePath('twoOverlapping'))
+        stage.GetPrimAtPath(SPLAT_PRIM_PATH).GetAttribute(
+            'radiance:sphericalHarmonicsCoefficients').SetColorSpace(self.renderingSpace())
+        path = os.path.join(self._testDir, 'twoOverlappingRaw.usda')
+        stage.Export(path)
+        del stage
+        return self.createProxy(path)
+
     def testTwoPanesMatchSinglePaneReferences(self):
         # Splat 0 (red) is at z=0, splat 1 (blue) at z=0.2: from the front the blue one is
         # on top, from the back the red one.
@@ -765,7 +778,7 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
     def testOpaqueHighlightStillSorted(self):
         # A selected prim with an opaque highlight color is still drawn sorted, from both
         # sides, as transparent geometry, and its splats show the highlight tint.
-        shape = self.drawOverlapping()
+        shape = self.drawOverlappingRaw()
         panel = mayaUtils.activeModelPanel()
         front = self.createCamera('camFront', self.FRONT)
         back = self.createCamera('camBack', self.BACK)
@@ -927,7 +940,7 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         # highlight color cannot be produced from a test. What is checked: translucent splats
         # that are tinted blend and stay sorted from both sides (the sorted path that the
         # translucent highlight shares with the opaque one).
-        shape = self.drawOverlapping()
+        shape = self.drawOverlappingRaw()
         panel = mayaUtils.activeModelPanel()
         front = self.createCamera('camFront', self.FRONT)
         back = self.createCamera('camBack', self.BACK)
@@ -940,6 +953,99 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         # wins the overlap.
         self.assertBlueOnTop(selFront)
         self.assertRedOnTop(selBack)
+
+
+    # ------------------------------------------------------------------
+    # Color space of the splat colors (converted to the rendering space on the GPU)
+    # ------------------------------------------------------------------
+
+    # sRGB encoded 0.5 as a scene-linear value: the neutral gray the conversion must give in any
+    # neutral rendering space.
+    SRGB_HALF_AS_LINEAR = 0.21404114
+
+    def setColorManagement(self, enabled):
+        previous = cmds.colorManagementPrefs(query=True, cmEnabled=True)
+        cmds.colorManagementPrefs(edit=True, cmEnabled=enabled)
+        self.addCleanup(cmds.colorManagementPrefs, edit=True, cmEnabled=previous)
+
+    def renderingSpace(self):
+        return cmds.colorManagementPrefs(query=True, renderingSpaceName=True)
+
+    def drawGraySplat(self, fileName, gray, colorSpace=None):
+        """Draw one splat whose band-0 color is `gray` (a color space is declared on the
+        coefficients when given), and return its center pixel. The proxy is deleted after."""
+        coeff = (gray - 0.5) / self.C0
+        path = self.createSplatStage(fileName, [(0, 0, 0)], colors=[(coeff,) * 3],
+                                     extent=self.BOX)
+        if colorSpace is not None:
+            stage = Usd.Stage.Open(path)
+            attr = stage.GetPrimAtPath(SPLAT_PRIM_PATH).GetAttribute(
+                'radiance:sphericalHarmonicsCoefficients')
+            attr.SetColorSpace(colorSpace)
+            stage.GetRootLayer().Save()
+            del stage
+        shape = self.createProxy(path)
+        self.setCamera(translate=(0, 0, 5))
+        panel = mayaUtils.activeModelPanel()
+        self.setStyle(panel, 'shaded')
+        pixel = self.centerPixel(self.shot(panel, fileName.replace('.usda', '.png')))
+        cmds.delete(cmds.listRelatives(shape, parent=True)[0])
+        return pixel
+
+    def testSrgbSplatIsConvertedToRenderingSpace(self):
+        self.setColorManagement(True)
+        rendering = self.renderingSpace()
+        if rendering in ('sRGB', ''):
+            self.skipTest('rendering space is sRGB: no conversion to observe')
+
+        converted = self.drawGraySplat('tp48_srgb.usda', 0.5, 'sRGB')
+        # The same color as an already converted value, drawn without any transform.
+        expected = self.drawGraySplat('tp48_expected.usda', self.SRGB_HALF_AS_LINEAR, rendering)
+        # The old, washed out look: the sRGB value taken as scene-linear.
+        washedOut = self.drawGraySplat('tp48_washed.usda', 0.5, rendering)
+
+        self.assertTrue(self.near(converted, expected, 6), (converted, expected))
+        self.assertGreater(washedOut[0] - converted[0], 20, (converted, washedOut))
+
+    def testColorManagementOffKeepsRawColor(self):
+        self.setColorManagement(False)
+
+        declared = self.drawGraySplat('tp49_srgb.usda', 0.5, 'sRGB')
+        plain = self.drawGraySplat('tp49_plain.usda', 0.5)
+
+        self.assertTrue(self.near(declared, (128, 128, 128), 10), declared)
+        self.assertTrue(self.near(plain, (128, 128, 128), 10), plain)
+
+    def testDeclaredColorSpaceIsUsedUnknownFallsBack(self):
+        self.setColorManagement(True)
+        rendering = self.renderingSpace()
+        if rendering in ('sRGB', ''):
+            self.skipTest('rendering space is sRGB: no conversion to observe')
+
+        notAuthored = self.drawGraySplat('tp50_none.usda', 0.5)
+        srgb = self.drawGraySplat('tp50_srgb.usda', 0.5, 'sRGB')
+        unknown = self.drawGraySplat('tp50_unknown.usda', 0.5, 'NoSuchColorSpace')
+        inRendering = self.drawGraySplat('tp50_rendering.usda', 0.5, rendering)
+
+        # Nothing authored and an unknown name both fall back to sRGB.
+        self.assertTrue(self.near(notAuthored, srgb, 4), (notAuthored, srgb))
+        self.assertTrue(self.near(unknown, srgb, 4), (unknown, srgb))
+        # The declared name is read: a splat declared in the rendering space is not converted.
+        self.assertGreater(inRendering[0] - srgb[0], 20, (srgb, inRendering))
+
+    def testRawColorSpaceIsNotConverted(self):
+        self.setColorManagement(True)
+        rendering = self.renderingSpace()
+        if rendering in ('sRGB', ''):
+            self.skipTest('rendering space is sRGB: no conversion to observe')
+
+        raw = self.drawGraySplat('tp56_raw.usda', 0.5, 'raw')
+        inRendering = self.drawGraySplat('tp56_rendering.usda', 0.5, rendering)
+        srgb = self.drawGraySplat('tp56_srgb.usda', 0.5, 'sRGB')
+
+        # Raw data is drawn as is, like a color already in the rendering space.
+        self.assertTrue(self.near(raw, inRendering, 4), (raw, inRendering))
+        self.assertGreater(raw[0] - srgb[0], 20, (srgb, raw))
 
 
 if __name__ == '__main__':

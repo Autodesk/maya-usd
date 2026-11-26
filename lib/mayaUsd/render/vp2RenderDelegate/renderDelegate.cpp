@@ -337,40 +337,43 @@ public:
      */
     MHWRender::MShaderInstance* Get3dCPVFatPointShader() const { return _3dCPVFatPointShader; }
 
-    /*! \brief  Returns the Gaussian splat shader, null when splats are not supported.
+    /*! \brief  Returns the Gaussian splat shader without color transform, null when splats are
+                not supported.
      */
     MHWRender::MShaderInstance* GetGaussianSplatShader() const { return _gaussianSplatShader; }
 
-    /*! \brief  Returns the Gaussian splat shader tinted with a highlight color, null when splats
-                are not supported.
+    /*! \brief  Returns the Gaussian splat shader for splat colors in `colorSpace`, null when
+                splats are not supported. Main thread only: it can build a color transform.
      */
-    MHWRender::MShaderInstance* GetGaussianSplatShader(const MColor& highlightColor)
+    MHWRender::MShaderInstance* GetGaussianSplatShader(const std::string& colorSpace)
     {
-        if (!_gaussianSplatShader) {
+        tbb::spin_rw_mutex::scoped_lock lock(_gaussianSplatShaders._mutex, true /*write*/);
+        return _GetGaussianSplatShader(colorSpace);
+    }
+
+    /*! \brief  Returns the Gaussian splat shader for splat colors in `colorSpace`, tinted with a
+                highlight color. Null when splats are not supported. Main thread only.
+     */
+    MHWRender::MShaderInstance*
+    GetGaussianSplatShader(const std::string& colorSpace, const MColor& highlightColor)
+    {
+        tbb::spin_rw_mutex::scoped_lock   lock(_gaussianSplatShaders._mutex, true /*write*/);
+        MHWRender::MShaderInstance* const base = _GetGaussianSplatShader(colorSpace);
+        if (!base) {
             return nullptr;
         }
 
-        // Look for it first with reader lock
-        tbb::spin_rw_mutex::scoped_lock lock(_gaussianSplatHighlightShaders._mutex, false);
-        auto it = _gaussianSplatHighlightShaders._map.find(highlightColor);
-        if (it != _gaussianSplatHighlightShaders._map.end()) {
-            return it->second;
-        }
-
-        // Upgrade to writer lock.
-        lock.upgrade_to_writer();
-
-        // Double check that it wasn't inserted by another thread
-        it = _gaussianSplatHighlightShaders._map.find(highlightColor);
-        if (it != _gaussianSplatHighlightShaders._map.end()) {
+        auto&      tinted = _gaussianSplatShaders._highlighted[base];
+        const auto it = tinted.find(highlightColor);
+        if (it != tinted.end()) {
             return it->second;
         }
 
         MHWRender::MShaderInstance* shader = nullptr;
 #ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
-        shader = MayaUsd::CreateGaussianSplatHighlightShader(*_gaussianSplatShader, highlightColor);
+        shader = MayaUsd::CreateGaussianSplatHighlightShader(*base, highlightColor);
         if (shader) {
-            _gaussianSplatHighlightShaders._map[highlightColor] = shader;
+            tinted[highlightColor] = shader;
         }
 #endif
         return shader;
@@ -589,7 +592,9 @@ public:
             }
             _3dSolidShaders._map.clear();
             _3dFatPointShaders._map.clear();
-            _gaussianSplatHighlightShaders._map.clear();
+            _gaussianSplatShaders._byColorSpace.clear();
+            _gaussianSplatShaders._colorManaged.clear();
+            _gaussianSplatShaders._highlighted.clear();
             _userCache._map.clear();
             _3dDefaultMaterialShader = nullptr;
             _3dCPVSolidShader = nullptr;
@@ -616,7 +621,6 @@ private:
     MShaderMap _fallbackShaders[FallbackShaderTypeCount];
     MShaderMap _3dSolidShaders;
     MShaderMap _3dFatPointShaders;
-    MShaderMap _gaussianSplatHighlightShaders; //!< Gaussian splat shaders by highlight color
 
     //!< Fallback shaders with CPV support
     MHWRender::MShaderInstance* _fallbackCPVShaders[FallbackShaderTypeCount] { nullptr };
@@ -626,6 +630,68 @@ private:
     MHWRender::MShaderInstance* _3dCPVSolidShader { nullptr };    //!< 3d CPV solid-color shader
     MHWRender::MShaderInstance* _3dCPVFatPointShader { nullptr }; //!< 3d CPV fat point shader
     MHWRender::MShaderInstance* _gaussianSplatShader { nullptr }; //!< Gaussian splat shader
+
+    //! The Gaussian splat shaders other than the plain one.
+    struct GaussianSplatShaders
+    {
+        tbb::spin_rw_mutex _mutex;
+        //! By declared color space key (GetGaussianSplatColorSpaceKey): the shader it resolved
+        //! to, so that a known space asks Maya for no transform.
+        std::unordered_map<std::string, MHWRender::MShaderInstance*> _byColorSpace;
+        //! By color transform key. Null: the transform could not be built, the plain shader is
+        //! used and the build is not retried.
+        std::unordered_map<std::string, MHWRender::MShaderInstance*> _colorManaged;
+        //! By untinted shader, then by highlight color.
+        std::unordered_map<
+            const MHWRender::MShaderInstance*,
+            std::unordered_map<MColor, MHWRender::MShaderInstance*, MColorHash>>
+            _highlighted;
+    };
+    GaussianSplatShaders _gaussianSplatShaders;
+
+    //! The untinted Gaussian splat shader for `colorSpace`. The lock of _gaussianSplatShaders
+    //! is held.
+    MHWRender::MShaderInstance* _GetGaussianSplatShader(const std::string& colorSpace)
+    {
+#ifdef MAYAUSD_ENABLE_GAUSSIAN_SPLAT
+        if (!_gaussianSplatShader) {
+            return nullptr;
+        }
+        const std::string declaredKey = MayaUsd::GetGaussianSplatColorSpaceKey(colorSpace);
+        if (declaredKey.empty()) {
+            return _gaussianSplatShader;
+        }
+        const auto declared = _gaussianSplatShaders._byColorSpace.find(declaredKey);
+        if (declared != _gaussianSplatShaders._byColorSpace.end()) {
+            return declared->second;
+        }
+
+        MayaUsd::GaussianSplatColorTransform transform;
+        if (!MayaUsd::GetGaussianSplatColorTransform(colorSpace, transform)) {
+            _gaussianSplatShaders._byColorSpace[declaredKey] = _gaussianSplatShader;
+            return _gaussianSplatShader;
+        }
+
+        auto it = _gaussianSplatShaders._colorManaged.find(transform.key);
+        if (it == _gaussianSplatShaders._colorManaged.end()) {
+            MHWRender::MShaderInstance* const shader
+                = MayaUsd::CreateGaussianSplatShader(&transform);
+            if (!shader) {
+                TF_WARN(
+                    "The color management of the Gaussian splat color space '%s' could not be "
+                    "built: the color is drawn untransformed.",
+                    transform.sourceSpace.c_str());
+            }
+            it = _gaussianSplatShaders._colorManaged.emplace(transform.key, shader).first;
+        }
+        MHWRender::MShaderInstance* const shader = it->second ? it->second : _gaussianSplatShader;
+        _gaussianSplatShaders._byColorSpace[declaredKey] = shader;
+        return shader;
+#else
+        (void)colorSpace;
+        return _gaussianSplatShader;
+#endif
+    }
 
     HdVP2ShaderCache _userCache; //!< A thread-safe cache of user generated shaders.
 };
@@ -1258,20 +1324,30 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::Get3dFatPointShader(const MColo
     return sShaderCache.Get3dFatPointShader(color);
 }
 
-/*! \brief  Returns the Gaussian splat shader, shared by every splat render item.
+/*! \brief  Returns the Gaussian splat shader without color transform.
  */
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetGaussianSplatShader() const
 {
     return sShaderCache.GetGaussianSplatShader();
 }
 
-/*! \brief  Returns the Gaussian splat shader tinted with a highlight color, shared by every splat
-            render item with that color.
+/*! \brief  Returns the Gaussian splat shader for splat colors in a color space, shared by every
+            splat render item with that color space.
  */
 MHWRender::MShaderInstance*
-HdVP2RenderDelegate::GetGaussianSplatShader(const MColor& highlightColor) const
+HdVP2RenderDelegate::GetGaussianSplatShader(const std::string& colorSpace) const
 {
-    return sShaderCache.GetGaussianSplatShader(highlightColor);
+    return sShaderCache.GetGaussianSplatShader(colorSpace);
+}
+
+/*! \brief  Returns the Gaussian splat shader tinted with a highlight color, shared by every splat
+            render item with that color space and color.
+ */
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetGaussianSplatShader(
+    const std::string& colorSpace,
+    const MColor&      highlightColor) const
+{
+    return sShaderCache.GetGaussianSplatShader(colorSpace, highlightColor);
 }
 
 /*! \brief  Returns a sampler state as specified by the description.

@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <string>
 
 constexpr char VP2_RENDER_DELEGATE_SEPARATOR = ';';
 
@@ -138,7 +139,9 @@ public:
     MHWRender::MShaderInstance* Get3dCPVSolidShader() const;
     MHWRender::MShaderInstance* Get3dCPVFatPointShader() const;
     MHWRender::MShaderInstance* GetGaussianSplatShader() const;
-    MHWRender::MShaderInstance* GetGaussianSplatShader(const MColor& highlightColor) const;
+    MHWRender::MShaderInstance* GetGaussianSplatShader(const std::string& colorSpace) const;
+    MHWRender::MShaderInstance*
+    GetGaussianSplatShader(const std::string& colorSpace, const MColor& highlightColor) const;
     MHWRender::MShaderInstance*
     Get3dFatPointShader(const MColor& color = MColor(1.f, 1.f, 1.f)) const;
 
