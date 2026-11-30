@@ -63,9 +63,10 @@ public:
         const PXR_NS::UsdStageRefPtr& stage,
         const std::string&            sceneFile = {});
 
-    //! Where to write the scene copy all the renders read: next to the scene, named like the
-    //! copy Maya writes for each batch render, UTF-8 encoded. Empty when the path cannot be passed
-    //! in a MEL string.
+    //! Where to write the scene copy all the renders read: next to the scene, UTF-8 encoded. The
+    //! name differs from the copy Maya writes for a single batch render, which Maya deletes on
+    //! its own schedule and can be in the same folder. Empty when the path cannot be passed in a
+    //! MEL string.
     static std::string getSceneCopyPath();
 
     //! Writes the scene copy to `path` the way Maya's batch render exports its own copy, keeping

@@ -52,7 +52,8 @@ public:
     //! After cancel(), the first command waits for the canceled processes to exit.
     void start(std::vector<MString> commands, const std::string& sceneCopy = {});
 
-    //! Drops the renders not started yet and deletes the scene copy; a running one carries on.
+    //! Drops the renders not started yet and deletes the scene copy; a running one carries on,
+    //! and the scene copy is then left on disk.
     void clear();
 
     //! Kills the running render and drops the renders not started yet. The scene copy is

@@ -75,8 +75,8 @@ MayaBatchRenderHandler::displayNameFor(const AdskUsdRenderSetup::RenderDescripti
     }
 
     MString label;
-    label.format(GET_MAYAUSDUI_MSTR(kBatchRenderTarget), MString(target.c_str()));
-    return label.asChar();
+    label.format(GET_MAYAUSDUI_MSTR(kBatchRenderTarget), utf8ToMString(target));
+    return label.asUTF8();
 }
 
 /* static */

@@ -25,9 +25,11 @@
 #include <maya/MTimerMessage.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
-#include <regex>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -35,6 +37,46 @@ constexpr float kPollSeconds = 0.5f;
 // Timer ticks to let pass after the watched processes exit. Maya notices the exit on its own
 // schedule, and offers to cancel a render it still believes is running.
 constexpr int kTicksAfterExit = 2;
+
+// Splits a MEL command into its words. Double quotes group a word and are dropped, a backslash
+// in quotes escapes the next character, and a semicolon ends the command.
+std::vector<std::string> splitMelWords(const std::string& command)
+{
+    std::vector<std::string> words;
+    std::string              word;
+    bool                     inWord = false;
+    bool                     quoted = false;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c = command[i];
+        if (quoted) {
+            if (c == '\\' && i + 1 < command.size()) {
+                word += command[++i];
+            } else if (c == '"') {
+                quoted = false;
+            } else {
+                word += c;
+            }
+        } else if (c == '"') {
+            quoted = true;
+            inWord = true;
+        } else if (c == ';') {
+            break;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            if (inWord) {
+                words.push_back(word);
+                word.clear();
+                inWord = false;
+            }
+        } else {
+            word += c;
+            inWord = true;
+        }
+    }
+    if (inWord) {
+        words.push_back(word);
+    }
+    return words;
+}
 
 } // namespace
 
@@ -88,6 +130,10 @@ void MayaBatchRenderQueue::cancel()
 void MayaBatchRenderQueue::clear()
 {
     _pending.clear();
+    // A running render may not have opened the scene copy yet, so the copy is left behind.
+    if (std::any_of(_watchedProcesses.begin(), _watchedProcesses.end(), isProcessRunning)) {
+        _sceneCopy.clear();
+    }
     _stopWatching();
     _removeCallbacks();
     _deleteSceneCopy();
@@ -131,12 +177,17 @@ void MayaBatchRenderQueue::_stopWatching()
 /* static */
 bool MayaBatchRenderQueue::stopsQueue(const std::string& command)
 {
+    const std::vector<std::string> words = splitMelWords(command);
+    if (words.empty() || words.front() != "batchRender") {
+        return false;
+    }
     // A bare batchRender is the renderer's cancel procedure; -renderCommandOptions or -filename
-    // starts a render.
-    static const std::regex kStop(
-        R"re(^\s*batchRender\s*;?\s*$|)re"
-        R"re(^\s*batchRender\b.*"?-(?:renderCommandOptions|rco|filename|f)"?\s)re");
-    return std::regex_search(command, kStop);
+    // starts a render. Flag values, such as the image path of a status report, are whole words.
+    return words.size() == 1
+        || std::any_of(words.begin() + 1, words.end(), [](const std::string& word) {
+               return word == "-renderCommandOptions" || word == "-rco" || word == "-filename"
+                   || word == "-f";
+           });
 }
 
 void MayaBatchRenderQueue::_startNext()
@@ -174,6 +225,8 @@ void MayaBatchRenderQueue::_startNext()
         MString warning;
         warning.format(GET_MAYAUSDUI_MSTR(kBatchRenderQueueDropped), count);
         MGlobal::displayWarning(warning);
+    } else {
+        MGlobal::displayWarning(GET_MAYAUSDUI_MSTR(kBatchRenderNotStarted));
     }
     clear();
 }

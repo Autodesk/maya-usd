@@ -129,7 +129,7 @@ std::string MayaBatchRenderAllHandler::getSceneCopyPath()
     const std::string path
         = (scene.parent_path()
            / std::filesystem::u8path(
-               scene.stem().u8string() + "__" + std::to_string(processId) + extension))
+               scene.stem().u8string() + "__renderAll__" + std::to_string(processId) + extension))
               .generic_u8string();
     return canPassInMelString(path) ? path : std::string();
 }
@@ -175,7 +175,7 @@ std::vector<MString> MayaBatchRenderAllHandler::buildBatchRenderCommands(
         }
         if (skipReason.length() > 0) {
             MString warning;
-            warning.format(skipReason, MString(layer.name.c_str()));
+            warning.format(skipReason, utf8ToMString(layer.name));
             MGlobal::displayWarning(warning);
             continue;
         }

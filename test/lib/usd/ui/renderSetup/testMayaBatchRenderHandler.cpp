@@ -150,6 +150,18 @@ TEST_F(MayaBatchRenderHandlerTest, DisplayNameNamesTheActiveRenderLayer)
         "Batch render Beauty");
 }
 
+TEST_F(MayaBatchRenderHandlerTest, DisplayNameKeepsANonAsciiRenderSettingName)
+{
+    // Render layer names are ASCII identifiers, but prim names can be UTF-8: "Beaute" with
+    // U+00E9.
+    const SdfPath settings("/Render/Beaut\xC3\xA9");
+    ASSERT_FALSE(settings.IsEmpty());
+
+    EXPECT_EQ(
+        MayaBatchRenderHandler::displayNameFor(RenderDescription { stage, settings }),
+        "Batch render Beaut\xC3\xA9");
+}
+
 TEST_F(MayaBatchRenderHandlerTest, DisplayNameNamesTheRenderSettingWithoutActiveRenderLayer)
 {
     manager().createRenderLayer(stage, "Beauty");
@@ -271,7 +283,8 @@ TEST_F(MayaBatchRenderHandlerTest, SceneCopyIsWrittenNextToTheScene)
     EXPECT_EQ(copy.parent_path(), scene.parent_path());
     int processId = 0;
     MGlobal::executeCommand("getpid", processId);
-    EXPECT_EQ(copy.stem().string(), scene.stem().string() + "__" + std::to_string(processId));
+    EXPECT_EQ(
+        copy.stem().string(), scene.stem().string() + "__renderAll__" + std::to_string(processId));
     EXPECT_FALSE(copy.extension().empty());
 
     layerFiles.push_back(copy);
@@ -474,6 +487,11 @@ TEST_F(MayaBatchRenderQueueTest, OnlyCancellingOrStartingARenderStopsTheQueue)
     EXPECT_FALSE(
         MayaBatchRenderQueue::stopsQueue("batchRender \"-status\" \"-1111 5704 \\\"\";\n"));
     EXPECT_FALSE(MayaBatchRenderQueue::stopsQueue("print \"batchRender\""));
+    // Flags inside the image path of a status report.
+    EXPECT_FALSE(MayaBatchRenderQueue::stopsQueue(
+        "batchRender \"-status\" \"50 5704 \\\"C:/images/shot-f 01.exr\\\"\";\n"));
+    EXPECT_FALSE(MayaBatchRenderQueue::stopsQueue(
+        "batchRender \"-status\" \"50 5704 \\\"C:/images/a -filename b.exr\\\"\";\n"));
 }
 
 TEST_F(MayaBatchRenderQueueTest, LaunchWithoutBatchProcessDropsPendingRenders)
@@ -505,8 +523,19 @@ TEST_F(MayaBatchRenderQueueTest, SceneCopyLastsUntilTheQueueIsDone)
     // The last render still reads it.
     EXPECT_TRUE(std::filesystem::exists(copy));
 
+    killChildren();
     queue().clear();
     EXPECT_FALSE(std::filesystem::exists(copy));
+}
+
+TEST_F(MayaBatchRenderQueueTest, ClearKeepsTheSceneCopyForTheRunningRender)
+{
+    const std::filesystem::path copy = createSceneCopy("testMayaBatchRenderQueueClearCopy.ma");
+
+    queue().start({ spawnChildCommand(), MString("print \"\"") }, copy.string());
+    queue().clear();
+    EXPECT_FALSE(queue().isRunning());
+    EXPECT_TRUE(std::filesystem::exists(copy));
 }
 
 TEST_F(MayaBatchRenderQueueTest, NewSceneKeepsTheSceneCopyForTheRunningRender)
@@ -521,6 +550,7 @@ TEST_F(MayaBatchRenderQueueTest, NewSceneKeepsTheSceneCopyForTheRunningRender)
     // The running render still reads it.
     EXPECT_TRUE(std::filesystem::exists(copy));
 
+    killChildren();
     queue().clear();
     EXPECT_FALSE(std::filesystem::exists(copy));
 }
@@ -565,6 +595,7 @@ TEST_F(MayaBatchRenderQueueTest, RestartWithTheSameSceneCopyKeepsIt)
     queue().start({ spawnChildCommand() }, copy.string());
     EXPECT_TRUE(std::filesystem::exists(copy));
 
+    killChildren();
     queue().clear();
     EXPECT_FALSE(std::filesystem::exists(copy));
 }
