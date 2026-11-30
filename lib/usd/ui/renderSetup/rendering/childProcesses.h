@@ -54,7 +54,8 @@ MAYAUSD_UI_PUBLIC WatchedProcess watchProcess(ProcessId id);
 //! was reused by another process.
 MAYAUSD_UI_PUBLIC bool isProcessRunning(WatchedProcess process);
 
-//! Ends the watched process if it is still running.
+//! Ends the watched process if it is still running. On Windows, waits for it to exit, up to a
+//! few seconds.
 MAYAUSD_UI_PUBLIC void terminateProcess(WatchedProcess process);
 
 //! Releases what watchProcess() acquired.

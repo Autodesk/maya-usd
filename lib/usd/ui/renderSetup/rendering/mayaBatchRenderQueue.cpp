@@ -105,7 +105,7 @@ void MayaBatchRenderQueue::_deleteSceneCopy()
 {
     if (!_sceneCopy.empty()) {
         std::error_code ignored;
-        std::filesystem::remove(_sceneCopy, ignored);
+        std::filesystem::remove(std::filesystem::u8path(_sceneCopy), ignored);
         _sceneCopy.clear();
     }
 }

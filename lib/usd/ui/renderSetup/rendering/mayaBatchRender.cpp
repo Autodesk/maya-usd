@@ -26,7 +26,7 @@
 #include <maya/MGlobal.h>
 #include <ufe/pathString.h>
 
-#include <filesystem>
+#include <algorithm>
 
 namespace {
 // A Render flag and its value, quoted for the MEL string literal the flags are passed in.
@@ -57,6 +57,13 @@ bool isStageDirty(const PXR_NS::UsdStageRefPtr& stage)
 } // namespace
 
 namespace MayaUsdRenderSetup {
+
+MString utf8ToMString(const std::string& text)
+{
+    MString result;
+    result.setUTF8(text.c_str());
+    return result;
+}
 
 bool saveForBatchRender(const PXR_NS::UsdStageRefPtr& stage)
 {
@@ -91,10 +98,10 @@ MString batchRenderCommand(const std::string& extraOptions, const std::string& s
 
     MString command = "batchRender ";
     if (!sceneFile.empty()) {
-        command += "-filename \"" + MString(sceneFile.c_str()) + "\" ";
+        command += "-filename \"" + utf8ToMString(sceneFile) + "\" ";
     }
     return command + "-renderCommandOptions \"-interactive 1 " + rendererOptions + " "
-        + MString(extraOptions.c_str()) + "\"";
+        + utf8ToMString(extraOptions) + "\"";
 }
 
 std::string activeRenderDescriptionOptions(
@@ -124,8 +131,11 @@ std::string sessionLayerPath(const AdskUsdRenderSetup::RenderLayerInfo& renderLa
     if (!layer || layer->IsAnonymous()) {
         return {};
     }
-    // MEL string escapes would consume Windows backslashes.
-    return std::filesystem::path(layer->GetRealPath()).generic_string();
+    // MEL string escapes would consume Windows backslashes. std::filesystem::path would read the
+    // UTF-8 path in the locale encoding, and can throw on Windows.
+    std::string path = layer->GetRealPath();
+    std::replace(path.begin(), path.end(), '\\', '/');
+    return path;
 }
 
 bool canPassInMelString(const std::string& text) { return text.find('"') == std::string::npos; }

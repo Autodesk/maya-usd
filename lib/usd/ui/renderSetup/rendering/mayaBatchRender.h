@@ -25,8 +25,11 @@
 
 #include <string>
 
-// Helpers shared by the Maya batch render handlers.
+// Helpers shared by the Maya batch render handlers. Paths and options are UTF-8 encoded.
 namespace MayaUsdRenderSetup {
+
+//! `text`, UTF-8 encoded, as an MString. MString(const char*) assumes the locale encoding.
+MString utf8ToMString(const std::string& text);
 
 //! Offers to save the scene when a layer used by `stage` is dirty, since the batch process
 //! renders the saved files. Returns false when the user cancels.

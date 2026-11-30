@@ -74,6 +74,9 @@ std::shared_ptr<AdskUsdRenderSetup::IRenderResult> MayaBatchRenderAllHandler::re
     // Each batchRender would otherwise write its own copy of the scene, and ask again about
     // saving the USD edits.
     if (!sceneCopy.empty() && !exportSceneCopy(sceneCopy)) {
+        MString warning;
+        warning.format(GET_MAYAUSDUI_MSTR(kBatchRenderSceneCopyFailed), utf8ToMString(sceneCopy));
+        MGlobal::displayWarning(warning);
         return {};
     }
 
@@ -115,8 +118,8 @@ bool MayaBatchRenderAllHandler::askToAbortCurrentRender()
 /* static */
 std::string MayaBatchRenderAllHandler::getSceneCopyPath()
 {
-    const std::filesystem::path scene(MFileIO::currentFile().asChar());
-    std::string                 extension = scene.extension().string();
+    const std::filesystem::path scene = std::filesystem::u8path(MFileIO::currentFile().asUTF8());
+    std::string                 extension = scene.extension().u8string();
     if (extension.empty()) {
         extension = MFileIO::fileType() == "mayaBinary" ? ".mb" : ".ma";
     }
@@ -125,8 +128,9 @@ std::string MayaBatchRenderAllHandler::getSceneCopyPath()
 
     const std::string path
         = (scene.parent_path()
-           / (scene.stem().string() + "__" + std::to_string(processId) + extension))
-              .generic_string();
+           / std::filesystem::u8path(
+               scene.stem().u8string() + "__" + std::to_string(processId) + extension))
+              .generic_u8string();
     return canPassInMelString(path) ? path : std::string();
 }
 
@@ -141,7 +145,7 @@ bool MayaBatchRenderAllHandler::exportSceneCopy(const std::string& path)
     // session would otherwise make Maya ask to overwrite it.
     const MStatus status = MGlobal::executeCommand(
         "file -force -exportAll -preserveReferences -type \"" + MFileIO::fileType() + "\" \""
-        + MString(path.c_str()) + "\"");
+        + utf8ToMString(path) + "\"");
     MGlobal::executeCommand("putenv \"MAYA_BATCH_RENDER_EXPORT\" \"\"");
     return status;
 }

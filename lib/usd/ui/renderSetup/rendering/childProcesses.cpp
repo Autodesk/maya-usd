@@ -52,6 +52,10 @@ static_assert(std::is_same<MayaUsdRenderSetup::ProcessId, DWORD>::value, "Proces
 
 namespace {
 
+#ifdef _WIN32
+constexpr DWORD kTerminateTimeoutMs = 5000;
+#endif
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 // Reads the state and parent ID fields of /proc/<pid>/stat. The command name before them is in
 // parentheses and can contain spaces.
@@ -165,8 +169,12 @@ bool isProcessRunning(WatchedProcess process)
 void terminateProcess(WatchedProcess process)
 {
 #ifdef _WIN32
+    // TerminateProcess returns before the process exits, while it may still hold the scene copy
+    // open, and a new render all overwrites that copy right away.
     if (const HANDLE handle = toHandle(process)) {
-        TerminateProcess(handle, 1);
+        if (TerminateProcess(handle, 1)) {
+            WaitForSingleObject(handle, kTerminateTimeoutMs);
+        }
     }
 #else
     // A PID that is no longer a running child of this process may belong to another process now.

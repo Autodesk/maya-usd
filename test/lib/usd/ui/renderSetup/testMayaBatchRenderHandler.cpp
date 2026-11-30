@@ -225,6 +225,25 @@ TEST_F(MayaBatchRenderHandlerTest, RenderAllCoversASavedRenderLayerThatIsNotLoad
     EXPECT_NE(std::string(commands[0].asChar()).find(expectedSession), std::string::npos);
 }
 
+TEST_F(MayaBatchRenderHandlerTest, RenderAllPassesANonAsciiRenderLayerPath)
+{
+    // U+6E32 in UTF-8, outside most locale code pages.
+    layerFiles.push_back(
+        std::filesystem::temp_directory_path()
+        / std::filesystem::u8path("testMayaBatchRenderHandler\xE6\xB8\xB2.usda"));
+    SdfLayerRefPtr layer = SdfLayer::CreateNew(layerFiles.back().u8string());
+    ASSERT_TRUE(layer);
+    ASSERT_EQ(manager().addRenderLayer(stage, layer, "NonAscii", true), "NonAscii");
+
+    const std::vector<MString> commands
+        = MayaBatchRenderAllHandler::buildBatchRenderCommands(stage);
+
+    ASSERT_EQ(commands.size(), 1u);
+    const std::string expectedSession
+        = "-sessionLayer \\\"" + forwardSlashes(layer->GetRealPath()) + "\\\"";
+    EXPECT_NE(std::string(commands[0].asUTF8()).find(expectedSession), std::string::npos);
+}
+
 TEST_F(MayaBatchRenderHandlerTest, RenderAllCommandsRenderTheSceneCopy)
 {
     SdfLayerRefPtr first = addFileRenderLayer("First");
@@ -299,6 +318,31 @@ TEST_F(MayaBatchRenderHandlerTest, SceneCopyOverwritesAnExistingCopy)
     ASSERT_TRUE(MayaBatchRenderAllHandler::exportSceneCopy(copyPath));
 
     EXPECT_TRUE(MayaBatchRenderAllHandler::exportSceneCopy(copyPath));
+}
+
+TEST_F(MayaBatchRenderHandlerTest, SceneCopyOfANonAsciiSceneIsExported)
+{
+    // U+00E9 in UTF-8.
+    const std::string sceneName = "testMayaBatchRenderHandler\xC3\xA9";
+    const std::string scenePath
+        = (std::filesystem::temp_directory_path() / std::filesystem::u8path(sceneName + ".ma"))
+              .generic_u8string();
+    MString scene;
+    scene.setUTF8(scenePath.c_str());
+    ASSERT_TRUE(MFileIO::setCurrentFile(scene));
+    // Maya keeps the scene name in the locale code page.
+    if (MFileIO::currentFile().asUTF8() != scenePath) {
+        GTEST_SKIP() << "The locale code page has no U+00E9.";
+    }
+
+    const std::string copyPath = MayaBatchRenderAllHandler::getSceneCopyPath();
+    ASSERT_FALSE(copyPath.empty());
+    const std::filesystem::path copy = std::filesystem::u8path(copyPath);
+    layerFiles.push_back(copy);
+    EXPECT_EQ(copy.stem().u8string().rfind(sceneName + "__", 0), 0u) << copyPath;
+
+    ASSERT_TRUE(MayaBatchRenderAllHandler::exportSceneCopy(copyPath));
+    EXPECT_TRUE(std::filesystem::exists(copy));
 }
 
 TEST_F(MayaBatchRenderHandlerTest, RenderAllWithNothingRenderableGivesNoCommands)
@@ -559,6 +603,19 @@ TEST_F(ChildProcessesTest, ReapedChildStopsRunning)
     EXPECT_FALSE(MayaUsdRenderSetup::isProcessRunning(process));
     MayaUsdRenderSetup::releaseProcess(process);
 }
+
+#ifdef _WIN32
+// A new render all overwrites the scene copy the killed process may still hold open.
+TEST_F(ChildProcessesTest, TerminatedChildHasExitedOnReturn)
+{
+    ASSERT_TRUE(MGlobal::executeCommand(spawnChildCommand()));
+    const auto process = MayaUsdRenderSetup::watchProcess(lastChildId());
+
+    MayaUsdRenderSetup::terminateProcess(process);
+    EXPECT_FALSE(MayaUsdRenderSetup::isProcessRunning(process));
+    MayaUsdRenderSetup::releaseProcess(process);
+}
+#endif
 
 #ifndef _WIN32
 // The batch process stays a zombie until Maya reaps it.

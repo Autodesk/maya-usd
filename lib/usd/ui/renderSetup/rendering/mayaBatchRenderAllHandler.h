@@ -64,8 +64,8 @@ public:
         const std::string&            sceneFile = {});
 
     //! Where to write the scene copy all the renders read: next to the scene, named like the
-    //! copy Maya writes for each batch render. Empty when the path cannot be passed in a MEL
-    //! string.
+    //! copy Maya writes for each batch render, UTF-8 encoded. Empty when the path cannot be passed
+    //! in a MEL string.
     static std::string getSceneCopyPath();
 
     //! Writes the scene copy to `path` the way Maya's batch render exports its own copy, keeping

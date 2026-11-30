@@ -92,6 +92,8 @@ MAYAUSD_UI_PUBLIC QString getAsQString(const Resource& strResID);
         "rendered.") \
     X(kBatchRenderLayerPathHasQuote, "The file path of render layer ^1s contains a quote, so " \
         "it is not batch rendered.") \
+    X(kBatchRenderSceneCopyFailed, "The scene could not be exported to ^1s for batch " \
+        "rendering, so nothing is rendered. Check that the scene folder is writable.") \
     X(kBatchRenderQueueDropped, "The next batch render did not start, so the remaining " \
         "batch renders (^1s) are canceled.") \
     X(kBatchRenderAllRunningTitle, "Batch Render In Progress") \
