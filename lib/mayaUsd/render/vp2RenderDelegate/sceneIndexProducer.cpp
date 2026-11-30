@@ -820,20 +820,22 @@ VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema
         }
 
         // The selection gives positions in the prototype's unmasked instances.
-        const VtIntArray                    instances = instancesSource->GetTypedValue(0.0f);
-        const VtIntArray                    positions = indicesSource->GetTypedValue(0.0f);
-        const std::unordered_map<int, int>& levelIds
+        const VtIntArray unmaskedInstanceIndices = instancesSource->GetTypedValue(0.0f);
+        const VtIntArray selectedPositions = indicesSource->GetTypedValue(0.0f);
+        const std::unordered_map<int, int>& drawIdByInstanceIndex
             = _InstanceIds(instancer, prototypes[prototype]);
-        const int  perOuter = static_cast<int>(levelIds.size());
+        const int  idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
         VtIntArray nested;
         for (const int outer : ids) {
-            for (const int position : positions) {
-                if (position < 0 || static_cast<size_t>(position) >= instances.size()) {
+            for (const int position : selectedPositions) {
+                if (position < 0
+                    || static_cast<size_t>(position) >= unmaskedInstanceIndices.size()) {
                     continue;
                 }
-                const auto id = levelIds.find(instances[position]);
-                if (id != levelIds.end()) {
-                    nested.push_back(outer * perOuter + id->second);
+                // position -> instance index (unmasked) -> draw id (masked, hidden dropped)
+                const auto entry = drawIdByInstanceIndex.find(unmaskedInstanceIndices[position]);
+                if (entry != drawIdByInstanceIndex.end()) {
+                    nested.push_back(outer * idsPerOuterInstance + entry->second);
                 }
             }
         }
