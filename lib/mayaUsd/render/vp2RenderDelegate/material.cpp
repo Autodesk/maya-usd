@@ -3594,7 +3594,14 @@ void HdVP2Material::CompiledNetwork::_UpdateShaderInstance(
                 continue;
             }
 #endif
+#if PXR_VERSION >= 2411
+            // The name HdMtlxCreateMtlxDocumentFromHdNetwork gives to the MaterialX node.
+            nodeName += HdMtlxCreateNameFromPath(_nodePathMap[node.path]).c_str();
+#else
+            // Before USD 24.11, the MaterialX nodes are always named after their last path
+            // element (e.g. NG_Maya/N0 gives N0).
             nodeName += _nodePathMap[node.path].GetName().c_str();
+#endif
             if (node.path == _surfaceShaderId) {
                 nodeName = "";
             } else {
