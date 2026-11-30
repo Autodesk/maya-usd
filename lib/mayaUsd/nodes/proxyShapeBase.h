@@ -118,6 +118,8 @@ public:
     MAYAUSD_CORE_PUBLIC
     static MObject stageCacheIdAttr;
     MAYAUSD_CORE_PUBLIC
+    static MObject renderStageCacheIdAttr;
+    MAYAUSD_CORE_PUBLIC
     static MObject drawRenderPurposeAttr;
     MAYAUSD_CORE_PUBLIC
     static MObject drawProxyPurposeAttr;
@@ -251,6 +253,11 @@ public:
     UsdTimeCode getTime() const override;
     MAYAUSD_CORE_PUBLIC
     UsdStageRefPtr getUsdStage() const override;
+    //! The stage the viewport draws: the one cached as renderStageCacheId, else getUsdStage().
+    //! It must have getUsdStage()'s prims at the same paths: picks and the selection go through
+    //! getUsdStage(), which is also the one everything else (UFE, layer editor) works on.
+    MAYAUSD_CORE_PUBLIC
+    UsdStageRefPtr getUsdRenderStage() const;
     MAYAUSD_CORE_PUBLIC
     size_t getUsdStageVersion() const;
     MAYAUSD_CORE_PUBLIC

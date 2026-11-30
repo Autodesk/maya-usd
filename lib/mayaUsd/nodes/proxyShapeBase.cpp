@@ -165,6 +165,7 @@ MObject MayaUsdProxyShapeBase::complexityAttr;
 MObject MayaUsdProxyShapeBase::inStageDataAttr;
 MObject MayaUsdProxyShapeBase::inStageDataCachedAttr;
 MObject MayaUsdProxyShapeBase::stageCacheIdAttr;
+MObject MayaUsdProxyShapeBase::renderStageCacheIdAttr;
 MObject MayaUsdProxyShapeBase::drawRenderPurposeAttr;
 MObject MayaUsdProxyShapeBase::drawProxyPurposeAttr;
 MObject MayaUsdProxyShapeBase::drawGuidePurposeAttr;
@@ -370,6 +371,15 @@ MStatus MayaUsdProxyShapeBase::initialize()
     numericAttrFn.setInternal(true);
     numericAttrFn.setAffectsAppearance(true);
     retValue = addAttribute(stageCacheIdAttr);
+    CHECK_MSTATUS_AND_RETURN_IT(retValue);
+
+    renderStageCacheIdAttr = numericAttrFn.create(
+        "renderStageCacheId", "rstcid", MFnNumericData::kInt, -1, &retValue);
+    CHECK_MSTATUS_AND_RETURN_IT(retValue);
+    numericAttrFn.setStorable(false);
+    numericAttrFn.setInternal(false);
+    numericAttrFn.setAffectsAppearance(true);
+    retValue = addAttribute(renderStageCacheIdAttr);
     CHECK_MSTATUS_AND_RETURN_IT(retValue);
 
     drawRenderPurposeAttr = numericAttrFn.create(
@@ -1879,6 +1889,8 @@ MStatus MayaUsdProxyShapeBase::preEvaluation(
     if (context.isNormal()) {
         if (evaluationNode.dirtyPlugExists(excludePrimPathsAttr)) {
             _IncreaseExcludePrimPathsVersion();
+        } else if (evaluationNode.dirtyPlugExists(renderStageCacheIdAttr)) {
+            _IncreaseUsdStageVersion(); // only the viewport's stage: nothing to tell UFE
         } else if (
             evaluationNode.dirtyPlugExists(outStageDataAttr) ||
             // All the plugs that affect outStageDataAttr
@@ -1937,6 +1949,8 @@ MStatus MayaUsdProxyShapeBase::setDependentsDirty(const MPlug& plug, MPlugArray&
 
     if (plug == excludePrimPathsAttr) {
         _IncreaseExcludePrimPathsVersion();
+    } else if (plug == renderStageCacheIdAttr) {
+        _IncreaseUsdStageVersion(); // only the viewport's stage: nothing to tell UFE
     } else if (
         plug == outStageDataAttr ||
         // All the plugs that affect outStageDataAttr
@@ -2100,6 +2114,18 @@ UsdStageRefPtr MayaUsdProxyShapeBase::getUsdStage() const
         return outData->stage;
     else
         return {};
+}
+
+UsdStageRefPtr MayaUsdProxyShapeBase::getUsdRenderStage() const
+{
+    const int id = MPlug(thisMObject(), renderStageCacheIdAttr).asInt();
+    if (id >= 0) {
+        if (UsdStageRefPtr stage
+            = UsdUtilsStageCache::Get().Find(UsdStageCache::Id::FromLongInt(id))) {
+            return stage;
+        }
+    }
+    return getUsdStage();
 }
 
 size_t MayaUsdProxyShapeBase::getUsdStageVersion() const { return _UsdStageVersion; }

@@ -710,6 +710,17 @@ void ProxyRenderDelegate::_ClearInvalidData(MSubSceneContainer& container)
     const bool excludePrimsUpdatableInPlace
         = _isPopulated && _producer && _producer->CanSetExcludedPaths();
 
+    // A proxy drawing another stage than its own: its own changing doesn't change what's drawn.
+    if (!_proxyShapeData->IsUsdStageUpToDate() && _proxyShapeData->UsdStage()
+        && MPlug(
+               _proxyShapeData->ProxyShape()->thisMObject(),
+               MayaUsdProxyShapeBase::renderStageCacheIdAttr)
+                .asInt()
+            >= 0
+        && _proxyShapeData->ProxyShape()->getUsdRenderStage() == _proxyShapeData->UsdStage()) {
+        _proxyShapeData->UsdStageUpdated();
+    }
+
     if (!_proxyShapeData->IsUsdStageUpToDate()
         || (!_proxyShapeData->IsExcludePrimsUpToDate() && !excludePrimsUpdatableInPlace)
         || _payloadBoundsChanged) {
@@ -1070,7 +1081,7 @@ void ProxyRenderDelegate::_DirtyUsdSubtree(const UsdPrim& prim)
 
 bool ProxyRenderDelegate::_DirtyUfeSubtree(const Ufe::Path& rootPath)
 {
-    Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(_proxyShapeData->UsdStage());
+    Ufe::Path proxyShapePath = _proxyShapeData->ProxyShape()->ufePath();
     if (rootPath.runTimeId() == MayaUsd::ufe::getUsdRunTimeId()) {
         if (rootPath.startsWith(proxyShapePath)) {
             _DirtyUsdSubtree(MayaUsd::ufe::ufePathToPrim(rootPath));
@@ -1785,7 +1796,7 @@ void ProxyRenderDelegate::DisplayLayerMembershipChanged(const MString& memberPat
     }
 
     // First, update the caches
-    Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(_proxyShapeData->UsdStage());
+    Ufe::Path proxyShapePath = _proxyShapeData->ProxyShape()->ufePath();
     if (path.runTimeId() == MayaUsd::ufe::getUsdRunTimeId()) {
         if (path.startsWith(proxyShapePath) && path.nbSegments() > 1) {
             MFnDisplayLayerManager displayLayerManager(
@@ -1841,7 +1852,7 @@ void ProxyRenderDelegate::DisplayLayerPathChanged(
     const Ufe::Path& oldPath,
     const Ufe::Path& newPath)
 {
-    Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(_proxyShapeData->UsdStage());
+    Ufe::Path proxyShapePath = _proxyShapeData->ProxyShape()->ufePath();
     if (oldPath.runTimeId() == MayaUsd::ufe::getUsdRunTimeId()) {
         if (oldPath.startsWith(proxyShapePath) && oldPath.nbSegments() > 1
             && newPath.nbSegments() > 1) {
@@ -1886,7 +1897,7 @@ void ProxyRenderDelegate::AddDisplayLayerToCache(MObject& displayLayerObj)
     MSelectionList members;
     displayLayer.getMembers(members);
     auto      membersCount = members.length();
-    Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(_proxyShapeData->UsdStage());
+    Ufe::Path proxyShapePath = _proxyShapeData->ProxyShape()->ufePath();
     for (unsigned int j = 0; j < membersCount; ++j) {
         // skip maya paths, as they will be updated from UpdateProxyShapeDisplayLayers
         MDagPath dagPath;
@@ -2546,7 +2557,7 @@ inline const MDagPath& ProxyRenderDelegate::ProxyShapeData::ProxyDagPath() const
 inline UsdStageRefPtr ProxyRenderDelegate::ProxyShapeData::UsdStage() const { return _usdStage; }
 inline void           ProxyRenderDelegate::ProxyShapeData::UpdateUsdStage()
 {
-    _usdStage = _proxyShape->getUsdStage();
+    _usdStage = _proxyShape->getUsdRenderStage();
 }
 inline bool ProxyRenderDelegate::ProxyShapeData::IsUsdStageUpToDate() const
 {
