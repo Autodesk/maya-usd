@@ -352,7 +352,8 @@ bool HdVP2SceneIndexProducer::Populate(
     {
         MProfilingScope subProfilingScope(
             HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L2, "SceneIndex:SetStage");
-        // Before SetStage too, so the first prim populated already carries its tag, and its bindings.
+        // Before SetStage too, so the first prim populated already carries its tag, and its
+        // bindings.
         _doubleSidedTagging->SetStage(stage);
         _legacyMaterialBindings->SetStage(stage);
         _stageSceneIndex->SetStage(stage);
