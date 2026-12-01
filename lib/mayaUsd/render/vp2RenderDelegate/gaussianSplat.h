@@ -16,19 +16,17 @@
 #ifndef HDVP2_GAUSSIAN_SPLAT_H
 #define HDVP2_GAUSSIAN_SPLAT_H
 
-#include <pxr/pxr.h>
-
-#if PXR_VERSION >= 2605
-
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
 
 #include <pxr/imaging/hd/enums.h>
 #include <pxr/imaging/hd/rprim.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
+#include <pxr/pxr.h>
 
 #include <maya/MHWGeometry.h>
 
+#include <cstddef>
 #include <memory>
 
 namespace MAYAUSD_NS_DEF {
@@ -38,14 +36,44 @@ namespace MAYAUSD_NS_DEF {
 */
 struct HdVP2GaussianSplatSharedData
 {
-    //! Splat centers in local space.
-    PXR_NS::VtVec3fArray _points;
+    //! Number of splats. Zero when there are no usable positions.
+    size_t _numSplats { 0 };
 
-    //! Position buffer of the Rprim to be shared among all its draw items.
-    std::unique_ptr<MHWRender::MVertexBuffer> _positionsBuffer;
+    //! Position buffer.
+    std::shared_ptr<MHWRender::MVertexBuffer> _positionsBuffer = nullptr;
 
-    //! Render item color buffer - use when updating data
-    std::unique_ptr<MHWRender::MVertexBuffer> _colorBuffer;
+    //! Color (SH0 rgb) and opacity buffer (float4).
+    std::shared_ptr<MHWRender::MVertexBuffer> _colorOpacityBuffer = nullptr;
+
+    //! Whether the color and opacity buffer was filled and committed.
+    bool _hasColorOpacity { false };
+
+    //! Whether the splats have a color each, from usable SH coefficients.
+    bool _hasColors { false };
+
+    //! Whether the opacities are usable, or not authored (the default then applies). Likewise for
+    //! the scales and the orientations. An authored attribute that has too few values or an
+    //! unsupported type is not coherent.
+    bool _hasCoherentOpacities { true };
+    bool _hasCoherentScales { true };
+    bool _hasCoherentOrientations { true };
+
+    //! Whether the splats are drawn with their colors: the data must be coherent, else they are
+    //! drawn with the default color.
+    bool IsCoherent() const
+    {
+        return _hasColors && _hasCoherentOpacities && _hasCoherentScales
+            && _hasCoherentOrientations;
+    }
+
+    //! Diagonal of the object-space covariance matrix (float3, xx yy zz).
+    std::shared_ptr<MHWRender::MVertexBuffer> _covarianceDiagonalBuffer = nullptr;
+
+    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy).
+    std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
+
+    //! Whether both covariance buffers were filled and committed.
+    bool _hasCovariance { false };
 
     //! Render tag of the Rprim.
     PXR_NS::TfToken _renderTag;
@@ -54,25 +82,15 @@ struct HdVP2GaussianSplatSharedData
 /*! \brief  VP2 representation of Hydra particleField (3D Gaussian splat) prims.
     \class  HdVP2GaussianSplat
 
-    Splats are drawn as opaque fat points, colored from the first spherical harmonics
-    coefficient. Not true Gaussian splatting.
+    Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
     , public PXR_NS::MayaUsdRPrim
 {
 public:
-    HdVP2GaussianSplat(
-        PXR_NS::HdVP2RenderDelegate* delegate,
-        const PXR_NS::SdfPath&       id
-#if defined(HD_API_VERSION) && HD_API_VERSION >= 36
-    );
-#else
-        ,
-        const PXR_NS::SdfPath& instancerId = PXR_NS::SdfPath());
-#endif
+    HdVP2GaussianSplat(PXR_NS::HdVP2RenderDelegate* delegate, const PXR_NS::SdfPath& id);
 
-    //! Destructor.
     ~HdVP2GaussianSplat() override = default;
 
     void Sync(
@@ -97,7 +115,11 @@ private:
 
     void _UpdateDrawItem(PXR_NS::HdSceneDelegate* sceneDelegate, PXR_NS::HdVP2DrawItem* drawItem);
 
-    void _UpdateColorBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+    void _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+
+    void _UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+
+    void _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate);
 
     MHWRender::MRenderItem* _CreateSplatRenderItem(const MString& name) const;
 
@@ -106,12 +128,9 @@ private:
         DirtySelectionHighlight = PXR_NS::MayaUsdRPrim::DirtySelectionHighlight
     };
 
-    //! Shared data for all draw items of the Rprim
     HdVP2GaussianSplatSharedData _splatSharedData;
 };
 
 } // namespace MAYAUSD_NS_DEF
-
-#endif // PXR_VERSION >= 2605
 
 #endif // HDVP2_GAUSSIAN_SPLAT_H

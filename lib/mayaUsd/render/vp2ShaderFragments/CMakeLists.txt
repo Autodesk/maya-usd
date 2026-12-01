@@ -70,6 +70,13 @@ list(APPEND SHADERFRAGMENTS_XMLS
     UsdTransform2d.xml
     UsdUVTexture_noCM.xml
     UsdUVTexture.xml
+    # Gaussian splat fragments. They do not depend on USD, so they are built for every USD version
+    SplatFallbackCPVShader.xml
+    SplatFallbackShader.xml
+    GaussianSplatGeometry_GLSL.xml
+    GaussianSplatGeometry_HLSL.xml
+    SplatPixel_GLSL.xml
+    SplatPixel_HLSL.xml
     # USD plug info
     plugInfo.json
 )
