@@ -52,9 +52,67 @@
 #include <memory>
 #include <set>
 
-PXR_NAMESPACE_USING_DIRECTIVE
-
 namespace USDUFE_NS_DEF {
+
+using PXR_NS::ArResolverContextBinder;
+using PXR_NS::PcpCache;
+using PXR_NS::PcpErrorVector;
+using PXR_NS::PcpLayerStackIdentifier;
+using PXR_NS::PcpLayerStackRefPtr;
+using PXR_NS::SdfAssetPath;
+using PXR_NS::SdfAttributeSpec;
+using PXR_NS::SdfAttributeSpecHandle;
+using PXR_NS::SdfChangeBlock;
+using PXR_NS::SdfComputeAssetPathRelativeToLayer;
+using PXR_NS::SdfCreatePrimInLayer;
+using PXR_NS::SdfFieldKeys;
+using PXR_NS::SdfLayer;
+using PXR_NS::SdfLayerHandle;
+using PXR_NS::SdfLayerOffset;
+using PXR_NS::SdfLayerOffsetVector;
+using PXR_NS::SdfLayerRefPtr;
+using PXR_NS::SdfLayerRefPtrVector;
+using PXR_NS::SdfLayerTreeHandle;
+using PXR_NS::SdfListOp;
+using PXR_NS::SdfPath;
+using PXR_NS::SdfPayload;
+using PXR_NS::SdfPrimSpecHandle;
+using PXR_NS::SdfReference;
+using PXR_NS::SdfRelationshipSpec;
+using PXR_NS::SdfRelationshipSpecHandle;
+using PXR_NS::SdfSchema;
+using PXR_NS::SdfSpecHandle;
+using PXR_NS::SdfSpecifier;
+using PXR_NS::SdfSpecifierOver;
+using PXR_NS::SdfSpecType;
+using PXR_NS::SdfSpecTypeAttribute;
+using PXR_NS::SdfSpecTypePrim;
+using PXR_NS::SdfTimeSampleMap;
+using PXR_NS::SdfValueBlock;
+using PXR_NS::SdfVariantSelectionMap;
+using PXR_NS::TfDynamic_cast;
+using PXR_NS::TfGetPathName;
+using PXR_NS::TfIsFile;
+using PXR_NS::TfStringPrintf;
+using PXR_NS::TfToken;
+using PXR_NS::TfTokenVector;
+using PXR_NS::UsdAttribute;
+using PXR_NS::UsdFlattenLayerStack;
+using PXR_NS::UsdObject;
+using PXR_NS::UsdPrim;
+using PXR_NS::UsdResolveInfoSource;
+using PXR_NS::UsdResolveInfoSourceFallback;
+using PXR_NS::UsdResolveInfoSourceNone;
+using PXR_NS::UsdResolveInfoSourceTimeSamples;
+using PXR_NS::UsdStageRefPtr;
+using PXR_NS::UsdTimeCode;
+using PXR_NS::UsdUtilsCopyLayerMetadata;
+using PXR_NS::VtArray;
+using PXR_NS::VtDictionary;
+using PXR_NS::VtValue;
+#if PXR_VERSION >= 2308
+using PXR_NS::SdfVariableExpression;
+#endif
 
 namespace {
 

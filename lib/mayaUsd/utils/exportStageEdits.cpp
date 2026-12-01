@@ -27,8 +27,6 @@
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
 
-PXR_NAMESPACE_USING_DIRECTIVE
-
 namespace MAYAUSD_NS_DEF {
 
 namespace {
@@ -40,86 +38,87 @@ namespace {
 //   - on MayaReference prims: the name of the Maya reference node, see
 //     fileio/translators/translatorMayaReference.cpp,
 //   - the text color of the prims in the Outliner, see displayCustomControl.py.
-const char* const kPullPrimMetadataKey = "Maya:Pull:DagPath";
-const TfToken     kMayaReferenceNodeName("MayaReferenceNodeName");
-const char* const kOutlinerColorKeys[] = { "Autodesk:Use Text Color", "Autodesk:Text Color" };
+const char* const     kPullPrimMetadataKey = "Maya:Pull:DagPath";
+const PXR_NS::TfToken kMayaReferenceNodeName("MayaReferenceNodeName");
+const char* const     kOutlinerColorKeys[] = { "Autodesk:Use Text Color", "Autodesk:Text Color" };
 
 // Removes the value at the key path, and the dictionaries it leaves empty.
-void removeValueAtPath(VtDictionary& dict, const std::string& keyPath)
+void removeValueAtPath(PXR_NS::VtDictionary& dict, const std::string& keyPath)
 {
     dict.EraseValueAtPath(keyPath);
 
-    std::vector<std::string> keys = TfStringTokenize(keyPath, ":");
+    std::vector<std::string> keys = PXR_NS::TfStringTokenize(keyPath, ":");
     while (keys.size() > 1) {
         keys.pop_back();
-        const VtValue* parent = dict.GetValueAtPath(keys);
-        if (!parent || !parent->IsHolding<VtDictionary>()
-            || !parent->UncheckedGet<VtDictionary>().empty())
+        const PXR_NS::VtValue* parent = dict.GetValueAtPath(keys);
+        if (!parent || !parent->IsHolding<PXR_NS::VtDictionary>()
+            || !parent->UncheckedGet<PXR_NS::VtDictionary>().empty())
             break;
         dict.EraseValueAtPath(keys);
     }
 }
 
 // Removes the Maya-USD bookkeeping (see above) from a copy of the session layer.
-void removeMayaUsdBookkeeping(const SdfLayerHandle& layer)
+void removeMayaUsdBookkeeping(const PXR_NS::SdfLayerHandle& layer)
 {
-    SdfChangeBlock changeBlock;
+    PXR_NS::SdfChangeBlock changeBlock;
 
-    std::vector<SdfPath> primPaths;
-    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
-        if (layer->GetSpecType(path) == SdfSpecTypePrim)
+    std::vector<PXR_NS::SdfPath> primPaths;
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (layer->GetSpecType(path) == PXR_NS::SdfSpecTypePrim)
             primPaths.push_back(path);
     });
 
-    for (const SdfPath& path : primPaths) {
-        const SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
-        if (SdfPropertySpecHandle property
+    for (const PXR_NS::SdfPath& path : primPaths) {
+        const PXR_NS::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+        if (PXR_NS::SdfPropertySpecHandle property
             = layer->GetPropertyAtPath(path.AppendProperty(kMayaReferenceNodeName)))
             prim->RemoveProperty(property);
 
-        VtValue customData;
-        if (!layer->HasField(path, SdfFieldKeys->CustomData, &customData)
-            || !customData.IsHolding<VtDictionary>())
+        PXR_NS::VtValue customData;
+        if (!layer->HasField(path, PXR_NS::SdfFieldKeys->CustomData, &customData)
+            || !customData.IsHolding<PXR_NS::VtDictionary>())
             continue;
 
-        VtDictionary dict = customData.UncheckedGet<VtDictionary>();
+        PXR_NS::VtDictionary dict = customData.UncheckedGet<PXR_NS::VtDictionary>();
         if (dict.GetValueAtPath(kPullPrimMetadataKey))
-            layer->EraseField(path, SdfFieldKeys->Active);
+            layer->EraseField(path, PXR_NS::SdfFieldKeys->Active);
 
         removeValueAtPath(dict, kPullPrimMetadataKey);
         for (const char* key : kOutlinerColorKeys)
             removeValueAtPath(dict, key);
 
         if (dict.empty())
-            layer->EraseField(path, SdfFieldKeys->CustomData);
+            layer->EraseField(path, PXR_NS::SdfFieldKeys->CustomData);
         else
-            layer->SetField(path, SdfFieldKeys->CustomData, VtValue(dict));
+            layer->SetField(path, PXR_NS::SdfFieldKeys->CustomData, PXR_NS::VtValue(dict));
     }
 }
 
 } // namespace
 
-bool hasSessionLayerEdits(const UsdStageRefPtr& stage)
+bool hasSessionLayerEdits(const PXR_NS::UsdStageRefPtr& stage)
 {
-    const SdfLayerHandle session = stage ? stage->GetSessionLayer() : SdfLayerHandle();
+    const PXR_NS::SdfLayerHandle session
+        = stage ? stage->GetSessionLayer() : PXR_NS::SdfLayerHandle();
     if (!session || session->IsEmpty())
         return false;
 
-    SdfLayerRefPtr copy = SdfLayer::CreateAnonymous("session");
+    PXR_NS::SdfLayerRefPtr copy = PXR_NS::SdfLayer::CreateAnonymous("session");
     copy->TransferContent(session);
     removeMayaUsdBookkeeping(copy);
 
     // Overs and the specs of their children don't change anything by themselves.
     bool hasEdits = copy->GetNumSubLayerPaths() > 0;
-    copy->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
+    copy->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
         if (hasEdits || path.IsAbsoluteRootPath())
             return;
-        for (const TfToken& field : copy->ListFields(path)) {
-            if (SdfSchema::GetInstance().HoldsChildren(field))
+        for (const PXR_NS::TfToken& field : copy->ListFields(path)) {
+            if (PXR_NS::SdfSchema::GetInstance().HoldsChildren(field))
                 continue;
-            if (field == SdfFieldKeys->Specifier
-                && copy->GetFieldAs<SdfSpecifier>(path, field, SdfSpecifierOver)
-                    == SdfSpecifierOver)
+            if (field == PXR_NS::SdfFieldKeys->Specifier
+                && copy->GetFieldAs<PXR_NS::SdfSpecifier>(path, field, PXR_NS::SdfSpecifierOver)
+                    == PXR_NS::SdfSpecifierOver)
                 continue;
             hasEdits = true;
             return;
@@ -130,21 +129,22 @@ bool hasSessionLayerEdits(const UsdStageRefPtr& stage)
 
 std::string getStageEditsFolder(const std::string& exportFilePath)
 {
-    const std::string baseName = TfStringGetBeforeSuffix(TfGetBaseName(exportFilePath));
-    return TfStringCatPaths(TfGetPathName(exportFilePath), baseName + "_edits");
+    const std::string baseName
+        = PXR_NS::TfStringGetBeforeSuffix(PXR_NS::TfGetBaseName(exportFilePath));
+    return PXR_NS::TfStringCatPaths(PXR_NS::TfGetPathName(exportFilePath), baseName + "_edits");
 }
 
 ExportedStageEdits exportStageEdits(
-    const UsdStageRefPtr& stage,
-    const std::string&    destFolder,
-    const std::string&    fileFormat,
-    bool                  relativeOriginalPaths)
+    const PXR_NS::UsdStageRefPtr& stage,
+    const std::string&            destFolder,
+    const std::string&            fileFormat,
+    bool                          relativeOriginalPaths)
 {
     ExportedStageEdits result;
     if (!stage)
         return result;
 
-    const std::string path = TfStringCatPaths(
+    const std::string path = PXR_NS::TfStringCatPaths(
         destFolder, std::string("edits.") + (fileFormat == "usda" ? "usda" : "usdc"));
 
     UsdUfe::StageEditsOptions options;
@@ -159,8 +159,8 @@ ExportedStageEdits exportStageEdits(
         return result;
 
     // Don't export the bookkeeping of the unshared stages of Maya-USD.
-    VtDictionary customData = edits.layer->GetCustomLayerData();
-    if (customData.erase(MayaUsdMetadata->ReferencedLayers.GetString()) > 0) {
+    PXR_NS::VtDictionary customData = edits.layer->GetCustomLayerData();
+    if (customData.erase(PXR_NS::MayaUsdMetadata->ReferencedLayers.GetString()) > 0) {
         if (customData.empty())
             edits.layer->ClearCustomLayerData();
         else
@@ -169,22 +169,23 @@ ExportedStageEdits exportStageEdits(
 
     // Never overwrite a layer that is open, e.g. the edits of a previous export opened
     // in a stage: the stage would be changed under its feet.
-    if (SdfLayer::Find(path)) {
-        result.warnings.push_back(TfStringPrintf(
+    if (PXR_NS::SdfLayer::Find(path)) {
+        result.warnings.push_back(PXR_NS::TfStringPrintf(
             "Could not write the file '%s': it is open in Maya. Close the stages using it, or "
             "export to another file.",
             path.c_str()));
         return result;
     }
 
-    if (!TfIsDir(destFolder) && !TfMakeDirs(destFolder, -1, true)) {
+    if (!PXR_NS::TfIsDir(destFolder) && !PXR_NS::TfMakeDirs(destFolder, -1, true)) {
         result.warnings.push_back(
-            TfStringPrintf("Could not create the folder '%s'.", destFolder.c_str()));
+            PXR_NS::TfStringPrintf("Could not create the folder '%s'.", destFolder.c_str()));
         return result;
     }
 
     if (!edits.layer->Export(path)) {
-        result.warnings.push_back(TfStringPrintf("Could not write the file '%s'.", path.c_str()));
+        result.warnings.push_back(
+            PXR_NS::TfStringPrintf("Could not write the file '%s'.", path.c_str()));
         return result;
     }
 
