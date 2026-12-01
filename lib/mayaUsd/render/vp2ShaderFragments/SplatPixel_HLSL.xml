@@ -1,0 +1,83 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<fragment uiName="SplatPixel" name="SplatPixel" type="plumbing" class="ShadeFragment" version="1.0" feature_level="0">
+  <description><![CDATA[Stochastic opaque pixel stage of a Gaussian splat]]></description>
+  <properties>
+    <float4 name="color" />
+    <float2 name="splatGaussianPosition" semantic="splatGaussianPosition" flags="varyingInputParam" />
+    <float name="splatOpacity" semantic="splatOpacity" flags="varyingInputParam" />
+    <float name="splatNumber" semantic="splatNumber" flags="varyingInputParam" />
+    <float4 name="screenPosition" semantic="SV_Position" flags="varyingInputParam" />
+    <undefined name="GPUStage" semantic="GPUStage" />
+  </properties>
+  <values>
+    <float4 name="color" value="0.0 0.0 0.0 1.0" />
+  </values>
+  <outputs>
+    <struct name="SplatPixel" struct_name="mayaSurfaceShaderOutput" />
+  </outputs>
+  <implementation>
+    <implementation render="OGSRenderer" language="HLSL" lang_version="11.0">
+      <function_name val="SplatPixel" />
+      <source><![CDATA[
+// PCG 4D hash (Jarzynski and Olano): every input is mixed into every output.
+uint4 splatPcg4d(uint4 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v ^= v >> 16u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return v;
+}
+
+mayaSurfaceShaderOutput SplatPixel(
+    float4 color,
+    float2 splatGaussianPosition,
+    float splatOpacity,
+    float splatNumber,
+    float4 screenPosition)
+{
+    // Beyond 3 sigma is outside the ellipse of the splat. The geometry stage limits the quad to
+    // the same 3 sigma.
+    float distance2 = dot(splatGaussianPosition, splatGaussianPosition);
+    if (distance2 > 9.0)
+        discard;
+
+    // Under 1/255 opacity considered invisible
+    // The Gaussian falloff is exp(-d^2 / 2) where d is the distance in standard deviations
+    float alpha = splatOpacity * exp(-0.5 * distance2);
+    if (alpha < 1.0 / 255.0)
+        discard;
+
+    // Noise hashed together from everything that identifies the fragment. The splat number is the
+    // splatNumber varying here, as the geometry stage does not pass SV_PrimitiveID to the pixel stage.
+    uint splat = (uint)(splatNumber + 0.5);
+    uint4 h = splatPcg4d(uint4(screenPosition.xyz, splat));
+    float noise = float(h.x >> 8) * (1.0 / 16777216.0);
+    if (alpha <= noise)
+        discard;
+
+    mayaSurfaceShaderOutput result;
+    result.outColor = color.rgb;
+    result.outTransparency = float3(0.0, 0.0, 0.0);
+    result.outGlowColor = float3(0.0, 0.0, 0.0);
+    result.outMatteOpacity = float3(-1.0e+06, -1.0e+06, -1.0e+06);
+    return result;
+}
+]]></source>
+    </implementation>
+  </implementation>
+</fragment>

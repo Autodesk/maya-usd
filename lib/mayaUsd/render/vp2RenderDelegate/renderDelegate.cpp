@@ -123,6 +123,7 @@ enum class FallbackShaderType
     kBasisCurvesCubicBSpline,
     kBasisCurvesCubicCatmullRom,
     kPoints,
+    kGaussianSplat,
     kCount
 };
 
@@ -202,6 +203,7 @@ public:
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("PointsFallbackShader");
+        _fallbackShaderNames.append("SplatFallbackShader");
 
         _cpvFallbackShaderNames.append(
             _useStandardSurface ? "FallbackCPVShaderStandardSurface" : "FallbackCPVShader");
@@ -210,6 +212,7 @@ public:
         _cpvFallbackShaderNames.append("BasisCurvesCubicCPVShader");
         _cpvFallbackShaderNames.append("BasisCurvesCubicCPVShader");
         _cpvFallbackShaderNames.append("PointsFallbackCPVShader");
+        _cpvFallbackShaderNames.append("SplatFallbackCPVShader");
 
         MHWRender::MRenderer*            renderer = MHWRender::MRenderer::theRenderer();
         const MHWRender::MShaderManager* shaderMgr
@@ -238,19 +241,26 @@ public:
         }
 
         for (size_t i = 0; i < FallbackShaderTypeCount; i++) {
+            const FallbackShaderType    type = static_cast<FallbackShaderType>(i);
             MHWRender::MShaderInstance* shader
                 = shaderMgr->getFragmentShader(_cpvFallbackShaderNames[i], kStructOutputName, true);
 
             if (TF_VERIFY(shader)) {
-                FallbackShaderType type = static_cast<FallbackShaderType>(i);
-                const auto         it = _curveBasisParameterValueMapping.find(type);
+                const auto it = _curveBasisParameterValueMapping.find(type);
                 if (it != _curveBasisParameterValueMapping.end()) {
                     shader->setParameter(kCurveBasisParameterName, it->second);
                 }
                 if (type == FallbackShaderType::kPoints) {
                     shader->addInputFragment("PointsGeometry", "GPUStage", "GPUStage");
                 }
-                shader->setParameter(kDiffuseParameterName, 1.0f);
+                if (!(type == FallbackShaderType::kGaussianSplat)) {
+                    // The splat shaders output their color as is, they have no diffuse parameter.
+                    shader->setParameter(kDiffuseParameterName, 1.0f);
+                }
+
+                if (type == FallbackShaderType::kGaussianSplat) {
+                    shader->addInputFragment("GaussianSplatGeometry", "GPUStage", "GPUStage");
+                }
             }
 
             _fallbackCPVShaders[i] = shader;
@@ -430,7 +440,15 @@ public:
                     if (type == FallbackShaderType::kPoints) {
                         shader->addInputFragment("PointsGeometry", "GPUStage", "GPUStage");
                     }
-                    shader->setParameter("diffuse", 1.0f);
+                    if (!(type == FallbackShaderType::kGaussianSplat)) {
+                        // The splat shaders output their color as is, they have no diffuse
+                        // parameter.
+                        shader->setParameter(kDiffuseParameterName, 1.0f);
+                    }
+
+                    if (type == FallbackShaderType::kGaussianSplat) {
+                        shader->addInputFragment("GaussianSplatGeometry", "GPUStage", "GPUStage");
+                    }
                 }
             }
         }
@@ -845,11 +863,7 @@ HdRprim* HdVP2RenderDelegate::CreateRprim(
     //}
 #if PXR_VERSION >= 2605
     if (typeId == HdPrimTypeTokens->particleField) {
-#if defined(HD_API_VERSION) && HD_API_VERSION >= 36
         return new MayaUsd::HdVP2GaussianSplat(this, rprimId);
-#else
-        return new MayaUsd::HdVP2GaussianSplat(this, rprimId, instancerId);
-#endif
     }
 #endif
     TF_CODING_ERROR("Unknown Rprim Type %s", typeId.GetText());
@@ -1170,6 +1184,28 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetFallbackCPVShader() const
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetPointsFallbackCPVShader() const
 {
     return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kPoints);
+}
+
+/*! \brief  Returns a constant-color Gaussian splat shader instance, for splats that have no
+            color of their own.
+
+    \param color    Color to set on given shader instance
+
+    \return A new or existing copy of shader instance with given color parameter set, or null when
+            the splat fragments failed to register
+*/
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackShader(const MColor& color) const
+{
+    return sShaderCache.GetFallbackShader(color, FallbackShaderType::kGaussianSplat);
+}
+
+/*! \brief  Returns the Gaussian splat shader, which colors each splat from a per-splat stream.
+
+    \return The shader instance, or null when the splat fragments failed to register
+*/
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackCPVShader() const
+{
+    return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kGaussianSplat);
 }
 
 /*! \brief  Returns a 3d solid-color shader.
