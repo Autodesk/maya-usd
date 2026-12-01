@@ -18,6 +18,7 @@
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/imaging/hd/renderIndex.h>
+#include <pxr/imaging/hd/selection.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/unitTestNullRenderDelegate.h>
 #include <pxr/usd/sdf/path.h>
@@ -108,11 +109,16 @@ struct Fixture
     std::unique_ptr<HdVP2SceneIndexProducer> producer;
 
     explicit Fixture(Binding binding)
+        : Fixture(makeStage(binding))
+    {
+    }
+
+    explicit Fixture(const UsdStageRefPtr& stage)
         : renderIndex(HdRenderIndex::New(&delegate, HdDriverVector()))
         , producer(new HdVP2SceneIndexProducer())
     {
         producer->Initialize(renderIndex.get(), SdfPath("/Producer"), false);
-        producer->Populate(makeStage(binding), SdfPath::AbsoluteRootPath(), {});
+        producer->Populate(stage, SdfPath::AbsoluteRootPath(), {});
     }
 
     bool hasMaterial() const
@@ -222,4 +228,27 @@ TEST(HdVP2SceneIndexProducer, restoredUnboundMaterialStaysPruned)
     fixture.producer->SetExcludedPaths({ kMaterial });
     fixture.producer->SetExcludedPaths({});
     EXPECT_FALSE(fixture.hasMaterial());
+}
+
+// Selecting a gprim highlights it alone, as with UsdImagingDelegate, even with a gprim below it.
+TEST(HdVP2SceneIndexProducer, selectedGprimDoesNotSelectGprimBelowIt)
+{
+    const SdfPath parent("/Geo/Cube");
+    const SdfPath child("/Geo/Cube/Child");
+
+    UsdStageRefPtr stage = makeStage(Binding::None);
+    UsdGeomCube::Define(stage, child);
+
+    Fixture fixture(stage);
+    ASSERT_TRUE(fixture.renderIndex->HasRprim(fixture.producer->ToIndexPath(parent)));
+    ASSERT_TRUE(fixture.renderIndex->HasRprim(fixture.producer->ToIndexPath(child)));
+
+    HdSelectionSharedPtr selection = std::make_shared<HdSelection>();
+    fixture.producer->PopulateSelection(parent, -1, selection);
+
+    const SdfPathVector selected
+        = selection->GetSelectedPrimPaths(HdSelection::HighlightModeSelect);
+    EXPECT_EQ(selected, SdfPathVector({ fixture.producer->ToIndexPath(parent) }));
+
+    fixture.producer->ClearSelection();
 }
