@@ -171,6 +171,7 @@ class testVP2RenderDelegatePointInstanceSelection(imageUtils.ImageDiffingTestCas
         instancer.CreatePrototypesRel().SetTargets([prototypePath])
         instancer.CreateProtoIndicesAttr([0] * len(positions))
         instancer.CreatePositionsAttr([Gf.Vec3f(*position) for position in positions])
+        return instancer
 
     # Three point instances in a row; the tests select the middle one.
     _OUTER_POSITIONS = [(0, 0, 0), (1.5, 0, 0), (3, 0, 0)]
@@ -275,6 +276,32 @@ class testVP2RenderDelegatePointInstanceSelection(imageUtils.ImageDiffingTestCas
 
         self._AssertPointInstanceSelectionMatchesTwin(
             'NestedPointInstancer', defineScene, defineTwin, '/Instancer')
+
+    def testPointInstanceSelectionNestedPointInstancerInvisibleIds(self):
+        """The inner point instancer of a nested pair hides its first instance
+        with invisibleIds; selecting an outer point instance highlights only
+        the visible inner instances. Hiding the first one, not the last, shifts
+        the draw ids of the instances after it."""
+        innerOffsets = [(0, 0, 0), (0, 1, 0), (0, 2, 0)]
+
+        def defineScene(stage):
+            self._DefinePointInstancer(
+                stage, '/Instancer', '/Instancer/Prototypes/Inner', self._OUTER_POSITIONS)
+            inner = self._DefinePointInstancer(
+                stage, '/Instancer/Prototypes/Inner',
+                '/Instancer/Prototypes/Inner/Prototypes/Cube', innerOffsets)
+            inner.CreateInvisibleIdsAttr([0])
+            self._DefineCube(stage, '/Instancer/Prototypes/Inner/Prototypes/Cube')
+
+        def defineTwin(stage):
+            self._DefinePointInstancer(
+                stage, '/Instancer', '/Instancer/Prototypes/Group', self._OUTER_POSITIONS)
+            UsdGeom.Xform.Define(stage, '/Instancer/Prototypes/Group')
+            for index, offset in enumerate(innerOffsets[1:]):
+                self._DefineCube(stage, '/Instancer/Prototypes/Group/Cube%d' % index, offset)
+
+        self._AssertPointInstanceSelectionMatchesTwin(
+            'NestedPointInstancerInvisibleIds', defineScene, defineTwin, '/Instancer')
 
     @staticmethod
     def _DefineInstancer(stage, path, prototypeType, numInstances, numVisible):
