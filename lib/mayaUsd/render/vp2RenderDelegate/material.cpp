@@ -1203,12 +1203,9 @@ TfToken _GetUsdUVTextureSourceColorSpace(const HdMaterialNode& node)
         it = node.parameters.find(_tokens->colorSpaceFile);
     }
     if (it != node.parameters.end()) {
-        const VtValue& value = it->second;
-        if (value.IsHolding<TfToken>()) {
+        const VtValue value = VtValue::Cast<TfToken>(it->second);
+        if (!value.IsEmpty()) {
             return value.UncheckedGet<TfToken>();
-        }
-        if (value.IsHolding<std::string>()) {
-            return TfToken(value.UncheckedGet<std::string>());
         }
     }
     return _tokens->auto_;
