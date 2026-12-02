@@ -147,6 +147,11 @@ HdVP2DoubleSidedTaggingSceneIndex::~HdVP2DoubleSidedTaggingSceneIndex()
 void HdVP2DoubleSidedTaggingSceneIndex::SetStage(const UsdStageRefPtr& stage)
 {
     TfNotice::Revoke(_noticeKey);
+    {
+        // Paths queued for the previous stage mean nothing for the new one.
+        std::lock_guard<std::mutex> lock(_pendingMutex);
+        _pendingPaths.clear();
+    }
 
     _stage = stage;
     if (_stage) {
