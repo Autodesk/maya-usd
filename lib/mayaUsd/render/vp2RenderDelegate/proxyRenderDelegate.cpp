@@ -2260,6 +2260,11 @@ GfVec3f ProxyRenderDelegate::GetDefaultColor(const TfToken& className)
     } else if (className == HdPrimTypeTokens->points) {
         colorCache = &_dormantPointsColorCache;
         queryName = "particle";
+#if PXR_VERSION >= 2605
+    } else if (className == HdPrimTypeTokens->particleField) {
+        colorCache = &_dormantPointsColorCache;
+        queryName = "particle";
+#endif
     } else {
         TF_WARN(
             "ProxyRenderDelegate::GetDefaultColor - unsupported class: '%s'",

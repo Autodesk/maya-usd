@@ -116,6 +116,17 @@ TF_DEFINE_PRIVATE_TOKENS(
 );
 // clang-format on
 
+// clang-format off
+TF_DEFINE_PRIVATE_TOKENS(
+    _gaussianSplatTokens,
+
+    (SplatFallbackCPVShader)
+    (SplatFallbackShader)
+    (GaussianSplatGeometry)
+    (SplatPixel)
+);
+// clang-format on
+
 static const TfTokenVector _LanguageSpecificFragmentNames
     = { _tokens->BasisCurvesLinearDomain, _tokens->BasisCurvesCubicDomain };
 
@@ -181,6 +192,14 @@ static const TfTokenVector _FragmentGraphNames = { _tokens->BasisCurvesCubicCPVS
                                                    _tokens->PointsFallbackCPVShader,
                                                    _tokens->PointsFallbackShader };
 
+// The Gaussian splat fragments and graph are registered apart from the others, see
+// _RegisterGaussianSplatFragments.
+static const TfTokenVector _GaussianSplatLanguageSpecificFragmentNames
+    = { _gaussianSplatTokens->GaussianSplatGeometry, _gaussianSplatTokens->SplatPixel };
+
+static const TfTokenVector _GaussianSplatFragmentGraphNames
+    = { _gaussianSplatTokens->SplatFallbackCPVShader, _gaussianSplatTokens->SplatFallbackShader };
+
 namespace {
 //! Get the file path of the shader fragment.
 std::string _GetResourcePath(const std::string& resource)
@@ -239,6 +258,88 @@ std::vector<AutomaticShaderStageInput> _automaticShaderStageInputs
 std::vector<std::pair<MString, MString>> _domainShaderInputNameMappings
     = { { "BasisCurvesCubicColor", "BasisCurvesCubicColorDomain" },
         { "BasisCurvesLinearColor", "BasisCurvesLinearColorDomain" } };
+
+/*! \brief  Register the Gaussian splat fragments and graph.
+
+    A failure is reported and stops the registration of the Gaussian splat fragments only, so that
+   the other fragments never depend on the Gaussian splat files.
+*/
+void _RegisterGaussianSplatFragments(
+    MHWRender::MFragmentManager& fragmentManager,
+    const std::string&           language)
+{
+    if (language == "Cg") {
+        MGlobal::displayWarning(
+            "Gaussian splats: the legacy OpenGL viewport is not supported, splats will not draw.");
+        return;
+    }
+
+    for (const TfToken& fragNameToken : _GaussianSplatLanguageSpecificFragmentNames) {
+        const MString fragName(fragNameToken.GetText());
+        if (fragmentManager.hasFragment(fragName)) {
+            continue;
+        }
+
+        const std::string fragXmlPath
+            = _GetResourcePath(TfStringPrintf("%s_%s.xml", fragName.asChar(), language.c_str()));
+        const MString addedName
+            = fragmentManager.addShadeFragmentFromFile(fragXmlPath.c_str(), false);
+        if (addedName != fragName) {
+            MGlobal::displayError(
+                TfStringPrintf(
+                    "Gaussian splats: failed to register fragment '%s' from file: %s, splats will "
+                    "not draw.",
+                    fragName.asChar(),
+                    fragXmlPath.c_str())
+                    .c_str());
+            return;
+        }
+    }
+
+    for (const TfToken& fragGraphNameToken : _GaussianSplatFragmentGraphNames) {
+        const MString fragGraphName(fragGraphNameToken.GetText());
+        if (fragmentManager.hasFragment(fragGraphName)) {
+            continue;
+        }
+
+        const std::string fragGraphXmlPath
+            = _GetResourcePath(TfStringPrintf("%s.xml", fragGraphName.asChar()));
+        const MString addedName
+            = fragmentManager.addFragmentGraphFromFile(fragGraphXmlPath.c_str());
+        if (addedName != fragGraphName) {
+            MGlobal::displayError(
+                TfStringPrintf(
+                    "Gaussian splats: failed to register fragment graph '%s' from file: %s, "
+                    "splats will not draw.",
+                    fragGraphName.asChar(),
+                    fragGraphXmlPath.c_str())
+                    .c_str());
+            return;
+        }
+    }
+}
+
+/*! \brief  Remove the Gaussian splat fragment graph, then the fragments, that were registered.
+
+    The Gaussian splat fragments may be absent (legacy OpenGL viewport, failed registration), so a
+   missing one is skipped. A failure to remove one is reported and ignored.
+*/
+void _DeregisterGaussianSplatFragments(MHWRender::MFragmentManager& fragmentManager)
+{
+    auto removeFragments = [&fragmentManager](const TfTokenVector& names) {
+        for (const TfToken& nameToken : names) {
+            const MString name(nameToken.GetText());
+            if (fragmentManager.hasFragment(name) && !fragmentManager.removeFragment(name)) {
+                MGlobal::displayWarning(
+                    TfStringPrintf("Failed to remove fragment: %s", name.asChar()).c_str());
+            }
+        }
+    };
+
+    // The graph refers to the fragments, remove it first.
+    removeFragments(_GaussianSplatFragmentGraphNames);
+    removeFragments(_GaussianSplatLanguageSpecificFragmentNames);
+}
 
 } // anonymous namespace
 
@@ -560,6 +661,8 @@ MStatus HdVP2ShaderFragments::registerFragments()
     }
 #endif // not HAS_COLOR_MANAGEMENT_SUPPORT_API
 
+    _RegisterGaussianSplatFragments(*fragmentManager, language);
+
     // Register automatic shader stage input parameters.
     for (const auto& input : _automaticShaderStageInputs) {
         fragmentManager->addAutomaticShaderStageInput(
@@ -629,6 +732,8 @@ MStatus HdVP2ShaderFragments::deregisterFragments()
         MGlobal::displayWarning("Failed to remove fragment graph: UsdPreviewsurface");
         return MS::kFailure;
     }
+
+    _DeregisterGaussianSplatFragments(*fragmentManager);
 
     // De-register all fragment graphs.
     for (const TfToken& fragGraphNameToken : _FragmentGraphNames) {
