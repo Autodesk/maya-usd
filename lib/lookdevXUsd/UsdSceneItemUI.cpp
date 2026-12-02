@@ -40,25 +40,6 @@ bool isLegacyHiddenItem(const UsdUfe::UsdSceneItem::Ptr& item)
     return isSeparateOrCombine || (soloingHandler && soloingHandler->isSoloingItem(item));
 }
 
-std::string getHiddenKeyMetadata(const UsdUfe::UsdSceneItem::Ptr& item)
-{
-    if (item)
-    {
-        // Short circuit the NodeDef handler. Works even if the LookdevX converter nodes are unavailable in Sdr.
-        auto usdShaderItem = PXR_NS::UsdShadeShader(item->prim());
-        if (usdShaderItem)
-        {
-            PXR_NS::TfToken mxNodeType;
-            usdShaderItem.GetIdAttr().Get(&mxNodeType);
-            if (mxNodeType.GetString().rfind("ND_adsk_converter", 0) != std::string::npos)
-            {
-                return std::string(LookdevXUfe::kInternalConverter);
-            }
-        }
-    }
-    // Default to the base implementation:
-    return LookdevXUfe::SceneItemUI::getHiddenKeyMetadata(item);
-}
 } // namespace
 
 namespace LookdevXUsd
@@ -86,13 +67,14 @@ Ufe::SceneItem::Ptr UsdSceneItemUI::sceneItem() const
 
 bool UsdSceneItemUI::hidden() const
 {
-    return isLegacyHiddenItem(m_item) ||
-           LookdevXUfe::getAutodeskMetadata(m_item, ::getHiddenKeyMetadata(m_item)).get<std::string>() == "true";
+    const auto hiddenKey = LookdevXUfe::SceneItemUI::getHiddenKeyMetadata(m_item);
+    return isLegacyHiddenItem(m_item)
+        || LookdevXUfe::getAutodeskMetadata(m_item, hiddenKey).get<std::string>() == "true";
 }
 
 Ufe::UndoableCommand::Ptr UsdSceneItemUI::setHiddenCmd(bool hidden)
 {
-    return LookdevXUfe::setAutodeskMetadataCmd(m_item, ::getHiddenKeyMetadata(m_item),
+    return LookdevXUfe::setAutodeskMetadataCmd(m_item, LookdevXUfe::SceneItemUI::getHiddenKeyMetadata(m_item),
                                                hidden ? std::string("true") : std::string("false"));
 }
 
