@@ -48,6 +48,7 @@ const HdDataSourceLocator& _TagLocator()
 /*! The prim types HdsiImplicitSurfaceSceneIndex converts to a mesh. All but the plane get
     doubleSided = false. HdPlaneSchema carries doubleSided, and the conversion copies it, but an
     edit of plane/doubleSided does not dirty the mesh, so the plane is tagged as well.
+    Keep in sync with _ImplicitSurfaceArgs in sceneIndexProducer.cpp.
 */
 bool _IsImplicitSurface(const TfToken& primType)
 {
