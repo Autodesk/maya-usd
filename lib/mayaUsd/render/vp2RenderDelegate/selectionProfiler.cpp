@@ -19,11 +19,12 @@
 
 #include <maya/MGlobal.h>
 
+#include <charconv>
 #include <chrono>
-#include <cstdarg>
-#include <cstdio>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -97,32 +98,44 @@ void CountUfeItems(const void* owner, size_t items)
 
 namespace {
 
-void AppendLine(std::string& out, const char* format, ...)
+void AppendLine(std::string& out, const std::string& text)
 {
-    char    line[256];
-    va_list args;
-    va_start(args, format);
-    vsnprintf(line, sizeof(line), format, args);
-    va_end(args);
-    out += line;
+    out += text;
     while (!out.empty() && out.back() == ' ') {
         out.pop_back();
     }
     out += '\n';
 }
 
-void AppendRow(
-    std::string& out,
-    const char*  label,
-    double       ms,
-    double       totalMs,
-    const char*  note = "")
+std::string Fixed(double value, int decimals)
 {
-    char share[8] = "";
-    if (totalMs > 0) {
-        snprintf(share, sizeof(share), "%3.0f%%", 100.0 * ms / totalMs);
-    }
-    AppendLine(out, "%-12s%10.1f ms %4s  %s", label, ms, share, note);
+    char       text[64];
+    const auto result
+        = std::to_chars(text, text + sizeof(text), value, std::chars_format::fixed, decimals);
+    return result.ec == std::errc() ? std::string(text, result.ptr) : std::string("?");
+}
+
+std::string PadLeft(const std::string& text, size_t width)
+{
+    return text.size() < width ? std::string(width - text.size(), ' ') + text : text;
+}
+
+std::string PadRight(const std::string& text, size_t width)
+{
+    return text.size() < width ? text + std::string(width - text.size(), ' ') : text;
+}
+
+void AppendRow(
+    std::string&       out,
+    const char*        label,
+    double             ms,
+    double             totalMs,
+    const std::string& note = std::string())
+{
+    const std::string share = totalMs > 0 ? Fixed(100.0 * ms / totalMs, 0) + "%" : std::string();
+    AppendLine(
+        out,
+        PadRight(label, 12) + PadLeft(Fixed(ms, 1), 10) + " ms " + PadLeft(share, 4) + "  " + note);
 }
 
 std::string FormatReport(const Totals& t)
@@ -137,25 +150,30 @@ std::string FormatReport(const Totals& t)
                       .count();
     }
     const double other = t.ms[kUpdate] - t.ms[kPopulate] - t.ms[kSync];
-    char         note[96];
 
     std::string out;
-    AppendLine(out, "%s", divider);
+    AppendLine(out, divider);
+
+    out += t.name.asChar();
     if (t.passStart) {
-        AppendLine(out, "%s selection: %.1f ms", t.name.asChar(), totalMs);
+        AppendLine(out, " selection: " + Fixed(totalMs, 1) + " ms");
     } else {
-        AppendLine(out, "%s selection: total n/a (no viewport selection pass)", t.name.asChar());
+        AppendLine(out, " selection: total n/a (no viewport selection pass)");
     }
 
-    snprintf(note, sizeof(note), "%zu hits -> %zu UFE items", t.hits, t.count[kPickUfe]);
-    AppendRow(out, "  pick", t.pickMs, totalMs, note);
+    AppendRow(
+        out,
+        "  pick",
+        t.pickMs,
+        totalMs,
+        std::to_string(t.hits) + " hits -> " + std::to_string(t.count[kPickUfe]) + " UFE items");
     AppendRow(out, "    resolve", t.ms[kPickResolve], 0);
     AppendRow(out, "    prim", t.ms[kPickPrim], 0);
     AppendRow(out, "    ufe", t.ms[kPickUfe], 0);
 
     AppendRow(out, "  update", t.ms[kUpdate], totalMs);
-    snprintf(note, sizeof(note), "%zu UFE items", t.ufeItems);
-    AppendRow(out, "    populate", t.ms[kPopulate], totalMs, note);
+    AppendRow(
+        out, "    populate", t.ms[kPopulate], totalMs, std::to_string(t.ufeItems) + " UFE items");
     AppendRow(out, "    sync", t.ms[kSync], 0);
     AppendRow(out, "    other", other > 0 ? other : 0.0, 0);
     out += divider;
@@ -177,8 +195,8 @@ void EndUpdate(const void* owner)
         report = FormatReport(t);
         t = Totals();
     });
-    // Printed outside the lock. ProxyRenderDelegate::update runs on the main
-    // thread
+
+    // Print outside the lock. ProxyRenderDelegate::update runs on the main thread.
     if (!report.empty()) {
         MGlobal::displayInfo(MString(report.c_str()));
     }
