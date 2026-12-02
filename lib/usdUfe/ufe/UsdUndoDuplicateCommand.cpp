@@ -71,6 +71,18 @@ UsdPrim ufePathToPrim(const Ufe::Path& path, const PXR_NS::UsdStageWeakPtr& stag
 
 } // namespace
 
+UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(const UsdSceneItem::Ptr& srcItem)
+    : _ufeSrcPath(srcItem->path())
+    , _dstStage(srcItem->prim().GetStage())
+    , _srcStage(srcItem->prim().GetStage())
+    , _duplicateNextToSource(true)
+{
+    auto srcPrim = srcItem->prim();
+    auto parentPrim = srcPrim.GetParent();
+    auto newName = uniqueChildName(parentPrim, srcPrim.GetName());
+    _usdDstPath = parentPrim.GetPath().AppendChild(TfToken(newName));
+}
+
 UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(
     const UsdSceneItem::Ptr& srcItem,
     const UsdSceneItem::Ptr& dstParentItem)
@@ -84,6 +96,11 @@ UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(
     _usdDstPath = dstParentItem->prim().GetPath().AppendChild(TfToken(newName));
 }
 
+UsdUndoDuplicateCommand::Ptr UsdUndoDuplicateCommand::create(const UsdSceneItem::Ptr& srcItem)
+{
+    return std::make_shared<UsdUndoDuplicateCommand>(srcItem);
+}
+
 UsdUndoDuplicateCommand::Ptr UsdUndoDuplicateCommand::create(
     const UsdSceneItem::Ptr& srcItem,
     const UsdSceneItem::Ptr& dstParentItem)
@@ -94,7 +111,11 @@ UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 {
     Ufe::Path ufeSrcPath;
 
-    if (!_ufeDstPath.getSegments().empty()) {
+    // When duplicating next to the source, there is no destination parent UFE path:
+    // the duplicate is a sibling of the source item, so derive its path from the source.
+    if (_duplicateNextToSource) {
+        ufeSrcPath = _ufeSrcPath.sibling(Ufe::PathComponent(_usdDstPath.GetElementString()));
+    } else if (!_ufeDstPath.getSegments().empty()) {
         ufeSrcPath = appendToUsdPath(_ufeDstPath, _usdDstPath.GetElementString());
     } else {
         // Temporary USD stage case.
@@ -108,6 +129,8 @@ UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 
 void UsdUndoDuplicateCommand::execute()
 {
+    InAddOrDeleteOperation ad;
+
     UsdUndoBlock undoBlock(&_undoableItem);
 
     UsdPrim prim = ufePathToPrim(_ufeSrcPath, _srcStage);
@@ -138,8 +161,9 @@ void UsdUndoDuplicateCommand::execute()
     const auto sessionLayers
         = UsdUfe::getAllSublayerRefs(stage->GetSessionLayer(), includeTopLayer);
 
-    UsdUfe::MergePrimsOptions options;
-    options.verbosity = UsdUfe::MergeVerbosity::None;
+    // Same options as the former Maya duplicate command: quiet merge, including children.
+    MergePrimsOptions options;
+    options.verbosity = MergeVerbosity::None;
     options.mergeChildren = true;
 
     // The destination is built layer by layer, and the merge needs the stage to see the layers
@@ -162,8 +186,9 @@ void UsdUndoDuplicateCommand::execute()
 
         // Only create the parents: the copy below creates the prim itself, with its type.
         // Creating the prim here would notify observers of a prim without a type.
-        if (isInSession)
+        if (isInSession) {
             SdfJustCreatePrimInLayer(targetLayer, _usdDstPath.GetParentPath());
+        }
 
         // If it's the first layer processed, or if a session layer, we want a basic copy of the
         // specs on this layer. For session layers we want to keep changes in the same layers.
@@ -184,19 +209,31 @@ void UsdUndoDuplicateCommand::execute()
             _usdDstPath.GetText());
 
         // We only set the first-layer flag to false once we have processed a non-session layer.
-        if (!isInSession)
+        if (!isInSession) {
             isFirst = false;
+        }
     }
 
     // Now that the destination is complete, tell UFE about it, once. When there is no
-    // destination path, this is a temporary stage that UFE does not know about.
+    // destination path and we are not duplicating next to the source, this is a temporary
+    // stage that UFE does not know about.
     notifGuard.reset();
-    if (!_ufeDstPath.getSegments().empty())
+    if (_duplicateNextToSource || !_ufeDstPath.getSegments().empty())
         sendObjectAddNotification(duplicatedItem());
 }
 
-void UsdUndoDuplicateCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateCommand::undo()
+{
+    InAddOrDeleteOperation ad;
 
-void UsdUndoDuplicateCommand::redo() { _undoableItem.redo(); }
+    _undoableItem.undo();
+}
+
+void UsdUndoDuplicateCommand::redo()
+{
+    InAddOrDeleteOperation ad;
+
+    _undoableItem.redo();
+}
 
 } // namespace USDUFE_NS_DEF
