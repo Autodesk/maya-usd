@@ -306,6 +306,9 @@ void HdVP2LegacyMaterialBindingsSceneIndex::_OnObjectsChanged(
         return;
     }
 
+    // Workaround, see the class comment: stands in for an adapter that UsdImagingStageSceneIndex
+    // does not choose for these prims.
+    //
     // A property that was just authored or removed arrives as a resync, one that changed value as
     // an info-only change; UsdImagingStageSceneIndex tells them apart the same way. A resync of
     // the prim itself repopulates it, and the bindings are read again with it.

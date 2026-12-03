@@ -55,6 +55,11 @@ TF_DECLARE_REF_PTRS(HdVP2LegacyMaterialBindingsSceneIndex);
     does, and dirties materialBindings with the locators the adapter names. The notices are sent
     from ApplyPendingUpdates, after the stage scene index has applied its own.
 
+    The listener is a workaround: invalidation is the adapter's job, and the adapter is not chosen
+    for these prims. An API schema adapter registered without a schema name would be asked about
+    every prim and make the listener unnecessary. This scene index can go once USD stops
+    honoring legacy bindings or publishes them for prims that do not apply the schema.
+
     Collection-based bindings also need the collection prim to be published, which takes
     CollectionAPI to be applied to it, and that is not changed here.
 
