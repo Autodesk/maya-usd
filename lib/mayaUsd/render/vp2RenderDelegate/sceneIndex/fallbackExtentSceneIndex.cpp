@@ -200,32 +200,36 @@ private:
     }
 
     //! The extent a draw mode stand-in is built from: the same data source for as long as this
-    //! prim is read, so the box of the children is computed once.
+    //! prim is read, so the box of the children is computed once. Whether the model is drawn as
+    //! a stand-in is asked on every call, not once: a draw mode may be changed while this data
+    //! source is kept.
     HdDataSourceBaseHandle _ModelExtent()
     {
-        std::call_once(_modelExtentMade, [this] { _modelExtent = _MakeModelExtent(); });
+        if (!_IsDrawnAsStandIn()) {
+            return nullptr;
+        }
+        std::call_once(_modelExtentMade, [this] {
+            _modelExtent = _ModelExtentDataSource::New(_stage, _primPath);
+        });
         return _modelExtent;
     }
 
-    HdDataSourceBaseHandle _MakeModelExtent() const
+    bool _IsDrawnAsStandIn() const
     {
         // The model has to be drawn as a stand-in; this is asked of the input, which is what the
         // draw mode scene index asks.
         const HdBoolDataSourceHandle applyDrawMode
             = UsdImagingGeomModelSchema::GetFromParent(_input).GetApplyDrawMode();
         if (!applyDrawMode || !applyDrawMode->GetTypedValue(0.0f)) {
-            return nullptr;
+            return false;
         }
 
         // The draw mode that counts is the one the model inherits where it authors none. In a
         // native prototype it also comes from the instance, which the stage cannot tell from here.
         const UsdPrim prim = _stage->GetPrimAtPath(_primPath);
-        if (!prim
-            || (!prim.IsInPrototype()
-                && UsdGeomModelAPI(prim).ComputeModelDrawMode() == UsdGeomTokens->default_)) {
-            return nullptr;
-        }
-        return _ModelExtentDataSource::New(_stage, _primPath);
+        return prim
+            && (prim.IsInPrototype()
+                || UsdGeomModelAPI(prim).ComputeModelDrawMode() != UsdGeomTokens->default_);
     }
 
     const HdContainerDataSourceHandle _input;

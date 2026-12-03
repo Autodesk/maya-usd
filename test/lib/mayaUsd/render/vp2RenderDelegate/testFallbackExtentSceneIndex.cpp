@@ -412,6 +412,24 @@ TEST(HdVP2FallbackExtent, animatedExtentsHintOfAModelFollowsTheTime)
     EXPECT_EQ(chain.extent(kCards), GfRange3d(GfVec3d(-3), GfVec3d(3)));
 }
 
+TEST(HdVP2FallbackExtent, drawModeChangedFromDefaultToCardsAfterAnExtentQueryGetsAnExtent)
+{
+    UsdStageRefPtr stage = makeModelStage("default");
+    Chain          chain(stage);
+
+    // The data source stays in use across the change, as in a flattening scene index.
+    const HdContainerDataSourceHandle dataSource = chain.fallback->GetPrim(kModel).dataSource;
+    const auto                        extentOf = [&] {
+        const HdExtentSchema schema = HdExtentSchema::GetFromParent(dataSource);
+        return schema.IsDefined();
+    };
+    ASSERT_FALSE(extentOf());
+
+    UsdGeomModelAPI(stage->GetPrimAtPath(kModel)).GetModelDrawModeAttr().Set(UsdGeomTokens->cards);
+
+    EXPECT_TRUE(extentOf());
+}
+
 TEST(HdVP2FallbackExtent, modelsWithoutADrawModeGetNoExtent)
 {
     {
