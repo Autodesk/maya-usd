@@ -1722,7 +1722,7 @@ bool ProxyRenderDelegate::updateUfeIdentifiers(
 
         InstancePrimPaths& instancePrimPaths = MayaUsdCustomData::GetInstancePrimPaths(rprimId);
 
-        auto   mayaToUsd = MayaUsdCustomData::Get(renderItem);
+        const InstanceIdMap&   mayaToUsd = MayaUsdCustomData::Get(renderItem);
         size_t instanceCount = mayaToUsd.size();
         if (instanceCount > 0) {
             for (size_t mayaInstanceId = 0; mayaInstanceId < instanceCount; mayaInstanceId++) {
