@@ -43,7 +43,11 @@ UsdImagingMaterialBindingAPIAdapter& _Adapter()
     return adapter;
 }
 
-//! What the adapter is given in place of the stage's. It ignores it: relationships have no time.
+/*! Placeholder for the UsdImagingDataSourceStageGlobals argument that adapter methods require.
+    UsdImagingStageSceneIndex passes its own, which this scene index cannot reach.
+    UsdImagingMaterialBindingAPIAdapter never reads it (relationships have no time samples and no
+    asset paths), so a stub that reports no time and records nothing is enough.
+*/
 class _NoStageGlobals final : public UsdImagingDataSourceStageGlobals
 {
 public:
