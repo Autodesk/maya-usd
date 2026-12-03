@@ -460,6 +460,52 @@ TEST(HdVP2LegacyMaterialBindings, otherEditsAreNotDirtied)
     EXPECT_TRUE(chain.recorder.dirtied.empty());
 }
 
+TEST(HdVP2LegacyMaterialBindings, editsOfCollectionsThatBindNothingAreNotDirtied)
+{
+    // Light linking, as on a light: a collection with nothing to do with materials, on a prim that
+    // binds none. Authored up front, so that changing it is a change of value and not a new spec.
+    UsdStageRefPtr stage = makeStage();
+    const SdfPath  other("/Other");
+    UsdGeomMesh::Define(stage, kMesh);
+    UsdGeomMesh::Define(stage, other);
+    UsdCollectionAPI linking
+        = UsdCollectionAPI::Apply(stage->GetPrimAtPath(kMesh), TfToken("lightLink"));
+    linking.CreateIncludesRel().AddTarget(other);
+    Chain chain(stage);
+
+    linking.CreateIncludesRel().SetTargets({ kMesh });
+    chain.applyEdits();
+
+    EXPECT_TRUE(chain.recorder.dirtied.empty());
+}
+
+TEST(HdVP2LegacyMaterialBindings, editOfTheCollectionOfABindingIsDirtiedAndResolved)
+{
+    // As collectionBindingOnAPrimWithoutTheSchemaIsResolved: the prim that binds by collection
+    // owns the collection, so it authors bindings and its collection edits still count.
+    UsdStageRefPtr stage = makeStage();
+    const SdfPath  group("/Group");
+    UsdGeomXform::Define(stage, group);
+    const SdfPath inside("/Group/Inside");
+    const SdfPath outside("/Group/Outside");
+    UsdGeomMesh::Define(stage, inside);
+    UsdGeomMesh::Define(stage, outside);
+
+    UsdCollectionAPI shiny = UsdCollectionAPI::Apply(stage->GetPrimAtPath(group), TfToken("shiny"));
+    shiny.CreateIncludesRel().AddTarget(inside);
+    UsdRelationship rel = stage->GetPrimAtPath(group).CreateRelationship(
+        TfToken("material:binding:collection:shiny"), /* custom */ false);
+    rel.SetTargets({ group.AppendProperty(TfToken("collection:shiny")), kMatA });
+    Chain chain(stage);
+    ASSERT_TRUE(chain.boundMaterial(outside).IsEmpty());
+
+    shiny.CreateIncludesRel().AddTarget(outside);
+    chain.applyEdits();
+
+    EXPECT_EQ(chain.recorder.dirtied[group], 1);
+    EXPECT_EQ(chain.boundMaterial(outside), kMatA);
+}
+
 TEST(HdVP2LegacyMaterialBindings, editOfAPrimThatAppliesTheSchemaIsDirtiedOnce)
 {
     // UsdImagingStageSceneIndex dirties this prim itself; doing it again would make every

@@ -72,7 +72,8 @@ bool _IsBindingName(const TfToken& name)
 
 /*! The properties UsdImagingMaterialBindingAPIAdapter reacts to when they change. Which of them
     dirty what is the adapter's to say; this only keeps edits of any other property from being
-    collected at all.
+    collected at all. A collection name cannot tell a material collection from another one, so
+    _Collect narrows those down to the prims that author bindings.
 */
 bool _IsBindingProperty(const TfToken& name)
 {
@@ -247,8 +248,23 @@ void HdVP2LegacyMaterialBindingsSceneIndex::_Collect(
             continue;
         }
 
+        // The adapter dirties the bindings for any collection edit, light linking included. A prim
+        // that binds nothing has no bindings to dirty, so only binding edits are passed on for it.
+        // Like in UsdImaging, a collection on another prim than the one binding to it is not
+        // tracked.
+        const bool    authorsBindings = _AuthorsBindings(prim);
+        TfTokenVector relevant;
+        for (const TfToken& name : names) {
+            if (authorsBindings || _IsBindingName(name)) {
+                relevant.push_back(name);
+            }
+        }
+        if (relevant.empty()) {
+            continue;
+        }
+
         const HdDataSourceLocatorSet dirty
-            = _Adapter().InvalidateImagingSubprim(prim, TfToken(), TfToken(), names, type);
+            = _Adapter().InvalidateImagingSubprim(prim, TfToken(), TfToken(), relevant, type);
         if (!dirty.IsEmpty()) {
             (*locators)[path].insert(dirty);
         }
