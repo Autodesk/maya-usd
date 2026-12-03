@@ -371,6 +371,12 @@ Ufe::SceneItem::Ptr UsdContextOps::sceneItem() const { return _item; }
  *         Sphere
  *         -------------------------
  *         All Registered -> submenu
+ *      -----------------
+ *      Assign New Material -> submenu
+ *      Assign Existing Material -> submenu
+ *      Unassign Material
+ *      Assign Material to Selection
+ *      Add New Material -> submenu
  */
 Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& itemPath) const
 {
@@ -443,6 +449,9 @@ Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& 
             kUSDAddNewPrimItem,
             GET_USDUFE_STR(kUSDAddNewPrimLabel),
             Ufe::ContextItem::kHasChildren);
+
+        // Top level items - Material assignment and creation
+        addMaterialSectionItems(items);
     } else {
         if (itemPath[0] == kUSDVariantSetsItem) {
             UsdVariantSets           varSets = prim().GetVariantSets();
@@ -534,6 +543,20 @@ Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& 
 #endif
     } // Top-level items
     return items;
+}
+
+void UsdContextOps::addMaterialSectionItems(Items& items) const
+{
+    Ufe::ContextOps::Items materialItems;
+    addAssignNewMaterialItem(materialItems);
+    addAssignExistingMaterialItem(materialItems);
+    addUnassignMaterialItem(materialItems);
+    addAssignMaterialToSelectionItem(materialItems);
+    addAddNewMaterialItem(materialItems);
+    if (!materialItems.empty()) {
+        items.emplace_back(Ufe::ContextItem::kSeparator);
+        items.insert(items.end(), materialItems.begin(), materialItems.end());
+    }
 }
 
 void UsdContextOps::addAssignNewMaterialItem(Items& items) const
@@ -677,6 +700,10 @@ void UsdContextOps::addBulkEditHeader(Ufe::ContextOps::Items& items) const
  *      Deactivate Prim
  *      Mark as Instanceable
  *      Unmark as Instanceable
+ *      -----------------
+ *      Assign New Material -> submenu
+ *      Assign Existing Material -> submenu
+ *      Unassign Material
  */
 Ufe::ContextOps::Items UsdContextOps::getBulkItems(const ItemPath& itemPath) const
 {
@@ -704,6 +731,9 @@ Ufe::ContextOps::Items UsdContextOps::getBulkItems(const ItemPath& itemPath) con
         items.emplace_back(kUSDMarkAsInstanceableItem, GET_USDUFE_STR(kUSDMarkAsInstanceableLabel));
         items.emplace_back(
             kUSDUnmarkAsInstanceableItem, GET_USDUFE_STR(kUSDUnmarkAsInstanceableLabel));
+
+        // Material assignment
+        addMaterialSectionItems(items);
     }
 #ifdef UFE_V4_FEATURES_AVAILABLE
     else if (itemPath[0] == kAssignNewMaterialItem) {
