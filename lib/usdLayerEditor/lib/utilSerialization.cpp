@@ -639,10 +639,23 @@ void ensureUSDFileExtension(std::string& filePath)
     }
 }
 
-// Render layers are registry-owned, so a layer stack walk misses the inactive ones.
+// Render layers are registry-owned, so a layer stack walk misses the inactive ones. The active one
+// is a session sub-layer the walk may already have collected: it is replaced by the entry below so
+// it is saved once, like the inactive ones.
 void appendRenderLayers(const UsdStageRefPtr& stage, StageLayersToSave& layersInfo)
 {
+    auto& anonLayers = layersInfo._anonLayers;
+    auto& dirtyLayers = layersInfo._dirtyFileBackedLayers;
     for (const auto& layer : getSaveableRenderLayers(stage)) {
+        anonLayers.erase(
+            std::remove_if(
+                anonLayers.begin(),
+                anonLayers.end(),
+                [&layer](const LayerInfo& info) { return info.layer == layer; }),
+            anonLayers.end());
+        dirtyLayers.erase(
+            std::remove(dirtyLayers.begin(), dirtyLayers.end(), layer), dirtyLayers.end());
+
         if (layer->IsAnonymous()) {
             LayerInfo info;
             info.stage = stage;
@@ -650,10 +663,10 @@ void appendRenderLayers(const UsdStageRefPtr& stage, StageLayersToSave& layersIn
             info.parent._layerParent = nullptr;
             // Saved before the root layer: the render layer registry is root layer metadata
             // holding the render layers' identifiers, and is updated as each one is saved.
-            layersInfo._anonLayers.insert(layersInfo._anonLayers.begin(), info);
+            anonLayers.insert(anonLayers.begin(), info);
         } else {
             // Saved in place, so the registry entry stays valid.
-            layersInfo._dirtyFileBackedLayers.push_back(layer);
+            dirtyLayers.push_back(layer);
         }
     }
 }
