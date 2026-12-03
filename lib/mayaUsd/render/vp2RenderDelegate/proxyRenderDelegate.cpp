@@ -1520,10 +1520,11 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
     int       instanceIndex = (drawInstID > 0) ? drawInstID - 1 : UsdImagingDelegate::ALL_INSTANCES;
 
 #ifdef MAYA_NEW_POINT_SNAPPING_SUPPORT
-    // Get the custom data from the MRenderItem and map the instance index to the USD instance index
-    auto mayaToUsd = MayaUsdCustomData::Get(renderItem);
+    // Get the custom data from the MRenderItem and map the instance index to the USD instance
+    // index bound by reference.
+    const InstanceIdMap& mayaToUsd = MayaUsdCustomData::Get(renderItem);
     if (instanceIndex != UsdImagingDelegate::ALL_INSTANCES
-        && ((int)mayaToUsd.size()) > instanceIndex) {
+        && static_cast<int>(mayaToUsd.size()) > instanceIndex) {
         instanceIndex = mayaToUsd[instanceIndex];
     }
 #endif
