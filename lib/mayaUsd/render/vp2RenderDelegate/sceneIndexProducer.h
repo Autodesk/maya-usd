@@ -17,12 +17,12 @@
 #define HD_VP2_SCENE_INDEX_PRODUCER
 
 #include "sceneIndex/subtreeScopingSceneIndex.h"
+#include "sceneIndexSelectionResolver.h"
 #include "usdProducer.h"
 
 #include <pxr/imaging/hd/noticeBatchingSceneIndex.h>
 #include <pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h>
 #include <pxr/imaging/hdsi/prefixPathPruningSceneIndex.h>
-#include <pxr/imaging/hdx/selectionSceneIndexObserver.h>
 #include <pxr/pxr.h>
 #include <pxr/usdImaging/usdImaging/rootOverridesSceneIndex.h>
 #include <pxr/usdImaging/usdImaging/selectionSceneIndex.h>
@@ -294,7 +294,7 @@ private:
 
     //! Turns the HdSelectionsSchema that _selectionSceneIndex stamps onto prims
     //! back into an HdSelection.
-    HdxSelectionSceneIndexObserver _selectionObserver;
+    HdVP2SceneIndexSelectionResolver _selectionResolver;
 
     //! Caches for point instance selection, valid for one selection pass. An
     //! empty optional records an instancer that cannot be resolved, so it is

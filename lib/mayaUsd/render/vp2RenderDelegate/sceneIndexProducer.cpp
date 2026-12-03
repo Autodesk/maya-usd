@@ -164,15 +164,12 @@ void HdVP2SceneIndexProducer::Initialize(
     _noticeBatchingSceneIndex = sceneIndices.postInstancingNoticeBatchingSceneIndex;
     _selectionSceneIndex = sceneIndices.selectionSceneIndex;
 
-    // Observing the selection scene index directly, rather than the chain
-    // terminal, keeps the paths it reports chain-local, which is what
-    // ToIndexPath expects.
-    //
-    // Attaching before the stage is set only makes the traversal SetSceneIndex
-    // performs trivial. The observer still queues every prim SetStage adds,
-    // and every prim a later resync re-adds, and the next GetSelection queries
-    // each of them. See PopulateSelection.
-    _selectionObserver.SetSceneIndex(_selectionSceneIndex);
+    _selectionResolver.observe(
+        _selectionSceneIndex, [this](const SdfPath& chainPath) { return ToIndexPath(chainPath); });
+#if PXR_VERSION < 2608
+    _selectionResolver.setSelectedInstanceIdsFunction(
+        [this](const HdSelectionSchema& selection) { return _SelectedInstanceIds(selection); });
+#endif
 
     // Both of the scene indices below, like the implicit surface one further
     // down, are ones Storm receives from the renderer plugin chain. VP2 gets
@@ -780,8 +777,9 @@ HdVP2SceneIndexProducer::_InstanceIds(const SdfPath& instancer, const SdfPath& p
     instancer's mask. Each is turned into an id through _InstanceIds, which
     applies the mask, and an instance the mask hides is dropped. USD 26.05's
     HdxSelectionSceneIndexObserver uses the positions as ids, so an instance
-    after a hidden one highlighted its neighbor. USD 26.08's observer applies
-    the mask itself, so this is compiled out from there.
+    after a hidden one highlighted its neighbor. From USD 26.08,
+    HdVP2SceneIndexSelectionResolver applies the mask, as the observer does, so
+    this is compiled out from there.
 
     \return No ids for a selection without instancing, or one whose instances
             are all hidden.
@@ -853,18 +851,11 @@ VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema
     to the prototype prims standing in for it, plus the indices of the instances
     the selection covers. UsdImagingSelectionSceneIndex::AddSelection does that
     resolution and records it as an HdSelectionsSchema on the affected prims;
-    HdxSelectionSceneIndexObserver reads those back out as an HdSelection.
+    HdVP2SceneIndexSelectionResolver reads those back out as an HdSelection.
 
     The scene index keeps one flat selection state with no notion of lead versus
     active, and VP2 wants those in separate HdSelection objects, so each path is
     resolved on its own and the state is cleared again afterwards.
-
-    Each GetSelection queries the prims the observer queued since the previous
-    call, plus those in its previous result. Selection edits queue only the
-    prims whose selection changed, but the observer also queues every prim
-    added to the scene. So the first call after SetStage, or after a resync
-    that re-adds a subtree, visits every added prim: its cost is proportional to
-    the size of the stage. After that, the cost tracks what is selected.
 
     AddSelection takes only a path, so a single point instance - what the
     "Instances" pick mode produces - is resolved by _PointInstanceRprimsOf
@@ -918,61 +909,17 @@ void HdVP2SceneIndexProducer::PopulateSelection(
     // indices, and stay.
     const bool selectsRprim = _renderIndex->HasRprim(ToIndexPath(usdPath));
 
-    HdSelectionSharedPtr resolved;
     {
         MProfilingScope subProfilingScope(
             HdVP2RenderDelegate::sProfilerCategory,
             MProfiler::kColorC_L2,
-            "SceneIndex:GetSelection");
-        resolved = _selectionObserver.GetSelection();
-    }
-
-    if (resolved) {
-        const SdfPathVector chainPaths
-            = resolved->GetSelectedPrimPaths(HdSelection::HighlightModeSelect);
-
-        for (const SdfPath& chainPath : chainPaths) {
-            const HdSelection::PrimSelectionState* const state
-                = resolved->GetPrimSelectionState(HdSelection::HighlightModeSelect, chainPath);
-            if (!state) {
-                continue;
-            }
-
-            if (selectsRprim && chainPath != usdPath && state->instanceIndices.empty()) {
-                continue;
-            }
-
-            // The observer reports chain paths, and VP2 compares these against
-            // rprim ids.
-            const SdfPath indexPath = ToIndexPath(chainPath);
-
-            if (state->fullySelected) {
-                result->AddRprim(HdSelection::HighlightModeSelect, indexPath);
-            }
-
-            // Instance ids, nesting flattened outermost-first: the space HdVP2Mesh
-            // and HdVP2Instancer index with.
-#if PXR_VERSION < 2608
-            // Not state->instanceIndices: USD 26.05's observer computes those
-            // without the instancers' masks; see _SelectedInstanceIds.
-            const HdSelectionsSchema selections = HdSelectionsSchema::GetFromParent(
-                _selectionSceneIndex->GetPrim(chainPath).dataSource);
-            for (size_t i = 0; i < selections.GetNumElements(); ++i) {
-                const VtIntArray instanceIds = _SelectedInstanceIds(selections.GetElement(i));
-                // An empty array would select every instance.
-                if (!instanceIds.empty()) {
-                    result->AddInstance(HdSelection::HighlightModeSelect, indexPath, instanceIds);
-                }
-            }
-#else
-            for (const VtIntArray& instanceIds : state->instanceIndices) {
-                result->AddInstance(HdSelection::HighlightModeSelect, indexPath, instanceIds);
-            }
-#endif
-        }
+            "SceneIndex:ResolveSelection");
+        _selectionResolver.addSelected(selectsRprim ? usdPath : SdfPath(), result);
     }
 
     _selectionSceneIndex->ClearSelection();
+    // ClearSelection reports the prims it deselects; nothing needs them.
+    _selectionResolver.forgetRecorded();
 }
 
 void HdVP2SceneIndexProducer::ClearSelection()
