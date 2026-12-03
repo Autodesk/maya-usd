@@ -25,6 +25,7 @@ from pxr import UsdGeom
 
 import fixturesUtils
 from maya import cmds
+from maya import mel
 from maya import standalone
 
 
@@ -352,6 +353,54 @@ class testUsdExportSplineXforms(unittest.TestCase):
             f"Expected translate {expected}, got {actual}")
         for op in xform.GetOrderedXformOps():
             self.assertEqual(len(op.GetAttr().GetTimeSamples()), 0)
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 25, 5), 'Splines transforms are only supported in USD 0.25.05 and later')
+    def testExportCurvesWithAimedCamera(self):
+        """
+        Tests that a camera rotated by its aim, which has no keys of its own, keeps its
+        animation: the constrained channels are sampled while the keyed ones stay splines.
+        """
+        cmds.file(new=True, force=True)
+        cam = cmds.camera()[0]
+        mel.eval('cameraMakeNode 2 "%s";' % cam)
+        aim = cam + '_aim'
+        cmds.setKeyframe(cam + '.translateX', time=self.START_TIMECODE, value=0)
+        cmds.setKeyframe(cam + '.translateX', time=self.END_TIMECODE, value=-4)
+        cmds.setKeyframe(aim + '.translateX', time=self.START_TIMECODE, value=0)
+        cmds.setKeyframe(aim + '.translateX', time=self.END_TIMECODE, value=10)
+        cmds.setKeyframe(aim + '.translateY', time=self.START_TIMECODE, value=0)
+        cmds.setKeyframe(aim + '.translateY', time=self.END_TIMECODE, value=5)
+
+        path = os.path.abspath('testCurvesAimedCamera.usda')
+        cmds.usdExport(
+            file=path,
+            shadingMode='none',
+            animationType='curves',
+            frameRange=(self.START_TIMECODE, self.END_TIMECODE))
+        stage = Usd.Stage.Open(path)
+        camPrim = stage.GetPrimAtPath('/%s_group/%s' % (cam, cam))
+        self.assertTrue(camPrim)
+        camXformable = UsdGeom.Xformable(camPrim)
+
+        # The keyed channel is still a spline.
+        translateX = camPrim.GetAttribute('xformOp:translateX')
+        self.assertTrue(translateX.HasSpline())
+        self.assertEqual(len(translateX.GetTimeSamples()), 0)
+
+        # The channels driven by the aim are sampled, as there's no curve to export.
+        for opName in ('xformOp:rotateX', 'xformOp:rotateY'):
+            attr = camPrim.GetAttribute(opName)
+            self.assertTrue(attr, opName)
+            self.assertFalse(attr.HasSpline(), opName)
+            self.assertEqual(len(attr.GetTimeSamples()), 10, opName)
+
+        # The exported camera matches the Maya one at every frame.
+        for frame in range(int(self.START_TIMECODE), int(self.END_TIMECODE) + 1):
+            cmds.currentTime(frame)
+            mayaMatrix = Gf.Matrix4d(*cmds.getAttr(cam + '.worldMatrix'))
+            usdMatrix = camXformable.ComputeLocalToWorldTransform(frame)
+            self.assertTrue(Gf.IsClose(usdMatrix, mayaMatrix, self.EPSILON),
+                f"At frame {frame}, expected {mayaMatrix}, got {usdMatrix}")
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
