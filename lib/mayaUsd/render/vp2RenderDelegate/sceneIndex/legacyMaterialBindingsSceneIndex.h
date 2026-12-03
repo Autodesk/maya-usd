@@ -32,36 +32,28 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 TF_DECLARE_REF_PTRS(HdVP2LegacyMaterialBindingsSceneIndex);
 
-/*! \brief  Gives the prims that bind a material without applying MaterialBindingAPI the
-            material bindings UsdImagingStageSceneIndex leaves them without.
+/*! \brief  Gives prims that bind a material without applying MaterialBindingAPI the
+            materialBindings UsdImagingStageSceneIndex leaves them without.
 
-    UsdImagingDelegate resolved a binding with UsdShadeMaterialBindingAPI::ComputeBoundMaterial,
-    whose supportLegacyBindings defaults to true: a material:binding authored on a prim that does
-    not apply the schema was honored, as stages written before the schema was an applied one rely
-    on. UsdImagingStageSceneIndex gets material bindings only from the API schema adapter, which
-    is chosen from the schemas a prim applies, so such a prim has none. A gprim loses the material
-    it binds, VP2 draws its fallback shader, and HdsiUnboundMaterialPruningSceneIndex removes a
-    material nothing else binds. USD documents the legacy default as going away.
+    UsdImagingDelegate resolved bindings with UsdShadeMaterialBindingAPI::ComputeBoundMaterial,
+    whose supportLegacyBindings defaults to true, so a material:binding on a prim that does not
+    apply the schema was honored. UsdImagingStageSceneIndex reads bindings only through the API
+    schema adapter, chosen from the applied schemas, so such a prim has none and VP2 draws its
+    fallback shader.
 
     This scene index goes ahead of instancing, where prims are still at stage paths, and gives a
-    prim without materialBindings, but with a property named material:binding..., the data source
-    UsdImagingMaterialBindingAPIAdapter returns for a prim that does apply the schema. Native
-    instance aggregation, the flattening of bindings down the namespace, the translation of
-    instance proxy paths and the resolution to Hydra bindings then treat it as they treat any
-    other. A prim that applies the schema keeps the data USD gave it.
+    prim that has material:binding... properties but no materialBindings the data source
+    UsdImagingMaterialBindingAPIAdapter returns for a prim that applies the schema. Prims that
+    apply the schema keep the data USD gave them.
 
-    UsdImagingStageSceneIndex sends no invalidation for these prims, because the adapter is not
-    registered for them, so this scene index listens to the stage, as UsdImagingStageSceneIndex
-    does, and dirties materialBindings with the locators the adapter names. The notices are sent
-    from ApplyPendingUpdates, after the stage scene index has applied its own.
+    Workaround: the stage scene index does not ask the adapter to invalidate these prims, so this
+    scene index listens to the stage and dirties materialBindings itself; the notices are sent
+    from ApplyPendingUpdates. An API schema adapter registered without a schema name would be
+    asked about every prim and make the listener unnecessary. This scene index can go once USD
+    stops honoring legacy bindings or publishes them for prims that do not apply the schema.
 
-    The listener is a workaround: invalidation is the adapter's job, and the adapter is not chosen
-    for these prims. An API schema adapter registered without a schema name would be asked about
-    every prim and make the listener unnecessary. This scene index can go once USD stops
-    honoring legacy bindings or publishes them for prims that do not apply the schema.
-
-    Collection-based bindings also need the collection prim to be published, which takes
-    CollectionAPI to be applied to it, and that is not changed here.
+    Collection-based bindings also need CollectionAPI applied to the collection prim; that is
+    not changed here.
 
     \class  HdVP2LegacyMaterialBindingsSceneIndex
 */
