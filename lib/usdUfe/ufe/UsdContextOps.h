@@ -108,6 +108,11 @@ public:
     virtual SchemaNameMap                      getSchemaPluginNiceNames() const;
 
 protected:
+    //! Append a separator followed by the material assignment and creation
+    //! top-level items that apply to the context item (or bulk selection).
+    //! Nothing is appended when no material item applies.
+    void addMaterialSectionItems(Items& items) const;
+
     //! Append the "Assign New Material" top-level item when it applies to
     //! the context item (or bulk selection).
     //! To call from derived classes.
