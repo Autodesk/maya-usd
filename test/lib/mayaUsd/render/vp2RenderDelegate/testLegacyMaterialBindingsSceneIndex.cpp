@@ -22,6 +22,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/materialBindingResolvingSceneIndex.h>
 #include <pxr/imaging/hdsi/unboundMaterialPruningSceneIndex.h>
+#include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/mesh.h>
@@ -443,6 +444,32 @@ TEST(HdVP2LegacyMaterialBindings, removedBindingIsDirtiedAndGone)
 
     EXPECT_EQ(chain.recorder.dirtied[kMesh], 1);
     EXPECT_TRUE(chain.boundMaterial(kMesh).IsEmpty());
+}
+
+TEST(HdVP2LegacyMaterialBindings, resyncOfAnAncestorResolvesTheBindingsBelow)
+{
+    // The notice lists only the topmost resynced path, /Grp: the retargeted binding of the mesh
+    // below it is not listed. UsdImagingStageSceneIndex repopulates the subtree, and the bindings
+    // are read from the stage again with it, so this scene index has nothing to dirty.
+    UsdStageRefPtr stage = makeStage();
+    const SdfPath  group("/Grp");
+    const SdfPath  mesh("/Grp/Mesh");
+    UsdGeomXform::Define(stage, group);
+    UsdGeomMesh::Define(stage, mesh);
+    bindLegacy(stage, mesh, kMatA);
+    Chain chain(stage);
+    ASSERT_EQ(chain.boundMaterial(mesh), kMatA);
+
+    {
+        SdfChangeBlock block;
+        stage->GetPrimAtPath(mesh)
+            .GetRelationship(UsdShadeTokens->materialBinding)
+            .SetTargets({ kMatB });
+        stage->GetPrimAtPath(group).SetTypeName(TfToken("Scope"));
+    }
+    chain.applyEdits();
+
+    EXPECT_EQ(chain.boundMaterial(mesh), kMatB);
 }
 
 TEST(HdVP2LegacyMaterialBindings, otherEditsAreNotDirtied)
