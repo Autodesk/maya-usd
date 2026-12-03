@@ -378,6 +378,24 @@ TEST(HdVP2FallbackExtent, extentsHintOfAModelWins)
     EXPECT_EQ(chain.extent(kCards), hint);
 }
 
+TEST(HdVP2FallbackExtent, extentsHintOfAnImplicitSurfaceModelIsNotShadowedByTheFallback)
+{
+    // A component sphere drawn as cards: the schema's extent must not stand in for its hint.
+    const GfRange3d hint(GfVec3d(-4), GfVec3d(4));
+    UsdStageRefPtr  stage = UsdStage::CreateInMemory();
+    UsdPrim         prim = stage->DefinePrim(kShape, TfToken("Sphere"));
+    UsdModelAPI(prim).SetKind(KindTokens->component);
+    UsdGeomModelAPI api = UsdGeomModelAPI::Apply(prim);
+    api.CreateModelDrawModeAttr(VtValue(TfToken("cards")));
+    api.SetExtentsHint(VtVec3fArray { GfVec3f(hint.GetMin()), GfVec3f(hint.GetMax()) });
+
+    Chain chain(stage);
+
+    const SdfPath cards = kShape.AppendChild(TfToken("cardsMesh"));
+    ASSERT_EQ(chain.end->GetPrim(cards).primType, HdPrimTypeTokens->mesh) << "no cards";
+    EXPECT_EQ(chain.extent(cards), hint);
+}
+
 TEST(HdVP2FallbackExtent, animatedExtentsHintOfAModelFollowsTheTime)
 {
     // The hint is resolved by UsdImaging, at the time of the stage; the box of the children is

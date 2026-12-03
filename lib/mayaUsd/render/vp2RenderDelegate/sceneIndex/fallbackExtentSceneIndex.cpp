@@ -170,14 +170,18 @@ private:
         if (!_stage) {
             return nullptr;
         }
+        // An extentsHint is resolved to an extent in its stead, for an implicit surface that is a
+        // model too: supplying the schema's extent would shadow it. It is asked of the input on
+        // every call, not once: a stand-in keeps this data source when the hint is authored or
+        // cleared.
+        const bool hasHint = UsdImagingExtentsHintSchema::GetFromParent(_input).IsDefined();
+
         if (_IsImplicitSurface(_primType)) {
-            return _ImplicitSurfaceExtent();
+            return hasHint ? nullptr : _ImplicitSurfaceExtent();
         }
 
-        // An extentsHint is resolved to an extent in its stead. It is asked of the input on every
-        // call, not once: a stand-in keeps this data source when the hint is authored or cleared.
         HdDataSourceBaseHandle extent = _ModelExtent();
-        if (extent && UsdImagingExtentsHintSchema::GetFromParent(_input).IsDefined()) {
+        if (extent && hasHint) {
             return nullptr;
         }
         return extent;
