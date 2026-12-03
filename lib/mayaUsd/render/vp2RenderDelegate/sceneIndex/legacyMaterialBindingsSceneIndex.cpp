@@ -311,7 +311,8 @@ void HdVP2LegacyMaterialBindingsSceneIndex::_OnObjectsChanged(
     //
     // A property that was just authored or removed arrives as a resync, one that changed value as
     // an info-only change; UsdImagingStageSceneIndex tells them apart the same way. A resync of
-    // the prim itself repopulates it, and the bindings are read again with it.
+    // the prim itself, or of an ancestor, repopulates it, and the bindings are read again with it.
+    // The notice lists only the topmost resynced path, and nothing is cached here.
     PropertyMap resynced;
     PropertyMap updated;
     const auto  collect = [](const UsdNotice::ObjectsChanged::PathRange& paths, PropertyMap& into) {
