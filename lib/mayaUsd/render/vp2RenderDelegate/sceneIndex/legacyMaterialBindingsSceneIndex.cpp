@@ -175,6 +175,12 @@ HdVP2LegacyMaterialBindingsSceneIndex::~HdVP2LegacyMaterialBindingsSceneIndex()
 void HdVP2LegacyMaterialBindingsSceneIndex::SetStage(const UsdStageRefPtr& stage)
 {
     TfNotice::Revoke(_noticeKey);
+    {
+        // Edits queued for the previous stage mean nothing for the new one.
+        std::lock_guard<std::mutex> lock(_pendingMutex);
+        _pendingResynced.clear();
+        _pendingUpdated.clear();
+    }
 
     _stage = stage;
     if (_stage) {
