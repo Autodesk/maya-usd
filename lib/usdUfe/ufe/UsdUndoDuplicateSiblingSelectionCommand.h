@@ -28,6 +28,7 @@
 
 #include <map>
 #include <unordered_map>
+#include <vector>
 
 namespace USDUFE_NS_DEF {
 
@@ -58,11 +59,15 @@ private:
     // Transient list of items to duplicate. Needed by execute.
     std::vector<UsdSceneItem::Ptr> _sourceItems;
 
+    // Connection and relationship fixups, the item commands hold the duplicate edits.
     UsdUndoableItem _undoableItem;
     const bool      _copyExternalInputs;
 
     using CommandMap = std::unordered_map<Ufe::Path, Ufe::SceneItemResultUndoableCommand::Ptr>;
     CommandMap _perItemCommands;
+
+    // Item commands in execution order, to undo them in reverse order.
+    std::vector<Ufe::SceneItemResultUndoableCommand::Ptr> _executedCommands;
 
     // Fixup data:
     using DuplicatePathsMap = std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>;

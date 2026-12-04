@@ -93,8 +93,7 @@ UsdUndoDuplicateSiblingSelectionCommand::Ptr UsdUndoDuplicateSiblingSelectionCom
 
 void UsdUndoDuplicateSiblingSelectionCommand::execute()
 {
-    UsdUndoBlock undoBlock(&_undoableItem);
-
+    // Item commands record their own edits, only the fixups below go in _undoableItem.
     for (auto&& usdItem : _sourceItems) {
         // Need to create and execute. If we create all before executing any, then the collision
         // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
@@ -107,6 +106,7 @@ void UsdUndoDuplicateSiblingSelectionCommand::execute()
 
         // Currently unordered_map since we need to streamline the targetItem override.
         _perItemCommands[usdItem->path()] = duplicateCmd;
+        _executedCommands.push_back(duplicateCmd);
 
         // Fixups only apply to a USD duplicate.
         auto dstItem = downcast(duplicateCmd->sceneItem());
@@ -130,6 +130,8 @@ void UsdUndoDuplicateSiblingSelectionCommand::execute()
 
     // We no longer require the source selection:
     _sourceItems.clear();
+
+    UsdUndoBlock undoBlock(&_undoableItem);
 
     // Fixups were grouped by stage.
     for (const auto& stageData : _duplicatesMap) {
@@ -250,8 +252,20 @@ bool UsdUndoDuplicateSiblingSelectionCommand::updateSdfPathVector(
     return hasChanged;
 }
 
-void UsdUndoDuplicateSiblingSelectionCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateSiblingSelectionCommand::undo()
+{
+    _undoableItem.undo();
+    for (auto it = _executedCommands.rbegin(); it != _executedCommands.rend(); ++it) {
+        (*it)->undo();
+    }
+}
 
-void UsdUndoDuplicateSiblingSelectionCommand::redo() { _undoableItem.redo(); }
+void UsdUndoDuplicateSiblingSelectionCommand::redo()
+{
+    for (const auto& cmd : _executedCommands) {
+        cmd->redo();
+    }
+    _undoableItem.redo();
+}
 
 } // namespace USDUFE_NS_DEF

@@ -366,6 +366,49 @@ TEST_F(UfeBatchOpsDuplicate, externalInputConnectionsAreKeptOnRequest)
     EXPECT_EQ(targets(dup, "target"), SdfPathVector({ SdfPath("/Ext") }));
 }
 
+// The command the host returns for each item is used as is, and its undo and redo are
+// called along with the reversal of the connection fixups.
+TEST_F(UfeBatchOpsDuplicate, hostItemCommandsAreExecutedUndoneAndRedone)
+{
+    auto stage = makeStage("def \"N1\" {\n"
+                           "    float outputs:out = 1\n"
+                           "}\n"
+                           "def \"N2\" {\n"
+                           "    float inputs:in.connect = </N1.outputs:out>\n"
+                           "}\n");
+
+    HostCmdCalls                  calls;
+    ScopedHostSceneItemOpsHandler hostHandler(&calls);
+
+    auto cmd = duplicateCmd(makeSelection({ "/N1", "/N2" }));
+    ASSERT_TRUE(cmd);
+    cmd->execute();
+    EXPECT_EQ(calls.execute, 2);
+
+    const SdfPath dupN1 = targetPrimPath(*cmd, "/N1");
+    const SdfPath dupN2 = targetPrimPath(*cmd, "/N2");
+    ASSERT_FALSE(dupN1.IsEmpty());
+    ASSERT_FALSE(dupN2.IsEmpty());
+    const SdfPathVector remapped { dupN1.AppendProperty(TfToken("outputs:out")) };
+    EXPECT_EQ(connections(stage->GetPrimAtPath(dupN2), "inputs:in"), remapped);
+
+    cmd->undo();
+    EXPECT_EQ(calls.undo, 2);
+    EXPECT_FALSE(stage->GetPrimAtPath(dupN1));
+    EXPECT_FALSE(stage->GetPrimAtPath(dupN2));
+    EXPECT_FALSE(stage->GetRootLayer()->GetPrimAtPath(dupN2));
+
+    cmd->redo();
+    EXPECT_EQ(calls.redo, 2);
+    ASSERT_TRUE(stage->GetPrimAtPath(dupN2));
+    EXPECT_EQ(connections(stage->GetPrimAtPath(dupN2), "inputs:in"), remapped);
+
+    cmd->undo();
+    EXPECT_EQ(calls.undo, 4);
+    EXPECT_FALSE(stage->GetPrimAtPath(dupN1));
+    EXPECT_FALSE(stage->GetPrimAtPath(dupN2));
+}
+
 // A null command from the host refuses the duplicate, no generic USD duplicate is made.
 TEST_F(UfeBatchOpsDuplicate, hostRefusalIsHonored)
 {
