@@ -22,6 +22,7 @@ left-handed meshes.
 """
 
 import os
+import tempfile
 import unittest
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
@@ -90,6 +91,38 @@ def _defineMesh(stage, path, leftHanded):
     return mesh
 
 
+def _normal(face, vertex):
+    """A unit normal Maya would not compute for the flat test mesh, distinct
+    for each face-vertex."""
+    return Gf.Vec3f(0.3 * (face + 1), 0.2 * (vertex + 1), 1.0).GetNormalized()
+
+
+def _faceVertexNormals():
+    normals = []
+    start = 0
+    for face, count in enumerate(_COUNTS):
+        for vertex in _INDICES[start:start + count]:
+            normals.append(_normal(face, vertex))
+        start += count
+    return normals
+
+
+def _defineMeshWithNormals(stage, path):
+    """A static mesh with authored face-varying normals and a color set, so its
+    color set is written on a mesh data copy after the normals were set."""
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    mesh.CreateFaceVertexCountsAttr(_COUNTS)
+    mesh.CreateFaceVertexIndicesAttr(_INDICES)
+    mesh.CreatePointsAttr([Gf.Vec3f(*p) for p in _POINTS])
+    mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    mesh.CreateNormalsAttr(_faceVertexNormals())
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+    UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(
+        'vertexRGB', Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.vertex).Set(
+            [_rgb(v) for v in range(_NUM_VERTS)])
+    return mesh
+
+
 class testUsdImportMeshPrimvars(unittest.TestCase):
 
     @classmethod
@@ -104,10 +137,16 @@ class testUsdImportMeshPrimvars(unittest.TestCase):
         displayColorsOff = _defineMesh(stage, '/DisplayColorsOff', leftHanded=False)
         UsdGeom.PrimvarsAPI(displayColorsOff).CreatePrimvar(
             'displayColors', Sdf.ValueTypeNames.Bool, UsdGeom.Tokens.constant).Set(False)
+        _defineMeshWithNormals(stage, '/AuthoredNormals')
         stage.GetRootLayer().Save()
 
+        cls.usdFile = usdFile
+        cls._importTestScene()
+
+    @classmethod
+    def _importTestScene(cls):
         cmds.file(new=True, force=True)
-        cmds.usdImport(file=usdFile, primPath='/', shadingMode=[['none', 'default']])
+        cmds.usdImport(file=cls.usdFile, primPath='/', shadingMode=[['none', 'default']])
 
     @classmethod
     def tearDownClass(cls):
@@ -183,6 +222,45 @@ class testUsdImportMeshPrimvars(unittest.TestCase):
         self.assertEqual(
             cmds.polyColorSet(shape, q=True, currentColorSet=True), ['displayColor'])
         self.assertFalse(cmds.getAttr(shape + '.displayColors'))
+
+    def _checkAuthoredNormals(self):
+        shape = 'AuthoredNormalsShape'
+        # No history: the color set was written on a mesh data copy that
+        # replaced the geometry after the normals were set.
+        self.assertFalse(cmds.listConnections(shape + '.inMesh', s=True, d=False))
+        self.assertTrue(cmds.attributeQuery('USD_EmitNormals', node=shape, exists=True))
+
+        sel = om.MSelectionList()
+        sel.add(shape)
+        meshFn = om.MFnMesh(sel.getDagPath(0))
+        for face in range(meshFn.numPolygons):
+            normalIds = meshFn.getFaceNormalIds(face)
+            for local, vertex in enumerate(meshFn.getPolygonVertices(face)):
+                with self.subTest(face=face, local=local):
+                    normal = meshFn.getFaceVertexNormal(face, vertex, om.MSpace.kObject)
+                    self.assertVecAlmostEqual(
+                        (normal.x, normal.y, normal.z), _normal(face, vertex))
+                    self.assertTrue(meshFn.isNormalLocked(normalIds[local]))
+
+                    c = self._color(meshFn, face, local, 'vertexRGB')
+                    self.assertVecAlmostEqual((c.r, c.g, c.b), _rgb(vertex))
+
+    def testAuthoredNormalsAreKept(self):
+        self._checkAuthoredNormals()
+
+    def testAuthoredNormalsSurviveSaveAndReopen(self):
+        saveDir = tempfile.mkdtemp(prefix='UsdImportMeshPrimvars')
+        try:
+            for fileType, ext in (('mayaAscii', 'ma'), ('mayaBinary', 'mb')):
+                with self.subTest(fileType=fileType):
+                    path = os.path.join(saveDir, 'UsdImportMeshPrimvars.' + ext)
+                    cmds.file(rename=path)
+                    cmds.file(save=True, type=fileType, force=True)
+                    cmds.file(new=True, force=True)
+                    cmds.file(path, open=True, force=True)
+                    self._checkAuthoredNormals()
+        finally:
+            self._importTestScene()
 
 
 if __name__ == '__main__':
