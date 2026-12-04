@@ -23,6 +23,7 @@
 #include "usdProducer.h"
 
 #include <pxr/imaging/hd/noticeBatchingSceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h>
 #include <pxr/imaging/hdsi/prefixPathPruningSceneIndex.h>
 #include <pxr/imaging/hdx/selectionSceneIndexObserver.h>
@@ -291,6 +292,20 @@ private:
     //! where the resolved bindings exist and a dirty notice reaches both. Null when the material
     //! pruning is off. See _ResyncPrunedMaterials.
     HdVP2DirtyingSceneIndexRefPtr _bindingsDirtying;
+
+    //! Records the materials a stage update adds, as seen at _bindingsDirtying, so that
+    //! ApplyPendingUpdates can resync the pruning for those a stage edit brought back.
+    class _MaterialAddedObserver final : public HdSceneIndexObserver
+    {
+    public:
+        void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries& entries) override;
+        void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+        void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries&) override { }
+        void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+
+        SdfPathVector addedMaterials;
+    };
+    _MaterialAddedObserver _materialAddedObserver;
 
     //! Tags implicit surfaces with their doubleSided on stage paths, ahead of
     //! instancing, for the scene index that restores it after the conversion to
