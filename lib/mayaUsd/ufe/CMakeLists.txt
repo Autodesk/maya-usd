@@ -20,6 +20,7 @@ target_sources(${PROJECT_NAME}
         ProxyShapeHandler.cpp
         UsdStageMap.cpp
         UsdUIUfeObserver.cpp
+        UsdUndoDuplicateCommand.cpp
         Utils.cpp
         moduleDeps.cpp
 )
@@ -194,6 +195,7 @@ set(HEADERS
     ProxyShapeHandler.h
     UsdStageMap.h
     UsdUIUfeObserver.h
+    UsdUndoDuplicateCommand.h
     Utils.h
 )
 
