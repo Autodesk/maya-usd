@@ -48,13 +48,11 @@ bool shouldConnectExternalInputs(const Ufe::ValueDictionary& duplicateOptions)
 }
 
 // Go through the runtime SceneItemOps so that DCC-specific duplicate data is also handled.
-UsdUndoDuplicateCommand::Ptr createItemDuplicateCmd(const UsdSceneItem::Ptr& srcItem)
+// A null command means the runtime refuses to duplicate the item.
+Ufe::SceneItemResultUndoableCommand::Ptr createItemDuplicateCmd(const UsdSceneItem::Ptr& srcItem)
 {
     auto ops = Ufe::SceneItemOps::sceneItemOps(srcItem);
-    auto cmd = ops
-        ? std::dynamic_pointer_cast<UsdUndoDuplicateCommand>(ops->duplicateItemCmdNoExecute())
-        : nullptr;
-    return cmd ? cmd : UsdUndoDuplicateCommand::create(srcItem);
+    return ops ? ops->duplicateItemCmdNoExecute() : nullptr;
 }
 
 } // namespace
@@ -102,13 +100,22 @@ void UsdUndoDuplicateSiblingSelectionCommand::execute()
         // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
         // bob3 and a bob4.
         auto duplicateCmd = createItemDuplicateCmd(usdItem);
+        if (!duplicateCmd) {
+            continue;
+        }
         duplicateCmd->execute();
 
         // Currently unordered_map since we need to streamline the targetItem override.
         _perItemCommands[usdItem->path()] = duplicateCmd;
 
+        // Fixups only apply to a USD duplicate.
+        auto dstItem = downcast(duplicateCmd->sceneItem());
+        if (!dstItem || !dstItem->prim()) {
+            continue;
+        }
+
         PXR_NS::UsdPrim srcPrim = usdItem->prim();
-        PXR_NS::UsdPrim dstPrim = duplicateCmd->duplicatedItem()->prim();
+        PXR_NS::UsdPrim dstPrim = dstItem->prim();
 
         Ufe::Path stgPath = stagePath(dstPrim.GetStage());
         auto      stageIt = _duplicatesMap.find(stgPath);
@@ -177,7 +184,7 @@ UsdUndoDuplicateSiblingSelectionCommand::targetItem(const Ufe::Path& sourcePath)
     // Perfect match:
     CommandMap::const_iterator it = _perItemCommands.find(sourcePath);
     if (it != _perItemCommands.cend()) {
-        return it->second->duplicatedItem();
+        return it->second->sceneItem();
     }
 
     // MAYA-125854: If we do not find that exact path, see if it is a descendant of a duplicated
@@ -190,9 +197,12 @@ UsdUndoDuplicateSiblingSelectionCommand::targetItem(const Ufe::Path& sourcePath)
 
     while (numSegments == path.getSegments().size()) {
         it = _perItemCommands.find(path);
-        if (it != _perItemCommands.cend() && it->second->duplicatedItem()) {
-            Ufe::Path duplicatedChildPath
-                = sourcePath.reparent(path, it->second->duplicatedItem()->path());
+        if (it != _perItemCommands.cend()) {
+            const auto duplicatedItem = it->second->sceneItem();
+            if (!duplicatedItem) {
+                return {};
+            }
+            Ufe::Path duplicatedChildPath = sourcePath.reparent(path, duplicatedItem->path());
             return Ufe::Hierarchy::createItem(duplicatedChildPath);
         }
         path = path.pop();

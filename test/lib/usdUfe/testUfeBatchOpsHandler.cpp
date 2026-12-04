@@ -20,7 +20,10 @@
 
 #include <usdUfe/ufe/Global.h>
 #include <usdUfe/ufe/UsdBatchOpsHandler.h>
+#include <usdUfe/ufe/UsdSceneItemOps.h>
+#include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
 #include <usdUfe/ufe/UsdUndoDuplicateSiblingSelectionCommand.h>
+#include <usdUfe/ufe/Utils.h>
 
 #ifdef UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET
 #include <usdUfe/ufe/UsdUndoDuplicateSelectionCommand.h>
@@ -34,12 +37,15 @@
 #include <ufe/batchOpsHandler.h>
 #include <ufe/pathString.h>
 #include <ufe/runTimeMgr.h>
+#include <ufe/sceneItemOpsHandler.h>
 #include <ufe/selection.h>
+#include <ufe/undoableCommand.h>
 #include <ufe/value.h>
 
 #include <gtest/gtest.h>
 
 #include <initializer_list>
+#include <memory>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -91,6 +97,104 @@ const char* kExternalConnectionScene = "def \"Ext\" {\n"
                                        "    float inputs:valued.connect = </Ext.outputs:out>\n"
                                        "    rel target = </Ext>\n"
                                        "}\n";
+
+struct HostCmdCalls
+{
+    int execute = 0;
+    int undo = 0;
+    int redo = 0;
+};
+
+// A host duplicate command that is not a UsdUndoDuplicateCommand, as a DCC with its own
+// (non-USD) duplicate state would return.
+class HostDuplicateCmd : public Ufe::SceneItemResultUndoableCommand
+{
+public:
+    HostDuplicateCmd(const UsdUfe::UsdSceneItem::Ptr& srcItem, HostCmdCalls& calls)
+        : _cmd(UsdUfe::UsdUndoDuplicateCommand::create(srcItem))
+        , _calls(calls)
+    {
+    }
+
+    void execute() override
+    {
+        ++_calls.execute;
+        _cmd->execute();
+    }
+    void undo() override
+    {
+        ++_calls.undo;
+        _cmd->undo();
+    }
+    void redo() override
+    {
+        ++_calls.redo;
+        _cmd->redo();
+    }
+    Ufe::SceneItem::Ptr sceneItem() const override { return _cmd->sceneItem(); }
+
+private:
+    UsdUfe::UsdUndoDuplicateCommand::Ptr _cmd;
+    HostCmdCalls&                        _calls;
+};
+
+class HostSceneItemOps : public UsdUfe::UsdSceneItemOps
+{
+public:
+    HostSceneItemOps(const UsdUfe::UsdSceneItem::Ptr& item, HostCmdCalls* calls)
+        : UsdUfe::UsdSceneItemOps(item)
+        , _calls(calls)
+    {
+    }
+
+    // A null calls pointer makes the host refuse to duplicate.
+    Ufe::SceneItemResultUndoableCommand::Ptr duplicateItemCmdNoExecute() override
+    {
+        if (!_calls)
+            return nullptr;
+        return std::make_shared<HostDuplicateCmd>(usdSceneItem(), *_calls);
+    }
+
+private:
+    HostCmdCalls* _calls;
+};
+
+class HostSceneItemOpsHandler : public Ufe::SceneItemOpsHandler
+{
+public:
+    explicit HostSceneItemOpsHandler(HostCmdCalls* calls)
+        : _calls(calls)
+    {
+    }
+
+    Ufe::SceneItemOps::Ptr sceneItemOps(const Ufe::SceneItem::Ptr& item) const override
+    {
+        auto usdItem = UsdUfe::downcast(item);
+        return usdItem ? std::make_shared<HostSceneItemOps>(usdItem, _calls) : nullptr;
+    }
+
+private:
+    HostCmdCalls* _calls;
+};
+
+// Replaces the USD SceneItemOps handler for the lifetime of the object.
+class ScopedHostSceneItemOpsHandler
+{
+public:
+    explicit ScopedHostSceneItemOpsHandler(HostCmdCalls* calls)
+        : _previous(Ufe::RunTimeMgr::instance().sceneItemOpsHandler(UsdUfe::getUsdRunTimeId()))
+    {
+        Ufe::RunTimeMgr::instance().setSceneItemOpsHandler(
+            UsdUfe::getUsdRunTimeId(), std::make_shared<HostSceneItemOpsHandler>(calls));
+    }
+    ~ScopedHostSceneItemOpsHandler()
+    {
+        Ufe::RunTimeMgr::instance().setSceneItemOpsHandler(UsdUfe::getUsdRunTimeId(), _previous);
+    }
+
+private:
+    Ufe::SceneItemOpsHandler::Ptr _previous;
+};
 
 } // namespace
 
@@ -260,6 +364,26 @@ TEST_F(UfeBatchOpsDuplicate, externalInputConnectionsAreKeptOnRequest)
     EXPECT_EQ(connections(dup, "inputs:in"), SdfPathVector({ SdfPath("/Ext.outputs:out") }));
     EXPECT_EQ(connections(dup, "inputs:valued"), SdfPathVector({ SdfPath("/Ext.outputs:out") }));
     EXPECT_EQ(targets(dup, "target"), SdfPathVector({ SdfPath("/Ext") }));
+}
+
+// A null command from the host refuses the duplicate, no generic USD duplicate is made.
+TEST_F(UfeBatchOpsDuplicate, hostRefusalIsHonored)
+{
+    auto stage = makeStage("def Xform \"A\" {}\n");
+
+    ScopedHostSceneItemOpsHandler hostHandler(nullptr);
+
+    auto cmd = duplicateCmd(makeSelection({ "/A" }));
+    ASSERT_TRUE(cmd);
+    cmd->execute();
+
+    EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/A1")));
+    EXPECT_FALSE(cmd->targetItem(usdPath("/A")));
+
+    cmd->undo();
+    cmd->redo();
+    EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/A1")));
+    EXPECT_TRUE(stage->GetPrimAtPath(SdfPath("/A")));
 }
 
 #ifdef UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET

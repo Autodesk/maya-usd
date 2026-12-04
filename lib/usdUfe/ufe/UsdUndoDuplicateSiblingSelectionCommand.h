@@ -19,7 +19,6 @@
 #include <usdUfe/base/api.h>
 #include <usdUfe/ufe/UfeVersionCompat.h>
 #include <usdUfe/ufe/UsdSceneItem.h>
-#include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
 #include <usdUfe/undo/UsdUndoableItem.h>
 
 #include <ufe/path.h>
@@ -62,7 +61,7 @@ private:
     UsdUndoableItem _undoableItem;
     const bool      _copyExternalInputs;
 
-    using CommandMap = std::unordered_map<Ufe::Path, UsdUndoDuplicateCommand::Ptr>;
+    using CommandMap = std::unordered_map<Ufe::Path, Ufe::SceneItemResultUndoableCommand::Ptr>;
     CommandMap _perItemCommands;
 
     // Fixup data:
