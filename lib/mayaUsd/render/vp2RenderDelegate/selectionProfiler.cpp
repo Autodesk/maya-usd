@@ -51,7 +51,8 @@ struct Totals
     double      pickMs = 0;
     std::size_t ufeItems = 0;
 
-    Optional<std::chrono::steady_clock::time_point> passStart;
+    bool                                  hasPassStart = false;
+    std::chrono::steady_clock::time_point passStart;
 
     bool    reportPending = false;
     MString name;
@@ -86,6 +87,7 @@ void BeginSelectionPass(const void* owner)
 
     UpdateTotals(owner, [](Totals& t) {
         t = Totals();
+        t.hasPassStart = true;
         t.passStart = std::chrono::steady_clock::now();
     });
 }
@@ -145,9 +147,9 @@ std::string FormatReport(const Totals& t)
         = "------------------------------------------------------------------------";
 
     double totalMs = 0;
-    if (t.passStart) {
+    if (t.hasPassStart) {
         totalMs = std::chrono::duration<double, std::milli>(
-                      std::chrono::steady_clock::now() - *t.passStart)
+                      std::chrono::steady_clock::now() - t.passStart)
                       .count();
     }
 
@@ -157,7 +159,7 @@ std::string FormatReport(const Totals& t)
     AppendLine(out, divider);
 
     out += t.name.asChar();
-    if (t.passStart) {
+    if (t.hasPassStart) {
         AppendLine(out, " selection: " + Fixed(totalMs, 1) + " ms");
     } else {
         AppendLine(out, " selection: total n/a (no viewport selection pass)");
@@ -212,25 +214,22 @@ Scope::Scope(const void* owner, Stage stage, const MString& name)
     : _owner(owner)
     , _stage(stage)
     , _name(name)
+    , _enabled(IsEnabled())
+    , _profiling(
+          HdVP2RenderDelegate::sProfilerCategory,
+          MProfiler::kColorC_L2,
+          StageName(stage),
+          _name.length() ? _name.asChar() : nullptr)
 {
-    _profiling.emplace(
-        HdVP2RenderDelegate::sProfilerCategory,
-        MProfiler::kColorC_L2,
-        StageName(stage),
-        _name.length() ? _name.asChar() : nullptr);
-
-    if (IsEnabled()) {
-        _watch.emplace();
-    }
 }
 
 Scope::~Scope()
 {
-    if (!_watch) {
+    if (!_enabled) {
         return;
     }
 
-    const double ms = _watch->LapMs();
+    const double ms = _watch.LapMs();
     UpdateTotals(_owner, [this, ms](Totals& t) {
         t.ms[_stage] += ms;
         ++t.count[_stage];
@@ -242,28 +241,21 @@ Scope::~Scope()
 }
 
 PathResolution::PathResolution(Stage stage)
+    : _profiling(HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L2, StageName(stage))
 {
-    if (IsEnabled()) {
-        _profiling.emplace(
-            HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L2, StageName(stage));
-    }
 }
 
 PickHit::PickHit(const void* owner)
     : _owner(owner)
+    , _enabled(IsEnabled())
+    , _profiling(HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L3, "PickHit")
 {
-    if (IsEnabled()) {
-        _watch.emplace();
-        _total.emplace();
-        _profiling.emplace(
-            HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L3, "PickHit");
-    }
 }
 
 void PickHit::Mark(Stage next)
 {
-    if (_watch) {
-        const double ms = _watch->LapMs();
+    if (_enabled) {
+        const double ms = _watch.LapMs();
         const Stage  current = _current;
         UpdateTotals(_owner, [current, ms](Totals& t) {
             t.ms[current] += ms;
@@ -275,9 +267,9 @@ void PickHit::Mark(Stage next)
 
 PickHit::~PickHit()
 {
-    if (_watch) {
+    if (_enabled) {
         Mark(_current);
-        const double ms = _total->LapMs();
+        const double ms = _total.LapMs();
         UpdateTotals(_owner, [ms](Totals& t) {
             ++t.hits;
             t.pickMs += ms;
