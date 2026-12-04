@@ -134,7 +134,7 @@ endif()
 
 if (CodeWrapperHandler IN_LIST UFE_PREVIEW_FEATURES)
     target_compile_definitions(${PROJECT_NAME}
-        PRIVATE
+        PUBLIC
             UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT=1
     )
 endif()
