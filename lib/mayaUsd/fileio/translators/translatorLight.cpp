@@ -87,6 +87,57 @@ TF_DEFINE_PRIVATE_TOKENS(
 );
 // clang-format on
 
+namespace {
+
+bool _CanExportAsSpline(const MFnDependencyNode& depNode, const TfToken& plugName)
+{
+#if PXR_VERSION >= 2411
+    return UsdMayaSplineUtils::CanExportAsSpline(depNode, plugName.GetText());
+#else
+    return false;
+#endif
+}
+
+// True if the attribute is written as time samples: always when exporting time samples, and
+// when exporting curves for the attributes that can't be splines.
+bool _WriteTimeSamples(
+    bool                     exportTimeSamples,
+    const MFnDependencyNode& depNode,
+    const TfToken&           plugName)
+{
+    return exportTimeSamples || !_CanExportAsSpline(depNode, plugName);
+}
+
+#if PXR_VERSION >= 2411
+
+// Writes the radius spline of point and spot lights, and whether they are treated as a point.
+void _WriteRadiusSpline(
+    const MFnDependencyNode& depNode,
+    const UsdPrim&           usdPrim,
+    double                   metersPerUnitScale)
+{
+    if (!_CanExportAsSpline(depNode, _tokens->LightRadiusPlugName)) {
+        return;
+    }
+    UsdMayaSplineUtils::WriteSplineAttribute<float>(
+        depNode,
+        usdPrim,
+        _tokens->LightRadiusPlugName.GetString(),
+        UsdLuxTokens->inputsRadius,
+        metersPerUnitScale);
+
+    if (auto treatAsPointAttr = usdPrim.GetAttribute(UsdLuxTokens->treatAsPoint)) {
+        if (auto radAttr = usdPrim.GetAttribute(UsdLuxTokens->inputsRadius)) {
+            float radius = 0.0f;
+            radAttr.Get(&radius);
+            treatAsPointAttr.Set(radius == 0.0f);
+        }
+    }
+}
+#endif
+
+} // namespace
+
 // Export the "common" light attributes from MFnLights to UsdLuxLightAPI
 bool UsdMayaTranslatorLight::WriteLightAttrs(
     const UsdTimeCode&         usdTime,
@@ -130,21 +181,24 @@ bool UsdMayaTranslatorLight::WriteLightAttrs(
             valueWriter);
     }
 
-    if (exportTimeSamples) {
-
+    if (_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->IntensityPlugName)) {
         float intensity = mayaLight.intensity(&status);
         CHECK_MSTATUS_AND_RETURN(status, false)
         UsdMayaWriteUtil::SetAttribute(
             usdLight.GetIntensityAttr(), intensity, usdTime, valueWriter);
+    }
 
-        // Some renderers have a float value for diffuse and specular just like UsdLuxLightAPI does
-        // (it defaults to 1) But Maya lights also have a checkbox to enable/disable diffuse and
-        // specular. We can just set it to 0 or 1 depending on this boolean
+    // Some renderers have a float value for diffuse and specular just like UsdLuxLightAPI does
+    // (it defaults to 1) But Maya lights also have a checkbox to enable/disable diffuse and
+    // specular. We can just set it to 0 or 1 depending on this boolean
+    if (_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->EmitDiffusePlugName)) {
         bool lightDiffuse = mayaLight.lightDiffuse(&status);
         CHECK_MSTATUS_AND_RETURN(status, false)
         UsdMayaWriteUtil::SetAttribute(
             usdLight.GetDiffuseAttr(), lightDiffuse ? 1.f : 0.f, usdTime, valueWriter);
+    }
 
+    if (_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->EmitSpecularPlugName)) {
         bool lightSpecular = mayaLight.lightSpecular(&status);
         CHECK_MSTATUS_AND_RETURN(status, false)
         UsdMayaWriteUtil::SetAttribute(
@@ -166,12 +220,16 @@ bool UsdMayaTranslatorLight::WriteLightSplinesAttrs(
     // Initialize an MFnDependencyNode with the MObject
     MFnDependencyNode depNode(lightObject, &status);
 
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode, usdPrim, _tokens->IntensityPlugName.GetString(), UsdLuxTokens->inputsIntensity);
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode, usdPrim, _tokens->EmitDiffusePlugName.GetString(), UsdLuxTokens->inputsDiffuse);
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode, usdPrim, _tokens->EmitSpecularPlugName.GetString(), UsdLuxTokens->inputsSpecular);
+    // Attributes that can't be splines are sampled by WriteLightAttrs.
+    for (const auto& attr :
+         { std::make_pair(_tokens->IntensityPlugName, UsdLuxTokens->inputsIntensity),
+           std::make_pair(_tokens->EmitDiffusePlugName, UsdLuxTokens->inputsDiffuse),
+           std::make_pair(_tokens->EmitSpecularPlugName, UsdLuxTokens->inputsSpecular) }) {
+        if (_CanExportAsSpline(depNode, attr.first)) {
+            UsdMayaSplineUtils::WriteSplineAttribute<float>(
+                depNode, usdPrim, attr.first.GetString(), attr.second);
+        }
+    }
 
     MColor color = mayaLight.color(&status);
     CHECK_MSTATUS_AND_RETURN(status, false);
@@ -274,8 +332,10 @@ bool UsdMayaTranslatorLight::WriteDirectionalLightSplineAttrs(
     // Initialize an MFnDependencyNode with the MObject
     MFnDependencyNode depNode(lightObject, &status);
 
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode, usdPrim, _tokens->LightAnglePlugName.GetString(), UsdLuxTokens->inputsAngle);
+    if (_CanExportAsSpline(depNode, _tokens->LightAnglePlugName)) {
+        UsdMayaSplineUtils::WriteSplineAttribute<float>(
+            depNode, usdPrim, _tokens->LightAnglePlugName.GetString(), UsdLuxTokens->inputsAngle);
+    }
 
 #endif
     return true;
@@ -286,8 +346,13 @@ bool UsdMayaTranslatorLight::WriteDirectionalLightAttrs(
     const UsdTimeCode&         usdTime,
     const UsdLuxDistantLight&  usdLight,
     MFnDirectionalLight&       mayaLight,
-    FlexibleSparseValueWriter* valueWriter)
+    FlexibleSparseValueWriter* valueWriter,
+    bool                       exportTimeSamples)
 {
+    if (!_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->LightAnglePlugName)) {
+        return true;
+    }
+
     MStatus status;
     // UsdLuxDistantLight have an attribute "angle" that is similar
     // to Maya's directional light's shadowAngle attribute
@@ -330,20 +395,7 @@ bool UsdMayaTranslatorLight::WritePointLightSplineAttrs(
     // Initialize an MFnDependencyNode with the MObject
     MFnDependencyNode depNode(lightObject, &status);
 
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode,
-        usdPrim,
-        _tokens->LightRadiusPlugName.GetString(),
-        UsdLuxTokens->inputsRadius,
-        metersPerUnitScale);
-
-    if (auto treatAsPointAttr = usdPrim.GetAttribute(UsdLuxTokens->treatAsPoint)) {
-        if (auto radAttr = usdPrim.GetAttribute(UsdLuxTokens->inputsRadius)) {
-            float radius = 0.0f;
-            radAttr.Get(&radius);
-            treatAsPointAttr.Set(radius == 0.0f);
-        }
-    }
+    _WriteRadiusSpline(depNode, usdPrim, metersPerUnitScale);
 #endif
     return true;
 }
@@ -354,8 +406,13 @@ bool UsdMayaTranslatorLight::WritePointLightAttrs(
     const UsdLuxSphereLight&   usdLight,
     MFnPointLight&             mayaLight,
     double                     metersPerUnitScale,
-    FlexibleSparseValueWriter* valueWriter)
+    FlexibleSparseValueWriter* valueWriter,
+    bool                       exportTimeSamples)
 {
+    if (!_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->LightRadiusPlugName)) {
+        return true;
+    }
+
     MStatus status;
     // A pointLight is simply a sphere light with a null radius.
     // We check however the parameter lightRadius that is used for shadows, and set this as the
@@ -404,25 +461,20 @@ bool UsdMayaTranslatorLight::WriteSpotLightSplineAttrs(
     // Initialize an MFnDependencyNode with the MObject
     MFnDependencyNode depNode(lightObject, &status);
 
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode,
-        usdPrim,
-        _tokens->LightRadiusPlugName.GetString(),
-        UsdLuxTokens->inputsRadius,
-        metersPerUnitScale);
-
-    if (auto treatAsPointAttr = usdPrim.GetAttribute(UsdLuxTokens->treatAsPoint)) {
-        if (auto radAttr = usdPrim.GetAttribute(UsdLuxTokens->inputsRadius)) {
-            float radius = 0.0f;
-            radAttr.Get(&radius);
-            treatAsPointAttr.Set(radius == 0.0f);
-        }
-    }
+    _WriteRadiusSpline(depNode, usdPrim, metersPerUnitScale);
 
     UsdLuxShapingAPI shapingAPI = UsdLuxShapingAPI::Apply(usdPrim);
 
-    UsdMayaSplineUtils::WriteSplineAttribute<float>(
-        depNode, usdPrim, _tokens->DropoffPlugName, UsdLuxTokens->inputsShapingFocus);
+    if (_CanExportAsSpline(depNode, _tokens->DropoffPlugName)) {
+        UsdMayaSplineUtils::WriteSplineAttribute<float>(
+            depNode, usdPrim, _tokens->DropoffPlugName, UsdLuxTokens->inputsShapingFocus);
+    }
+
+    // The cone angle and softness both combine the cone and penumbra angles.
+    if (!_CanExportAsSpline(depNode, _tokens->ConeAnglePlugName)
+        || !_CanExportAsSpline(depNode, _tokens->PenumbraAnglePlugName)) {
+        return true;
+    }
 
     std::function cutOffLambda = [](float coneAngle, float penumbraAngle) {
         return static_cast<float>(
@@ -479,31 +531,45 @@ bool UsdMayaTranslatorLight::WriteSpotLightAttrs(
     const UsdLuxSphereLight&   usdLight,
     MFnSpotLight&              mayaLight,
     double                     metersPerUnitScale,
-    FlexibleSparseValueWriter* valueWriter)
+    FlexibleSparseValueWriter* valueWriter,
+    bool                       exportTimeSamples)
 {
     MStatus status;
     // A spot light is similar to point lights, but it has a shaping API for the spot cone
-    MPlug lightRadiusPlug
-        = mayaLight.findPlug(_tokens->LightRadiusPlugName.GetText(), true, &status);
-    CHECK_MSTATUS_AND_RETURN(status, false);
-    float lightRadius = lightRadiusPlug.asFloat();
+    if (_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->LightRadiusPlugName)) {
+        MPlug lightRadiusPlug
+            = mayaLight.findPlug(_tokens->LightRadiusPlugName.GetText(), true, &status);
+        CHECK_MSTATUS_AND_RETURN(status, false);
+        float lightRadius = lightRadiusPlug.asFloat();
 
-    UsdMayaWriteUtil::SetScaledAttribute(
-        usdLight.GetRadiusAttr(), lightRadius, metersPerUnitScale, usdTime, valueWriter);
-    UsdMayaWriteUtil::SetAttribute(
-        usdLight.GetTreatAsPointAttr(), (lightRadius == 0.f), usdTime, valueWriter);
+        UsdMayaWriteUtil::SetScaledAttribute(
+            usdLight.GetRadiusAttr(), lightRadius, metersPerUnitScale, usdTime, valueWriter);
+        UsdMayaWriteUtil::SetAttribute(
+            usdLight.GetTreatAsPointAttr(), (lightRadius == 0.f), usdTime, valueWriter);
+    }
 
     UsdPrim          prim = usdLight.GetPrim();
     UsdLuxShapingAPI shapingAPI = UsdLuxShapingAPI::Apply(prim);
 
     // We need some magic conversions between maya dropOff, coneAngle, penumbraAngle,
     // and Usd shapingFocus, shapingConeAngle, shapingConeSoftness
-    const double dropOff = mayaLight.dropOff(&status);
-    CHECK_MSTATUS_AND_RETURN(status, false);
+    if (_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->DropoffPlugName)) {
+        const double dropOff = mayaLight.dropOff(&status);
+        CHECK_MSTATUS_AND_RETURN(status, false);
 
-    if (dropOff > 0) {
-        UsdMayaWriteUtil::SetAttribute(
-            shapingAPI.CreateShapingFocusAttr(), static_cast<float>(dropOff), usdTime, valueWriter);
+        if (dropOff > 0) {
+            UsdMayaWriteUtil::SetAttribute(
+                shapingAPI.CreateShapingFocusAttr(),
+                static_cast<float>(dropOff),
+                usdTime,
+                valueWriter);
+        }
+    }
+
+    // The cone angle and softness both combine the cone and penumbra angles.
+    if (!_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->ConeAnglePlugName)
+        && !_WriteTimeSamples(exportTimeSamples, mayaLight, _tokens->PenumbraAnglePlugName)) {
+        return true;
     }
 
     double coneAngle = GfRadiansToDegrees(mayaLight.coneAngle(&status)) * 0.5;

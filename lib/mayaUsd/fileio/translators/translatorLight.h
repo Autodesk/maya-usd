@@ -42,6 +42,9 @@ struct UsdMayaTranslatorLight
     /// Exports the UsdLuxLightAPI schema attributes from a generic Maya MFnLight.
     /// This function should be called when exporting to any of the specialized light schemas.
     /// Return true if all the parameters were exported properly.
+    /// When exportTimeSamples is false (exporting curves), only the attributes that can't be
+    /// written as splines are written, like the ones driven by constraints or expressions. The
+    /// same goes for the specialized light functions below.
     MAYAUSD_CORE_PUBLIC
     static bool WriteLightAttrs(
         const UsdTimeCode&         usdTime,
@@ -59,7 +62,8 @@ struct UsdMayaTranslatorLight
         const UsdTimeCode&         usdTime,
         const UsdLuxDistantLight&  usdLight,
         MFnDirectionalLight&       mayaLight,
-        FlexibleSparseValueWriter* valueWriter = nullptr);
+        FlexibleSparseValueWriter* valueWriter = nullptr,
+        bool                       exportTimeSamples = true);
 
     MAYAUSD_CORE_PUBLIC
     static bool WriteDirectionalLightSplineAttrs(
@@ -73,7 +77,8 @@ struct UsdMayaTranslatorLight
         const UsdLuxSphereLight&   usdLight,
         MFnPointLight&             mayaLight,
         double                     metersPerUnitScale,
-        FlexibleSparseValueWriter* valueWriter = nullptr);
+        FlexibleSparseValueWriter* valueWriter = nullptr,
+        bool                       exportTimeSamples = true);
 
     MAYAUSD_CORE_PUBLIC
     static bool WritePointLightSplineAttrs(
@@ -88,7 +93,8 @@ struct UsdMayaTranslatorLight
         const UsdLuxSphereLight&   usdLight,
         MFnSpotLight&              mayaLight,
         double                     metersPerUnitScale,
-        FlexibleSparseValueWriter* valueWriter = nullptr);
+        FlexibleSparseValueWriter* valueWriter = nullptr,
+        bool                       exportTimeSamples = true);
 
     MAYAUSD_CORE_PUBLIC
     static bool WriteSpotLightSplineAttrs(
