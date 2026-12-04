@@ -45,28 +45,21 @@ USDUFE_VERIFY_CLASS_SETUP(Ufe::UndoableCommand, UsdUndoDuplicateCommand);
 
 namespace {
 
-// Local ufePathToPrim that uses input stage instead of getStage function.
+// Hosted paths are resolved by the DCC. Only a path made of a single USD segment, which
+// addresses a stage unknown to the DCC (e.g. a temporary stage), uses the input stage.
 UsdPrim ufePathToPrim(const Ufe::Path& path, const PXR_NS::UsdStageWeakPtr& stage)
 {
-    if (!stage)
-        return {};
-
     const Ufe::Path            ufePrimPath = stripInstanceIndexFromUfePath(path);
     const Ufe::Path::Segments& segments = ufePrimPath.getSegments();
     if (segments.empty())
         return {};
 
-    // Anonymous layer.
-    if (path.string().at(0) == '/') {
-        return stage->GetPrimAtPath(SdfPath(path.string()).GetPrimPath());
+    if (segments.size() == 1U && segments[0].runTimeId() == getUsdRunTimeId()) {
+        return stage ? stage->GetPrimAtPath(SdfPath(segments[0].string()).GetPrimPath())
+                     : UsdPrim();
     }
 
-    // If there is only a single segment in the path, it must point to the
-    // proxy shape, otherwise we would not have retrieved a valid stage.
-    // The second path segment is the USD path.
-    return (segments.size() == 1U)
-        ? stage->GetPseudoRoot()
-        : stage->GetPrimAtPath(SdfPath(segments[1].string()).GetPrimPath());
+    return UsdUfe::ufePathToPrim(ufePrimPath);
 }
 
 } // namespace

@@ -53,6 +53,12 @@ Ufe::PathSegment gatewaySegment()
     return Ufe::PathSegment("|host|stage", g_hostRtid, kHostSeparator);
 }
 
+// Same stage, for a host whose path strings start with '/', like USD-only paths.
+Ufe::PathSegment slashGatewaySegment()
+{
+    return Ufe::PathSegment("/host/stage", g_hostRtid, kUsdSeparator);
+}
+
 bool isHostStage(const UsdStageWeakPtr& stage)
 {
     return g_stage && stage && get_pointer(stage) == get_pointer(g_stage);
@@ -61,7 +67,9 @@ bool isHostStage(const UsdStageWeakPtr& stage)
 UsdStageWeakPtr hostGetStage(const Ufe::Path& path)
 {
     const auto& segments = path.getSegments();
-    if (!g_stage || segments.empty() || !(segments[0] == gatewaySegment()))
+    if (!g_stage || segments.empty())
+        return {};
+    if (!(segments[0] == gatewaySegment()) && !(segments[0] == slashGatewaySegment()))
         return {};
     return g_stage;
 }
@@ -129,6 +137,8 @@ void setStage(const UsdStageRefPtr& stage)
 }
 
 Ufe::Path gatewayPath() { return Ufe::Path(gatewaySegment()); }
+
+Ufe::Path slashGatewayPath() { return Ufe::Path(slashGatewaySegment()); }
 
 Ufe::Path usdPath(const std::string& primPath)
 {

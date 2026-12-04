@@ -46,6 +46,9 @@ void setStage(const PXR_NS::UsdStageRefPtr& stage);
 //! UFE path of the host gateway item holding the stage.
 Ufe::Path gatewayPath();
 
+//! Alternate gateway path to the same stage, whose string starts with '/'.
+Ufe::Path slashGatewayPath();
+
 //! UFE path of the USD prim at the argument path in the host stage.
 Ufe::Path usdPath(const std::string& primPath);
 

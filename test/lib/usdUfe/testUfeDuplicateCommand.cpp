@@ -20,7 +20,9 @@
 //
 #include "testUfeHost.h"
 
+#include <usdUfe/ufe/Global.h>
 #include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
+#include <usdUfe/ufe/Utils.h>
 
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/primSpec.h>
@@ -28,6 +30,7 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 
+#include <ufe/hierarchy.h>
 #include <ufe/sceneItemOps.h>
 #include <ufe/undoableCommand.h>
 
@@ -127,6 +130,31 @@ TEST_F(UfeDuplicate, nextToSourcePicksUniqueSiblingName)
     EXPECT_TRUE(stage->GetPrimAtPath(SdfPath("/A2")));
     ASSERT_TRUE(cmd->duplicatedItem());
     EXPECT_EQ(cmd->duplicatedItem()->path(), usdPath("/A2"));
+}
+
+// A hosted path whose string starts with '/' is resolved by the host, not as a USD-only path.
+TEST_F(UfeDuplicate, nextToSourceResolvesHostedPathStartingWithSlash)
+{
+    auto stage = makeStage("def Xform \"A\" {}\n");
+
+    const Ufe::Path srcPath
+        = UsdUfeTest::slashGatewayPath() + Ufe::PathSegment("/A", UsdUfe::getUsdRunTimeId(), '/');
+    ASSERT_EQ(srcPath.string().at(0), '/');
+    auto srcItem = UsdUfe::downcast(Ufe::Hierarchy::createItem(srcPath));
+    ASSERT_TRUE(srcItem);
+
+    auto cmd = UsdUfe::UsdUndoDuplicateCommand::create(srcItem);
+    ASSERT_TRUE(cmd);
+    cmd->execute();
+
+    EXPECT_TRUE(stage->GetPrimAtPath(SdfPath("/A1")));
+    auto dupItem = cmd->duplicatedItem();
+    ASSERT_TRUE(dupItem);
+    EXPECT_EQ(dupItem->path(), srcPath.sibling(Ufe::PathComponent("A1")));
+    EXPECT_EQ(dupItem->prim(), stage->GetPrimAtPath(SdfPath("/A1")));
+
+    cmd->undo();
+    EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/A1")));
 }
 
 // The duplicate is announced to UFE once, when it is complete, and not once per
