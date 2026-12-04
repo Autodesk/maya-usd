@@ -13,10 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#include "UsdUndoDuplicateSelectionCommand.h"
+#include "UsdUndoDuplicateSiblingSelectionCommand.h"
 
-#include <mayaUsd/ufe/Utils.h>
-
+#include <usdUfe/ufe/Utils.h>
 #include <usdUfe/undo/UsdUndoBlock.h>
 #include <usdUfe/utils/usdUtils.h>
 
@@ -28,14 +27,17 @@
 #include <pxr/usd/usd/property.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdShade/nodeGraph.h>
 
 #include <ufe/hierarchy.h>
 #include <ufe/path.h>
+#include <ufe/sceneItemOps.h>
 
-namespace MAYAUSD_NS_DEF {
-namespace ufe {
+#include <list>
 
-MAYAUSD_VERIFY_CLASS_SETUP(Ufe::SelectionUndoableCommand, UsdUndoDuplicateSelectionCommand);
+namespace USDUFE_NS_DEF {
+
+USDUFE_VERIFY_CLASS_SETUP(Ufe::SelectionUndoableCommand, UsdUndoDuplicateSiblingSelectionCommand);
 
 namespace {
 
@@ -45,9 +47,17 @@ bool shouldConnectExternalInputs(const Ufe::ValueDictionary& duplicateOptions)
     return itInputConnections != duplicateOptions.end() && itInputConnections->second.get<bool>();
 }
 
+// Go through the runtime SceneItemOps so that DCC-specific duplicate data is also handled.
+// A null command means the runtime refuses to duplicate the item.
+Ufe::SceneItemResultUndoableCommand::Ptr createItemDuplicateCmd(const UsdSceneItem::Ptr& srcItem)
+{
+    auto ops = Ufe::SceneItemOps::sceneItemOps(srcItem);
+    return ops ? ops->duplicateItemCmdNoExecute() : nullptr;
+}
+
 } // namespace
 
-UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
+UsdUndoDuplicateSiblingSelectionCommand::UsdUndoDuplicateSiblingSelectionCommand(
     const Ufe::Selection&       selection,
     const Ufe::ValueDictionary& duplicateOptions)
     : Ufe::SelectionUndoableCommand()
@@ -67,12 +77,12 @@ UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
     }
 }
 
-UsdUndoDuplicateSelectionCommand::Ptr UsdUndoDuplicateSelectionCommand::create(
+UsdUndoDuplicateSiblingSelectionCommand::Ptr UsdUndoDuplicateSiblingSelectionCommand::create(
     const Ufe::Selection&       selection,
     const Ufe::ValueDictionary& duplicateOptions)
 {
-    UsdUndoDuplicateSelectionCommand::Ptr retVal
-        = std::make_shared<UsdUndoDuplicateSelectionCommand>(selection, duplicateOptions);
+    UsdUndoDuplicateSiblingSelectionCommand::Ptr retVal
+        = std::make_shared<UsdUndoDuplicateSiblingSelectionCommand>(selection, duplicateOptions);
 
     if (retVal->_sourceItems.empty()) {
         return {};
@@ -81,22 +91,31 @@ UsdUndoDuplicateSelectionCommand::Ptr UsdUndoDuplicateSelectionCommand::create(
     return retVal;
 }
 
-void UsdUndoDuplicateSelectionCommand::execute()
+void UsdUndoDuplicateSiblingSelectionCommand::execute()
 {
-    UsdUfe::UsdUndoBlock undoBlock(&_undoableItem);
-
+    // Item commands record their own edits, only the fixups below go in _undoableItem.
     for (auto&& usdItem : _sourceItems) {
         // Need to create and execute. If we create all before executing any, then the collision
         // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
         // bob3 and a bob4.
-        auto duplicateCmd = UsdUndoDuplicateCommand::create(usdItem);
+        auto duplicateCmd = createItemDuplicateCmd(usdItem);
+        if (!duplicateCmd) {
+            continue;
+        }
         duplicateCmd->execute();
 
         // Currently unordered_map since we need to streamline the targetItem override.
         _perItemCommands[usdItem->path()] = duplicateCmd;
+        _executedCommands.push_back(duplicateCmd);
+
+        // Fixups only apply to a USD duplicate.
+        auto dstItem = downcast(duplicateCmd->sceneItem());
+        if (!dstItem || !dstItem->prim()) {
+            continue;
+        }
 
         PXR_NS::UsdPrim srcPrim = usdItem->prim();
-        PXR_NS::UsdPrim dstPrim = duplicateCmd->duplicatedItem()->prim();
+        PXR_NS::UsdPrim dstPrim = dstItem->prim();
 
         Ufe::Path stgPath = stagePath(dstPrim.GetStage());
         auto      stageIt = _duplicatesMap.find(stgPath);
@@ -111,6 +130,8 @@ void UsdUndoDuplicateSelectionCommand::execute()
 
     // We no longer require the source selection:
     _sourceItems.clear();
+
+    UsdUndoBlock undoBlock(&_undoableItem);
 
     // Fixups were grouped by stage.
     for (const auto& stageData : _duplicatesMap) {
@@ -159,12 +180,13 @@ void UsdUndoDuplicateSelectionCommand::execute()
     }
 }
 
-Ufe::SceneItem::Ptr UsdUndoDuplicateSelectionCommand::targetItem(const Ufe::Path& sourcePath) const
+Ufe::SceneItem::Ptr
+UsdUndoDuplicateSiblingSelectionCommand::targetItem(const Ufe::Path& sourcePath) const
 {
     // Perfect match:
     CommandMap::const_iterator it = _perItemCommands.find(sourcePath);
     if (it != _perItemCommands.cend()) {
-        return it->second->duplicatedItem();
+        return it->second->sceneItem();
     }
 
     // MAYA-125854: If we do not find that exact path, see if it is a descendant of a duplicated
@@ -177,9 +199,12 @@ Ufe::SceneItem::Ptr UsdUndoDuplicateSelectionCommand::targetItem(const Ufe::Path
 
     while (numSegments == path.getSegments().size()) {
         it = _perItemCommands.find(path);
-        if (it != _perItemCommands.cend() && it->second->duplicatedItem()) {
-            Ufe::Path duplicatedChildPath
-                = sourcePath.reparent(path, it->second->duplicatedItem()->path());
+        if (it != _perItemCommands.cend()) {
+            const auto duplicatedItem = it->second->sceneItem();
+            if (!duplicatedItem) {
+                return {};
+            }
+            Ufe::Path duplicatedChildPath = sourcePath.reparent(path, duplicatedItem->path());
             return Ufe::Hierarchy::createItem(duplicatedChildPath);
         }
         path = path.pop();
@@ -187,7 +212,7 @@ Ufe::SceneItem::Ptr UsdUndoDuplicateSelectionCommand::targetItem(const Ufe::Path
     return {};
 }
 
-bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
+bool UsdUndoDuplicateSiblingSelectionCommand::updateSdfPathVector(
     PXR_NS::SdfPathVector&               pathVec,
     const DuplicatePathsMap::value_type& duplicatePair,
     const DuplicatePathsMap&             otherPairs,
@@ -227,9 +252,20 @@ bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
     return hasChanged;
 }
 
-void UsdUndoDuplicateSelectionCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateSiblingSelectionCommand::undo()
+{
+    _undoableItem.undo();
+    for (auto it = _executedCommands.rbegin(); it != _executedCommands.rend(); ++it) {
+        (*it)->undo();
+    }
+}
 
-void UsdUndoDuplicateSelectionCommand::redo() { _undoableItem.redo(); }
+void UsdUndoDuplicateSiblingSelectionCommand::redo()
+{
+    for (const auto& cmd : _executedCommands) {
+        cmd->redo();
+    }
+    _undoableItem.redo();
+}
 
-} // namespace ufe
-} // namespace MAYAUSD_NS_DEF
+} // namespace USDUFE_NS_DEF

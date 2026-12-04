@@ -17,36 +17,13 @@
 #define MAYAUSD_USDUNDODUPLICATECOMMAND_H
 
 #include <mayaUsd/base/api.h>
-
-#include <usdUfe/ufe/UfeVersionCompat.h>
-#include <usdUfe/ufe/UsdSceneItem.h>
-#include <usdUfe/undo/UsdUndoableItem.h>
-
-#include <pxr/usd/sdf/path.h>
-
-#include <ufe/path.h>
-#include <ufe/undoableCommand.h>
+#include <mayaUsd/ufe/MayaUsdUndoDuplicateCommand.h>
 
 namespace MAYAUSD_NS_DEF {
 namespace ufe {
 
-//! \brief UsdUndoDuplicateCommand
-//!
-//! \details The USD duplicate command copies all opinions related the the USD prim
-//!          that are in the local layer stack of where the prim is first defined into
-//!          a single target layer, flattened.
-//!
-//!          This means that over opinions in the session layer and any layers in the
-//!          same local layer stack anchored at the root layer are duplicated.
-//!
-//!          It also means that opinion found in references and payloads are *not*
-//!          copied, but the references and payloads arcs are, so their opinions
-//!          are still taken into account.
-#ifdef UFE_V4_FEATURES_AVAILABLE
-class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateCommand : public Ufe::SceneItemResultUndoableCommand
-#else
-class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateCommand : public Ufe::UndoableCommand
-#endif
+//! \brief Kept for source compatibility, use MayaUsdUndoDuplicateCommand instead.
+class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateCommand : public MayaUsdUndoDuplicateCommand
 {
 public:
     typedef std::shared_ptr<UsdUndoDuplicateCommand> Ptr;
@@ -55,25 +32,8 @@ public:
 
     MAYAUSD_DISALLOW_COPY_MOVE_AND_ASSIGNMENT(UsdUndoDuplicateCommand);
 
-    //! Create a UsdUndoDuplicateCommand from a USD prim and UFE path.
+    //! Create a UsdUndoDuplicateCommand from a USD scene item.
     static UsdUndoDuplicateCommand::Ptr create(const UsdUfe::UsdSceneItem::Ptr& srcItem);
-
-    UsdUfe::UsdSceneItem::Ptr duplicatedItem() const;
-    UFE_V4(Ufe::SceneItem::Ptr sceneItem() const override { return duplicatedItem(); })
-
-    void execute() override;
-    void undo() override;
-    void redo() override;
-    UFE_V4(std::string commandString() const override { return "Duplicate"; })
-
-private:
-    UsdUfe::UsdUndoableItem _undoableItem;
-    Ufe::Path               _ufeSrcPath;
-    PXR_NS::SdfPath         _usdDstPath;
-
-    PXR_NS::SdfLayerHandle _srcLayer;
-    PXR_NS::SdfLayerHandle _dstLayer;
-
 }; // UsdUndoDuplicateCommand
 
 } // namespace ufe
