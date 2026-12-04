@@ -18,6 +18,8 @@
 
 #include "debugCodes.h"
 
+#include <cxx17_legacy_support.h>
+
 #include <pxr/base/tf/debug.h>
 #include <pxr/pxr.h>
 
@@ -26,7 +28,6 @@
 #include <maya/MTimer.h>
 
 #include <cstddef>
-#include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -61,6 +62,9 @@ PXR_NAMESPACE_OPEN_SCOPE
 */
 namespace HdVP2SelectionProfiler {
 
+//! std::optional in C++17 builds, boost::optional in C++14 ones.
+template <typename T> using Optional = MayaUsdCxxLegacySupport::optional<T>;
+
 enum Stage
 {
     kPickResolve,    //!< Pick hit: rprim and instance to USD path.
@@ -75,17 +79,17 @@ enum Stage
     kStageCount
 };
 
-//! Whether the report, and the per-hit events, are wanted.
+//! Whether the report ,and the per-hit events are wanted.
 inline bool IsEnabled() { return TfDebug::IsEnabled(HDVP2_DEBUG_SELECTION); }
 
-//! Starts a selection pass: picking is reported for the last pass only.
+//! Starts a selection pass. Picking is reported for the last pass only.
 void BeginSelectionPass(const void* owner);
 
 //! Records the size of the UFE selection being populated.
-void CountUfeItems(const void* owner, size_t items);
+void CountUfeItems(const void* owner, std::size_t items);
 
-/*! \brief  Prints and resets the totals of one ProxyRenderDelegate, if a
-            selection update ended since the last report.
+/*! \brief Prints and resets the totals of one ProxyRenderDelegate if a
+    selection update ended since the last report.
 
     Called at the end of ProxyRenderDelegate::update, so "total" spans the
     whole update that synced the highlight.
@@ -110,8 +114,7 @@ private:
     MTimer _timer;
 };
 
-/*! \brief  Times a block as one stage, and always records it in the profiler.
- */
+//! Times a block as one stage and always records it in the profiler.
 class Scope
 {
 public:
@@ -122,11 +125,11 @@ public:
     Scope& operator=(const Scope&) = delete;
 
 private:
-    const void*                    _owner;
-    const Stage                    _stage;
-    const MString                  _name;
-    std::optional<Stopwatch>       _watch;
-    std::optional<MProfilingScope> _profiling;
+    const void*               _owner;
+    const Stage               _stage;
+    const MString             _name;
+    Optional<Stopwatch>       _watch;
+    Optional<MProfilingScope> _profiling;
 };
 
 /*! \brief  Records one scene path resolution, single or batched, as a profiler
@@ -141,7 +144,7 @@ public:
     PathResolution& operator=(const PathResolution&) = delete;
 
 private:
-    std::optional<MProfilingScope> _profiling;
+    Optional<MProfilingScope> _profiling;
 };
 
 /*! \brief  Times one getInstancedSelectionPath call.
@@ -158,11 +161,11 @@ public:
     PickHit& operator=(const PickHit&) = delete;
 
 private:
-    const void*                    _owner;
-    Stage                          _current = kPickResolve;
-    std::optional<Stopwatch>       _watch;
-    std::optional<Stopwatch>       _total;
-    std::optional<MProfilingScope> _profiling;
+    const void*               _owner;
+    Stage                     _current = kPickResolve;
+    Optional<Stopwatch>       _watch;
+    Optional<Stopwatch>       _total;
+    Optional<MProfilingScope> _profiling;
 };
 
 } // namespace HdVP2SelectionProfiler

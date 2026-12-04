@@ -1428,7 +1428,9 @@ void ProxyRenderDelegate::update(MSubSceneContainer& container, const MFrameCont
 
     _currentFrameContext = nullptr;
     param->EndUpdate();
-    HdVP2SelectionProfiler::EndUpdate(this);
+    if (frameContext.getSelectionInfo() == nullptr) {
+        HdVP2SelectionProfiler::EndUpdate(this);
+    }
 }
 
 MDagPath ProxyRenderDelegate::GetProxyShapeDagPath() const

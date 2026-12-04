@@ -19,12 +19,12 @@
 
 #include <maya/MGlobal.h>
 
-#include <charconv>
 #include <chrono>
+#include <iomanip>
+#include <locale>
 #include <mutex>
-#include <optional>
+#include <sstream>
 #include <string>
-#include <system_error>
 #include <unordered_map>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -45,13 +45,13 @@ const char* StageName(Stage stage)
 
 struct Totals
 {
-    double ms[kStageCount] = {};
-    size_t count[kStageCount] = {};
-    size_t hits = 0;
-    double pickMs = 0;
-    size_t ufeItems = 0;
+    double      ms[kStageCount] = {};
+    std::size_t count[kStageCount] = {};
+    std::size_t hits = 0;
+    double      pickMs = 0;
+    std::size_t ufeItems = 0;
 
-    std::optional<std::chrono::steady_clock::time_point> passStart;
+    Optional<std::chrono::steady_clock::time_point> passStart;
 
     bool    reportPending = false;
     MString name;
@@ -83,13 +83,14 @@ void BeginSelectionPass(const void* owner)
     if (!IsEnabled()) {
         return;
     }
+
     UpdateTotals(owner, [](Totals& t) {
         t = Totals();
         t.passStart = std::chrono::steady_clock::now();
     });
 }
 
-void CountUfeItems(const void* owner, size_t items)
+void CountUfeItems(const void* owner, std::size_t items)
 {
     if (IsEnabled()) {
         UpdateTotals(owner, [items](Totals& t) { t.ufeItems = items; });
@@ -109,18 +110,18 @@ void AppendLine(std::string& out, const std::string& text)
 
 std::string Fixed(double value, int decimals)
 {
-    char       text[64];
-    const auto result
-        = std::to_chars(text, text + sizeof(text), value, std::chars_format::fixed, decimals);
-    return result.ec == std::errc() ? std::string(text, result.ptr) : std::string("?");
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::fixed << std::setprecision(decimals) << value;
+    return stream ? stream.str() : std::string("?");
 }
 
-std::string PadLeft(const std::string& text, size_t width)
+std::string PadLeft(const std::string& text, std::size_t width)
 {
     return text.size() < width ? std::string(width - text.size(), ' ') + text : text;
 }
 
-std::string PadRight(const std::string& text, size_t width)
+std::string PadRight(const std::string& text, std::size_t width)
 {
     return text.size() < width ? text + std::string(width - text.size(), ' ') : text;
 }
@@ -149,6 +150,7 @@ std::string FormatReport(const Totals& t)
                       std::chrono::steady_clock::now() - *t.passStart)
                       .count();
     }
+
     const double other = t.ms[kUpdate] - t.ms[kPopulate] - t.ms[kSync];
 
     std::string out;
@@ -176,6 +178,7 @@ std::string FormatReport(const Totals& t)
         out, "    populate", t.ms[kPopulate], totalMs, std::to_string(t.ufeItems) + " UFE items");
     AppendRow(out, "    sync", t.ms[kSync], 0);
     AppendRow(out, "    other", other > 0 ? other : 0.0, 0);
+
     out += divider;
     return out;
 }
@@ -187,6 +190,7 @@ void EndUpdate(const void* owner)
     if (!IsEnabled()) {
         return;
     }
+
     std::string report;
     UpdateTotals(owner, [&report](Totals& t) {
         if (!t.reportPending) {
@@ -212,6 +216,7 @@ Scope::Scope(const void* owner, Stage stage, const MString& name)
         MProfiler::kColorC_L2,
         StageName(stage),
         _name.length() ? _name.asChar() : nullptr);
+
     if (IsEnabled()) {
         _watch.emplace();
     }
@@ -222,19 +227,16 @@ Scope::~Scope()
     if (!_watch) {
         return;
     }
+
     const double ms = _watch->LapMs();
-    const Stage  stage = _stage;
-    UpdateTotals(_owner, [stage, ms](Totals& t) {
-        t.ms[stage] += ms;
-        ++t.count[stage];
-    });
-    if (_stage == kUpdate) {
-        const MString name = _name;
-        UpdateTotals(_owner, [&name](Totals& t) {
+    UpdateTotals(_owner, [this, ms](Totals& t) {
+        t.ms[_stage] += ms;
+        ++t.count[_stage];
+        if (_stage == kUpdate) {
             t.reportPending = true;
-            t.name = name;
-        });
-    }
+            t.name = _name;
+        }
+    });
 }
 
 PathResolution::PathResolution(Stage stage)
