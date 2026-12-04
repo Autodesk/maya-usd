@@ -35,6 +35,8 @@ public:
     static UsdUfe::UsdUndoDuplicateCommand::Ptr create(const UsdUfe::UsdSceneItem::Ptr& srcItem);
 
     void execute() override;
+    void undo() override;
+    void redo() override;
 }; // MayaUsdUndoDuplicateCommand
 
 } // namespace ufe

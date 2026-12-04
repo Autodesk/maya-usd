@@ -17,6 +17,7 @@
 
 #include <mayaUsd/ufe/Utils.h>
 
+#include <usdUfe/ufe/UfeNotifGuard.h>
 #include <usdUfe/ufe/Utils.h>
 
 #include <ufe/hierarchy.h>
@@ -39,6 +40,8 @@ MayaUsdUndoDuplicateCommand::create(const UsdUfe::UsdSceneItem::Ptr& srcItem)
 
 void MayaUsdUndoDuplicateCommand::execute()
 {
+    UsdUfe::InAddOrDeleteOperation ad;
+
     auto                 item = Ufe::Hierarchy::createItem(_ufeSrcPath);
     ReplicateExtrasToUSD extras;
     extras.initRecursive(item);
@@ -48,6 +51,20 @@ void MayaUsdUndoDuplicateCommand::execute()
     ReplicateExtrasToUSD::RenamedPaths renamed;
     renamed[UsdUfe::ufePathToPrim(_ufeSrcPath).GetPath()] = _usdDstPath;
     extras.finalize(MayaUsd::ufe::stagePath(_srcStage), renamed);
+}
+
+void MayaUsdUndoDuplicateCommand::undo()
+{
+    UsdUfe::InAddOrDeleteOperation ad;
+
+    UsdUfe::UsdUndoDuplicateCommand::undo();
+}
+
+void MayaUsdUndoDuplicateCommand::redo()
+{
+    UsdUfe::InAddOrDeleteOperation ad;
+
+    UsdUfe::UsdUndoDuplicateCommand::redo();
 }
 
 } // namespace ufe

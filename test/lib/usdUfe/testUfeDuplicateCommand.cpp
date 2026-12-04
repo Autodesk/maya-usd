@@ -30,11 +30,15 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 
+#include <ufe/globalSelection.h>
 #include <ufe/hierarchy.h>
+#include <ufe/observableSelection.h>
 #include <ufe/sceneItemOps.h>
 #include <ufe/undoableCommand.h>
 
 #include <gtest/gtest.h>
+
+#include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -155,6 +159,37 @@ TEST_F(UfeDuplicate, nextToSourceResolvesHostedPathStartingWithSlash)
 
     cmd->undo();
     EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/A1")));
+}
+
+// Undoing a standalone duplicate removes it from the global selection.
+TEST_F(UfeDuplicate, undoRemovesDuplicateFromGlobalSelection)
+{
+    auto stage = makeStage("def Xform \"A\" {}\n"
+                           "def Scope \"Target\" {}\n");
+
+    const std::vector<UsdUfe::UsdUndoDuplicateCommand::Ptr> cmds {
+        UsdUfe::UsdUndoDuplicateCommand::create(usdItem("/A")),
+        UsdUfe::UsdUndoDuplicateCommand::create(usdItem("/A"), usdItem("/Target"))
+    };
+
+    auto globalSn = Ufe::GlobalSelection::get();
+    for (const auto& cmd : cmds) {
+        ASSERT_TRUE(cmd);
+        cmd->execute();
+        auto dupItem = cmd->duplicatedItem();
+        ASSERT_TRUE(dupItem);
+        const SdfPath dupPrimPath = dupItem->prim().GetPath();
+
+        Ufe::Selection selection;
+        selection.append(dupItem);
+        globalSn->replaceWith(selection);
+        ASSERT_TRUE(globalSn->contains(dupItem->path()));
+
+        cmd->undo();
+        EXPECT_FALSE(stage->GetPrimAtPath(dupPrimPath));
+        EXPECT_FALSE(globalSn->contains(dupItem->path()));
+    }
+    globalSn->clear();
 }
 
 // The duplicate is announced to UFE once, when it is complete, and not once per
