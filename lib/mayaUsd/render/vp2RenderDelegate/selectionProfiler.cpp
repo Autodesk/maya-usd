@@ -19,7 +19,6 @@
 
 #include <maya/MGlobal.h>
 
-#include <chrono>
 #include <iomanip>
 #include <locale>
 #include <mutex>
@@ -51,8 +50,8 @@ struct Totals
     double      pickMs = 0;
     std::size_t ufeItems = 0;
 
-    bool                                  hasPassStart = false;
-    std::chrono::steady_clock::time_point passStart;
+    bool      hasPassStart = false;
+    Stopwatch passWatch;
 
     bool    reportPending = false;
     MString name;
@@ -88,7 +87,6 @@ void BeginSelectionPass(const void* owner)
     UpdateTotals(owner, [](Totals& t) {
         t = Totals();
         t.hasPassStart = true;
-        t.passStart = std::chrono::steady_clock::now();
     });
 }
 
@@ -141,16 +139,14 @@ void AppendRow(
         PadRight(label, 12) + PadLeft(Fixed(ms, 1), 10) + " ms " + PadLeft(share, 4) + "  " + note);
 }
 
-std::string FormatReport(const Totals& t)
+std::string FormatReport(Totals& t)
 {
     static const char divider[]
         = "------------------------------------------------------------------------";
 
     double totalMs = 0;
     if (t.hasPassStart) {
-        totalMs = std::chrono::duration<double, std::milli>(
-                      std::chrono::steady_clock::now() - t.passStart)
-                      .count();
+        totalMs = t.passWatch.LapMs();
     }
 
     const double other = t.ms[kUpdate] - t.ms[kPopulate] - t.ms[kSync];
