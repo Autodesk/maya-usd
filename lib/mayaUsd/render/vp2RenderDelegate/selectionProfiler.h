@@ -88,11 +88,13 @@ void BeginSelectionPass(const void* owner);
 //! Records the size of the UFE selection being populated.
 void CountUfeItems(const void* owner, std::size_t items);
 
-/*! \brief Prints and resets the totals of one ProxyRenderDelegate if a
-    selection update ended since the last report.
+/*! \brief Prints the totals of one ProxyRenderDelegate if a selection update
+    ended since the last report, then resets them either way.
 
-    Called at the end of ProxyRenderDelegate::update, so "total" spans the
-    whole update that synced the highlight.
+    Called at the end of every ProxyRenderDelegate::update that is not a
+    selection pass, so "total" spans the whole update that synced the
+    highlight. A selection pass's data is only kept until that next update: if
+    the pick did not change the selection, it is dropped there unreported.
 */
 void EndUpdate(const void* owner);
 

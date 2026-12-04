@@ -193,10 +193,12 @@ void EndUpdate(const void* owner)
 
     std::string report;
     UpdateTotals(owner, [&report](Totals& t) {
-        if (!t.reportPending) {
-            return;
+        if (t.reportPending) {
+            report = FormatReport(t);
         }
-        report = FormatReport(t);
+        // Reset even without a report. A pick that left the selection unchanged
+        // reports nothing, and its hits and start time must not end up in the
+        // report of a later selection change, such as one made in the Outliner.
         t = Totals();
     });
 

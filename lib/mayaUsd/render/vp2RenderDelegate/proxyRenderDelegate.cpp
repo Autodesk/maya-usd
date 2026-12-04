@@ -1508,8 +1508,6 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
     const MHWRender::MIntersection& intersection,
     MDagPath&                       dagPath) const
 {
-    HdVP2SelectionProfiler::PickHit selectionProfilerHit(this);
-
     // When point snapping, only the point position matters, so return the DAG path and avoid the
     // UFE global selection list to be updated.
     if (pointSnappingActive()) {
@@ -1520,6 +1518,8 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
     if (!_proxyShapeData->ProxyShape() || !_proxyShapeData->ProxyShape()->isUfeSelectionEnabled()) {
         return false;
     }
+
+    HdVP2SelectionProfiler::PickHit selectionProfilerHit(this);
 
     const SdfPath rprimId = HdVP2DrawItem::RenderItemToPrimPath(renderItem);
 
