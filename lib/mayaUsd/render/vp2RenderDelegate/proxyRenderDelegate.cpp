@@ -19,6 +19,8 @@
 #include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
+#include "activeRenderPass.h"
+#include "renderPassResolver.h"
 #include "tokens.h"
 #include "usdProducer.h"
 
@@ -682,6 +684,7 @@ void ProxyRenderDelegate::_ClearRenderDelegate()
 {
     // The order of deletion matters. Some orders cause crashes.
 
+    _renderPassResolver.reset();
     _producer.reset();
     _taskController.reset();
     _renderIndex.reset();
@@ -917,6 +920,9 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
         _proxyShapeData->ExcludePrimsUpdated();
     }
 
+    // Here for the same reason: the prune collection of a render pass removes rprims.
+    _UpdateRenderPass();
+
     _producer->ApplyPendingUpdates();
 
     {
@@ -970,6 +976,34 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
             "SetRefineLevelFallback");
 
         _producer->SetRefineLevelFallback(refineLevel);
+    }
+}
+
+//! \brief  Filter what is drawn by the render pass that is the scene's active render
+//!         description, if it is one of this proxy shape's stage.
+void ProxyRenderDelegate::_UpdateRenderPass()
+{
+    // The resolver goes away with the producer, so a new producer, whose filter
+    // has no collections yet, always gets them.
+    if (!_renderPassResolver) {
+        _renderPassResolver = std::make_unique<HdVP2RenderPassResolver>();
+        _activeRenderPassVersion = 0;
+    }
+
+    // The pass bound to the active render layer of the stage. Which one that is
+    // only changes with the stage, or with who answers the question.
+    const size_t version = MayaUsd::getActiveRenderPassFnVersion();
+    if (version != _activeRenderPassVersion || _renderPassResolver->ConsumeRenderPassChange()) {
+        _activeRenderPassVersion = version;
+        const UsdStageRefPtr stage = _proxyShapeData->UsdStage();
+        _renderPassResolver->SetRenderPass(stage, MayaUsd::getActiveRenderPass(stage));
+    }
+
+    // Dirty when the path changed, and when the stage changed the pass or a collection.
+    if (_renderPassResolver->IsDirty()) {
+        MProfilingScope subProfilingScope(
+            HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorC_L1, "UpdateRenderPass");
+        _producer->SetRenderPassCollections(_renderPassResolver->Resolve());
     }
 }
 

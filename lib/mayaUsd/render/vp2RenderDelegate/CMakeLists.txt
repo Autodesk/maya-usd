@@ -15,11 +15,14 @@ target_sources(${PROJECT_NAME}
         mesh.cpp
         meshViewportCompute.cpp
         points.cpp
+        activeRenderPass.cpp
         proxyRenderDelegate.cpp
         colorManagementPreferences.cpp
         renderDelegate.cpp
         renderParam.cpp
+        renderPassResolver.cpp
         sampler.cpp
+        sceneIndex/renderPassSceneIndex.cpp
         shader.cpp
         tokens.cpp
         usdImagingDelegateProducer.cpp
@@ -36,6 +39,7 @@ if(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
 endif()
 
 set(HEADERS
+    activeRenderPass.h
     proxyRenderDelegate.h
     colorManagementPreferences.h
 )

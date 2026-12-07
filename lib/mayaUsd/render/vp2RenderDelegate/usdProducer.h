@@ -32,6 +32,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 class HdRenderIndex;
 class UsdImagingDelegate;
+struct HdVP2RenderPassCollections;
 
 /*! \brief  Abstraction over the source of USD data consumed by VP2.
 
@@ -106,6 +107,16 @@ public:
         container, as for ApplyPendingUpdates.
     */
     virtual void SetExcludedPaths(const SdfPathVector&) { }
+
+    /*! \brief  Filters what is drawn by the collections of a render pass.
+
+        The expressions are on stage paths; the producer maps them to the paths
+        its filter sees. Collections that are not active remove the filtering.
+        Pruning destroys rprims, so call it while the render param has a
+        subscene container, as for SetExcludedPaths. See
+        HdVP2RenderPassSceneIndex.
+    */
+    virtual void SetRenderPassCollections(const HdVP2RenderPassCollections& collections) = 0;
 
     //! \brief  Flushes any scene edits queued since the last update.
     virtual void ApplyPendingUpdates() = 0;
