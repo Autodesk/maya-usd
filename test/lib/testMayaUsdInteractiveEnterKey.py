@@ -18,6 +18,7 @@
 import unittest
 
 from maya import cmds
+import maya.mel as mel
 import maya.OpenMayaUI as omui
 
 import fixturesUtils
@@ -43,23 +44,32 @@ class KeyPressRecorder(QtCore.QObject):
         return False
 
 
-class MayaUsdInteractiveRenderSetupWindowTestCase(unittest.TestCase):
-    '''Test the key presses the Render Setup window lets through to Maya.'''
+class EnterKeyTestMixin(object):
+    '''Tests the key presses a window lets through to Maya.
+
+    Subclasses set the command that opens the window and its workspace control name.'''
+
+    windowCommand = None
+    workspaceControl = None
 
     @classmethod
     def setUpClass(cls):
         fixturesUtils.readOnlySetUpClass(__file__, initializeStandalone=False, loadPlugin=False)
-        cmds.loadPlugin('mayaUsdPlugin')
+        cmds.loadPlugin('mayaUsdPlugin', quiet=True)
+        if not mel.eval('exists %s' % cls.windowCommand):
+            raise unittest.SkipTest('%s is not available in this build.' % cls.windowCommand)
 
     def setUp(self):
         cmds.file(new=True, force=True)
-        cmds.mayaUsdRenderSetupWindow()
-        self.addCleanup(cmds.workspaceControl, 'mayaUsdRenderSetup', edit=True, close=True)
+        import mayaUsd_createStageWithNewLayer
+        cmds.select(mayaUsd_createStageWithNewLayer.createStageWithNewLayer())
+        mel.eval(self.windowCommand)
+        self.addCleanup(cmds.workspaceControl, self.workspaceControl, edit=True, close=True)
         cmds.refresh(force=True)
 
-        # The workspace control is an ancestor of the Render Setup window, so any key press the
+        # The workspace control is an ancestor of the window content, so any key press the
         # window lets through reaches it on its way to Maya's hotkeys.
-        self.control = wrapInstance(int(omui.MQtUtil.findControl('mayaUsdRenderSetup')), QtWidgets.QWidget)
+        self.control = wrapInstance(int(omui.MQtUtil.findControl(self.workspaceControl)), QtWidgets.QWidget)
         treeViews = [view for view in self.control.findChildren(QtWidgets.QTreeView) if view.isVisible()]
         self.assertTrue(treeViews)
         self.treeView = treeViews[0]
@@ -79,9 +89,19 @@ class MayaUsdInteractiveRenderSetupWindowTestCase(unittest.TestCase):
         self.assertEqual(self.recorder.keys, [])
 
     def testOtherKeysReachMaya(self):
-        '''Render Setup relies on Maya's undo hotkey.'''
+        '''These windows rely on Maya's undo hotkey.'''
         self.pressKey(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
         self.assertEqual(self.recorder.keys, [int(QtCore.Qt.Key_Z)])
+
+
+class MayaUsdInteractiveRenderSetupEnterKeyTestCase(EnterKeyTestMixin, unittest.TestCase):
+    windowCommand = 'mayaUsdRenderSetupWindow'
+    workspaceControl = 'mayaUsdRenderSetup'
+
+
+class MayaUsdInteractiveCompositionEditorEnterKeyTestCase(EnterKeyTestMixin, unittest.TestCase):
+    windowCommand = 'mayaUsdCompositionEditor'
+    workspaceControl = 'mayaUsdCompositionEditor'
 
 
 if __name__ == '__main__':

@@ -24,6 +24,7 @@
 #include <mayaUsd/ufe/Utils.h>
 #include <mayaUsd/utils/mayaNodeTypeObserver.h>
 #include <mayaUsd/utils/util.h>
+#include <mayaUsdUI/ui/keyEventUtils.h>
 #include <mayaUsdUI/ui/mayaBatchRenderAllHandler.h>
 #include <mayaUsdUI/ui/mayaBatchRenderHandler.h>
 #include <mayaUsdUI/ui/stringResources.h>
@@ -54,7 +55,6 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
-#include <QtGui/QKeyEvent>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QVBoxLayout>
@@ -126,9 +126,6 @@ public:
     void        onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice& notice);
     static void nodeRenamedCB(MObject& node, const MString& oldName, void* clientData);
     static void onSceneChangedCB(void* clientData);
-
-protected:
-    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     // Refreshes the stages once the current event finishes. Notices received in the meantime
@@ -228,6 +225,8 @@ RenderSetupWindow::RenderSetupWindow(QWidget* parent)
     layout()->setContentsMargins(0, 0, 0, 0);
     layout()->setSpacing(0);
 
+    MayaUsdUI::keepEnterKeyInWidget(*this);
+
     // Observe proxy shape node additions and removals, which send no stage notice: undoing a
     // deletion restores a proxy shape that already has its stage.
     PXR_NS::MayaUsdProxyShapeBase::getProxyShapesObserver().addTypeListener(*this);
@@ -326,18 +325,6 @@ void RenderSetupWindow::onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice
 {
     // Sent from inside the proxy shape's compute, so the refresh has to wait for it to finish.
     queueRefresh();
-}
-
-void RenderSetupWindow::keyPressEvent(QKeyEvent* event)
-{
-    // Maya's hotkeys act on key presses that no widget accepted, and Enter renames the item
-    // selected in the Outliner. Every other key goes on to Maya, so its hotkeys such as undo
-    // keep working while this window has focus.
-    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-        event->accept();
-        return;
-    }
-    PARENT_CLASS::keyPressEvent(event);
 }
 
 /* static */
