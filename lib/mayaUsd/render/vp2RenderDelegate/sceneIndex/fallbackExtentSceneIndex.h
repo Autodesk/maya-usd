@@ -44,7 +44,8 @@ TF_DECLARE_REF_PTRS(HdVP2FallbackExtentSceneIndex);
       Without it the cards, and the bounds, collapse to the origin and draw nothing. The bound is
       computed when it is first asked for, once for the prim, at the earliest time as
       UsdImagingDrawModeAdapter did for a prim whose extent does not vary, and is left out when it
-      is empty. It is not computed again when the children change.
+      is empty. It is not computed again when the children change: adding or removing a child leaves
+      the old box until the model itself is resynced, which UsdImagingDelegate did not.
 
     This scene index goes ahead of UsdImagingExtentResolvingSceneIndex, which still resolves an
     extentsHint where there is one, and ahead of instancing and of the draw mode scene index, which
