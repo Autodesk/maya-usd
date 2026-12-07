@@ -17,7 +17,7 @@
 #define HD_VP2_SCENE_INDEX_PRODUCER
 
 #include "sceneIndex/subtreeScopingSceneIndex.h"
-#include "sceneIndexSelectionResolver.h"
+#include "sceneIndex/sceneIndexSelectionResolver.h"
 #include "usdProducer.h"
 
 #include <pxr/imaging/hd/noticeBatchingSceneIndex.h>
