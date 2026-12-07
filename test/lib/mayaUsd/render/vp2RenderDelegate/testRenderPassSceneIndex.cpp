@@ -891,12 +891,11 @@ TEST(HdVP2RenderPassResolver, dirtyTracking)
     EXPECT_TRUE(resolver.IsDirty());
     resolver.Resolve();
 
-    // A collection elsewhere, which one of the pass could include.
+    // A collection elsewhere, which none of the pass includes.
     UsdCollectionAPI other
         = UsdCollectionAPI::Apply(stage->GetPrimAtPath(kWorld), TfToken("others"));
     other.CreateIncludesRel().AddTarget(kGroupC);
-    EXPECT_TRUE(resolver.IsDirty());
-    resolver.Resolve();
+    EXPECT_FALSE(resolver.IsDirty());
 
     // The pass goes away.
     stage->RemovePrim(kPass);
@@ -922,4 +921,72 @@ TEST(HdVP2RenderPassResolver, dirtyTracking)
     resolver.SetRenderPass(stage, SdfPath());
     EXPECT_TRUE(resolver.IsDirty());
     EXPECT_FALSE(resolver.Resolve().active);
+}
+
+TEST(HdVP2RenderPassResolver, includedCollections)
+{
+    UsdStageRefPtr          stage = makeStage();
+    HdVP2RenderPassResolver resolver;
+    resolver.SetRenderPass(stage, kPass);
+
+    const UsdPrim    world = stage->GetPrimAtPath(kWorld);
+    UsdCollectionAPI others = UsdCollectionAPI::Apply(world, TfToken("others"));
+    UsdCollectionAPI unrelated = UsdCollectionAPI::Apply(world, TfToken("unrelated"));
+    others.CreateIncludesRel().AddTarget(kGroupB);
+    resolver.Resolve();
+
+    // A collection of the pass includes another: from then on, it counts.
+    collection(stage, kPrune).CreateIncludesRel().AddTarget(others.GetCollectionPath());
+    EXPECT_TRUE(resolver.IsDirty());
+    const SdfPathExpression onlyB = resolver.Resolve().prune;
+    EXPECT_FALSE(onlyB.IsEmpty());
+
+    others.GetIncludesRel().AddTarget(kGroupC);
+    EXPECT_TRUE(resolver.IsDirty());
+    EXPECT_NE(resolver.Resolve().prune, onlyB);
+
+    // The other collection of the same prim still does not.
+    unrelated.CreateIncludesRel().AddTarget(kGroupA);
+    EXPECT_FALSE(resolver.IsDirty());
+
+    // A collection included by the included one, which only exists later.
+    const SdfPath kThird = kGroupA.AppendProperty(TfToken("collection:third"));
+    others.GetIncludesRel().AddTarget(kThird);
+    EXPECT_TRUE(resolver.IsDirty());
+    resolver.Resolve();
+
+    UsdCollectionAPI third = UsdCollectionAPI::Apply(stage->GetPrimAtPath(kGroupA), TfToken("third"));
+    third.CreateIncludesRel().AddTarget(kMeshA);
+    EXPECT_TRUE(resolver.IsDirty());
+    resolver.Resolve();
+
+    third.GetIncludesRel().AddTarget(kMaterial);
+    EXPECT_TRUE(resolver.IsDirty());
+    resolver.Resolve();
+
+    // Its prim goes away.
+    stage->RemovePrim(kGroupA);
+    EXPECT_TRUE(resolver.IsDirty());
+    resolver.Resolve();
+
+    // A collection referenced by an expression, which also only exists later.
+    collection(stage, kMatte)
+        .CreateMembershipExpressionAttr()
+        .Set(SdfPathExpression("%/World:byExpression"));
+    EXPECT_TRUE(resolver.IsDirty());
+    EXPECT_TRUE(resolver.Resolve().matte.IsEmpty());
+
+    UsdCollectionAPI byExpression = UsdCollectionAPI::Apply(world, TfToken("byExpression"));
+    byExpression.CreateMembershipExpressionAttr().Set(SdfPathExpression("/World/C"));
+    EXPECT_TRUE(resolver.IsDirty());
+    EXPECT_FALSE(resolver.Resolve().matte.IsEmpty());
+
+    unrelated.GetIncludesRel().AddTarget(kGroupB);
+    EXPECT_FALSE(resolver.IsDirty());
+
+    // Collections that include each other are followed only once.
+    others.GetIncludesRel().AddTarget(collection(stage, kPrune).GetCollectionPath());
+    EXPECT_TRUE(resolver.IsDirty());
+    resolver.Resolve();
+    EXPECT_FALSE(resolver.IsDirty());
 }
