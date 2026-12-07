@@ -70,9 +70,9 @@ class EnterKeyTestMixin(object):
         # The workspace control is an ancestor of the window content, so any key press the
         # window lets through reaches it on its way to Maya's hotkeys.
         self.control = wrapInstance(int(omui.MQtUtil.findControl(self.workspaceControl)), QtWidgets.QWidget)
-        treeViews = [view for view in self.control.findChildren(QtWidgets.QTreeView) if view.isVisible()]
-        self.assertTrue(treeViews)
-        self.treeView = treeViews[0]
+        self.treeView = next(
+            (view for view in self.control.findChildren(QtWidgets.QTreeView) if view.isVisible()), None)
+        self.assertIsNotNone(self.treeView)
 
         self.recorder = KeyPressRecorder()
         self.control.installEventFilter(self.recorder)
