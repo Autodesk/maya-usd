@@ -220,7 +220,7 @@ bool UsdMayaTranslatorLight::WriteLightSplinesAttrs(
     // Initialize an MFnDependencyNode with the MObject
     MFnDependencyNode depNode(lightObject, &status);
 
-    // Attributes that can't be splines are sampled by WriteLightAttrs.
+    // Attributes that are animated but don't have splines are sampled by WriteLightAttrs.
     for (const auto& attr :
          { std::make_pair(_tokens->IntensityPlugName, UsdLuxTokens->inputsIntensity),
            std::make_pair(_tokens->EmitDiffusePlugName, UsdLuxTokens->inputsDiffuse),
