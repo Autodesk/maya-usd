@@ -17,6 +17,7 @@
 #include "renderLayers.h"
 
 #include <mayaUsd/editForward/MayaUsdEditForwardHost.h>
+#include <mayaUsd/render/vp2RenderDelegate/activeRenderPass.h>
 #include <mayaUsd/ufe/ProxyShapeHandler.h>
 #include <usdLayerEditor/lib/layerEditorDCCFunctions.h>
 
@@ -117,6 +118,17 @@ void registerRenderLayerFns()
 
     UsdLayerEditor::setRenderLayerFns(renderLayer);
 }
+
+// The viewport previews the render pass bound to the active render layer of a stage. It cannot ask
+// the render layer manager itself, for the same reason as the layer editor.
+void registerActiveRenderPassFn()
+{
+    MayaUsd::setActiveRenderPassFn([](const UsdStageRefPtr& stage) {
+        const auto active
+            = AdskUsdRenderSetup::RenderLayerManager::instance().getActiveRenderLayer(stage);
+        return active ? active->renderPassPath : SdfPath();
+    });
+}
 } // namespace
 
 RenderLayers::RenderLayers()
@@ -126,6 +138,7 @@ RenderLayers::RenderLayers()
     _activeRenderLayerChangedKey = TfNotice::Register(
         TfCreateWeakPtr(this), &RenderLayers::onActiveRenderLayerChanged, UsdStageWeakPtr());
     registerRenderLayerFns();
+    registerActiveRenderPassFn();
 
     // Stages may already exist, for instance when the plugin is loaded into a scene that
     // is already populated.
@@ -136,6 +149,7 @@ RenderLayers::~RenderLayers()
 {
     TfNotice::Revoke(_stagesChangedKey);
     TfNotice::Revoke(_activeRenderLayerChangedKey);
+    MayaUsd::setActiveRenderPassFn(nullptr);
 }
 
 /* static */

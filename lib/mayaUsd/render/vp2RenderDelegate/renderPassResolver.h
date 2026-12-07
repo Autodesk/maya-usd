@@ -1,0 +1,102 @@
+//
+// Copyright 2026 Autodesk
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+#ifndef HD_VP2_RENDER_PASS_RESOLVER
+#define HD_VP2_RENDER_PASS_RESOLVER
+
+#include "sceneIndex/renderPassSceneIndex.h"
+
+#include <pxr/base/tf/notice.h>
+#include <pxr/base/tf/weakBase.h>
+#include <pxr/pxr.h>
+#include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usd/notice.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+
+#include <atomic>
+
+PXR_NAMESPACE_OPEN_SCOPE
+
+/*! \brief  Reads the collections of the render pass a proxy shape previews, and
+            tells when they have to be read again.
+
+    HdVP2RenderPassSceneIndex filters on path expressions. This turns the four
+    collections of a UsdRenderPass into such expressions, the way
+    UsdImagingCollectionAPIAdapter does for Hydra, so a collection authored with
+    includes, excludes and includeRoot works as well as one authored with a
+    membership expression. It reads the stage rather than the scene index,
+    because UsdImagingDelegate publishes no prim for a render pass.
+
+    The resolver is dirty whenever the stage changes in a way that could change
+    the result: the pass prim appears, disappears or is resynced, or a
+    collection property is edited anywhere on the stage, since a collection can
+    include another.
+
+    \class  HdVP2RenderPassResolver
+*/
+class HdVP2RenderPassResolver : public TfWeakBase
+{
+public:
+    HdVP2RenderPassResolver() = default;
+    ~HdVP2RenderPassResolver();
+
+    HdVP2RenderPassResolver(const HdVP2RenderPassResolver&) = delete;
+    HdVP2RenderPassResolver& operator=(const HdVP2RenderPassResolver&) = delete;
+
+    /*! \brief  Sets the render pass to resolve.
+
+        \param  stage The stage of the proxy shape. May be null.
+        \param  passPath Path of the render pass on that stage. Empty for none.
+                The prim need not exist yet, nor be a render pass: nothing is
+                filtered until it is one.
+    */
+    void SetRenderPass(const UsdStageRefPtr& stage, const SdfPath& passPath);
+
+    //! \brief  Whether Resolve would return something else than it last did.
+    bool IsDirty() const { return _dirty; }
+
+    /*! \brief  Whether the stage changed, since last asked, in a way that can
+                change which render pass it previews: its layers or the
+                metadata of its root layer, where the render layers and the
+                active one are kept. The caller then sets the render pass again.
+    */
+    bool ConsumeRenderPassChange() { return _renderPassChanged.exchange(false); }
+
+    //! \brief  Reads the collections of the render pass, and clears the dirty state.
+    HdVP2RenderPassCollections Resolve();
+
+    //! \brief  The collections of a render pass prim, on the paths of its stage.
+    //!         Inactive if the prim is not a valid UsdRenderPass.
+    static HdVP2RenderPassCollections ComputeCollections(const UsdPrim& passPrim);
+
+    //! \brief  The same collections for a scene whose prims are all under a
+    //!         prefix, as the ones of a UsdImagingDelegate are.
+    static HdVP2RenderPassCollections
+    Rebase(const HdVP2RenderPassCollections& collections, const SdfPath& prefix);
+
+private:
+    void _OnObjectsChanged(const UsdNotice::ObjectsChanged& notice);
+
+    UsdStageWeakPtr   _stage;
+    SdfPath           _passPath;
+    TfNotice::Key     _objectsChangedKey;
+    std::atomic<bool> _dirty { false };
+    std::atomic<bool> _renderPassChanged { false };
+};
+
+PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif
