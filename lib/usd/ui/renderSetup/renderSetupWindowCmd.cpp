@@ -54,6 +54,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
+#include <QtGui/QKeyEvent>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QVBoxLayout>
@@ -125,6 +126,9 @@ public:
     void        onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice& notice);
     static void nodeRenamedCB(MObject& node, const MString& oldName, void* clientData);
     static void onSceneChangedCB(void* clientData);
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     // Refreshes the stages once the current event finishes. Notices received in the meantime
@@ -322,6 +326,18 @@ void RenderSetupWindow::onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice
 {
     // Sent from inside the proxy shape's compute, so the refresh has to wait for it to finish.
     queueRefresh();
+}
+
+void RenderSetupWindow::keyPressEvent(QKeyEvent* event)
+{
+    // Maya's hotkeys act on key presses that no widget accepted, and Enter renames the item
+    // selected in the Outliner. Every other key goes on to Maya, so its hotkeys such as undo
+    // keep working while this window has focus.
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        event->accept();
+        return;
+    }
+    PARENT_CLASS::keyPressEvent(event);
 }
 
 /* static */

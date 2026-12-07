@@ -124,6 +124,17 @@ if (AdskUsdRenderSetup_FOUND)
     )
     # Add a ctest label to test for easy filtering.
     set_property(TEST ${target} APPEND PROPERTY LABELS SharedComponents)
+
+    mayaUsd_get_unittest_target(target testMayaUsdInteractiveRenderSetupWindow.py)
+    mayaUsd_add_test(${target}
+        INTERACTIVE
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        PYTHON_SCRIPT testMayaUsdInteractiveRenderSetupWindow.py
+        ENV
+            "MAYA_PLUG_IN_PATH=${CMAKE_INSTALL_PREFIX}/lib/maya"
+            "LD_LIBRARY_PATH=${ADDITIONAL_LD_LIBRARY_PATH}"
+    )
+    set_property(TEST ${target} APPEND PROPERTY LABELS SharedComponents)
 else()
     # If MAYAUSD_FORCE_RS_TEST is set to 1, fail the build when Render Setup is not found
     if (DEFINED ENV{MAYAUSD_FORCE_RS_TEST} AND "$ENV{MAYAUSD_FORCE_RS_TEST}" STREQUAL "1")
