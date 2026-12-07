@@ -120,6 +120,7 @@ public:
         _renderSetupWidget->selectPrimByPath(stage, path);
     }
 
+    void        processNodeAdded(MObject& node) override;
     void        processNodeRemoved(MObject& node) override;
     void        onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice& notice);
     static void nodeRenamedCB(MObject& node, const MString& oldName, void* clientData);
@@ -223,7 +224,8 @@ RenderSetupWindow::RenderSetupWindow(QWidget* parent)
     layout()->setContentsMargins(0, 0, 0, 0);
     layout()->setSpacing(0);
 
-    // Observe proxy shape node removals, which send no stage notice.
+    // Observe proxy shape node additions and removals, which send no stage notice: undoing a
+    // deletion restores a proxy shape that already has its stage.
     PXR_NS::MayaUsdProxyShapeBase::getProxyShapesObserver().addTypeListener(*this);
 
     // A proxy shape announces its stage once it has one: when it is created, and when it gets a
@@ -313,6 +315,7 @@ void RenderSetupWindow::queueRefresh()
     QTimer::singleShot(0, this, &RenderSetupWindow::refreshStages);
 }
 
+void RenderSetupWindow::processNodeAdded(MObject& /*node*/) { queueRefresh(); }
 void RenderSetupWindow::processNodeRemoved(MObject& /*node*/) { queueRefresh(); }
 
 void RenderSetupWindow::onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice& /*notice*/)
@@ -340,7 +343,8 @@ void RenderSetupWindow::nodeRenamedCB(MObject& obj, const MString& oldName, void
 void RenderSetupWindow::onSceneChangedCB(void* clientData)
 {
     auto self = reinterpret_cast<RenderSetupWindow*>(clientData);
-    QTimer::singleShot(0, self, &RenderSetupWindow::refreshStages);
+    // Shares the refresh already queued by the proxy shapes the file added or removed.
+    self->queueRefresh();
     // File > New/Open recreates defaultRenderGlobals, so the attribute-changed
     // callback must be re-bound to the fresh node.
     QTimer::singleShot(0, self, &RenderSetupWindow::registerCurrentRendererCallback);
