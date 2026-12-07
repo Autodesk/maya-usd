@@ -70,7 +70,7 @@ namespace MayaUsdRenderSetup {
 
 namespace {
 
-// The Render Setup window also lists the Maya Settings stage owned by
+// The Render Setup window also lists the Scene stage owned by
 // UsdSceneSettingsManager, which has no proxy shape and therefore no UFE path.
 // Returning null is how the callers below decide to take the non-UFE route.
 UsdUfe::UsdSceneItem::Ptr sceneItemFor(const PXR_NS::UsdPrim& prim)

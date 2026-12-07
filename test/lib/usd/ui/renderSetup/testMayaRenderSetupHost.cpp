@@ -291,7 +291,7 @@ TEST_F(MayaRenderSetupHostTest, RenameOnLockedLayerFailsAndKeepsThePrim)
     EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/Box")));
 }
 
-// A stage with no proxy shape, like the Maya Settings stage, has no UFE path,
+// A stage with no proxy shape, like the Scene stage, has no UFE path,
 // so the edits go through the base implementation inside a Maya undo block.
 TEST_F(MayaRenderSetupHostTest, RenameOnStageWithoutProxyShapeIsOneUndoStep)
 {

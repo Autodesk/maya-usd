@@ -76,7 +76,7 @@ MAYAUSD_UI_PUBLIC QString getAsQString(const Resource& strResID);
     X(kRenderSetupWindowTitle, "USD Render Setup") \
     X(kRenderSetupOptions, "Options") \
     X(kRenderSetupDisplayUsdHierarchy, "Display USD Hierarchy") \
-    X(kRenderSetupMayaSettings, "Maya Settings") \
+    X(kRenderSetupScene, "Scene") \
     X(kBatchRender, "Batch render") \
     X(kBatchRenderTarget, "Batch render ^1s") \
     X(kBatchRenderTargetToolTip, "Batch renders the active render setting or layer to disk " \

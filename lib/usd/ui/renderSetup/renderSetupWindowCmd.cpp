@@ -380,7 +380,7 @@ void RenderSetupWindow::refreshStages()
     if (defaultStage) {
         AdskUsdRenderSetup::HostStage hostStage;
         hostStage.stage = defaultStage;
-        hostStage.displayName = GET_MAYAUSDUI_QSTR(kRenderSetupMayaSettings).toStdString();
+        hostStage.displayName = GET_MAYAUSDUI_QSTR(kRenderSetupScene).toStdString();
         hostStage.supportsRenderLayers = false;
         _hostStages.insert(_hostStages.begin(), hostStage);
     }
