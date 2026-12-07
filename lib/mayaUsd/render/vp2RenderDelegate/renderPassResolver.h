@@ -41,9 +41,10 @@ PXR_NAMESPACE_OPEN_SCOPE
     because UsdImagingDelegate publishes no prim for a render pass.
 
     The resolver is dirty whenever the stage changes in a way that could change
-    the result: the pass prim appears, disappears or is resynced, or a
-    collection property is edited anywhere on the stage, since a collection can
-    include another.
+    the result: the pass prim appears, disappears or is resynced, or one of the
+    collections the pass is made of is edited. Those are its own four, and the
+    ones they include, directly or through others, wherever they are on the
+    stage. An edit of any other collection is ignored.
 
     \class  HdVP2RenderPassResolver
 */
@@ -90,8 +91,14 @@ public:
 private:
     void _OnObjectsChanged(const UsdNotice::ObjectsChanged& notice);
 
-    UsdStageWeakPtr   _stage;
-    SdfPath           _passPath;
+    UsdStageWeakPtr _stage;
+    SdfPath         _passPath;
+
+    //! The collections the last result was made of: the four of the pass, and
+    //! the ones they include. Like _passPath, written by the viewport update
+    //! and read when the stage notifies, both on the main thread.
+    SdfPathSet _dependencies;
+
     TfNotice::Key     _objectsChangedKey;
     std::atomic<bool> _dirty { false };
     std::atomic<bool> _renderPassChanged { false };

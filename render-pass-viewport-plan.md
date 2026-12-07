@@ -44,7 +44,7 @@ Render Setup: active render layer of the stage (session sublayer) and the pass b
 ProxyRenderDelegate::_UpdateRenderPass  -- asks again when the stage's layers or root metadata change
         | stage + pass path                      ^ dirty flags
         v                                        |
-HdVP2RenderPassResolver (USD side) -- UsdNotice::ObjectsChanged on root / pass prim / collection:*
+HdVP2RenderPassResolver (USD side) -- UsdNotice::ObjectsChanged on root / pass prim / its collections
         | four SdfPathExpression (USD paths)
         v
 HdVP2UsdProducer::SetRenderPassCollections
@@ -118,8 +118,11 @@ to turn into a mask, was tried and had no effect on what VP2 drew.
 the way `UsdImagingCollectionAPIAdapter` does: `ComputeMembershipQuery()`, then
 `UsdComputePathExpressionFromCollectionMembershipQueryRuleMap` in relationship mode or
 `ResolveCompleteMembershipExpression()` in expression mode. It also listens to
-`UsdNotice::ObjectsChanged` and sets a dirty flag when the pass prim or a `collection:*` property
-changes.
+`UsdNotice::ObjectsChanged` and sets a dirty flag when the pass prim or one of the collections the
+pass is made of changes. Those collections are recorded each time the pass is resolved: its own
+four, and the ones they include, directly or through others, by an `includes` target or by a
+reference in a membership expression. They are recorded whether or not they exist yet. An edit of
+any other collection on the stage is ignored.
 **Why:** Hydra 1 does not image a `UsdRenderPass`, so the data must be read from the stage; doing the
 same in Hydra 2 keeps one code path. Converting includes/excludes/`includeRoot` is essential because
 that is what Render Setup authors (the prototype read only `membershipExpression`). The listener is
@@ -179,7 +182,8 @@ matte, instanced-prim handling, and automated tests. Not taken: the shadow-only 
 | Scene loaded with a render layer active | New delegate starts with a stale version | First frame resolves |
 | Render Setup bridge loaded or unloaded | Version of the registered function | Ask for the pass again |
 | Pass prim appears later (render layer activated) or is resynced | `ObjectsChanged` at/above pass path | Re-resolve |
-| Collection edited (`collection:*` anywhere on the stage) | `ObjectsChanged` | Re-resolve |
+| Collection of the pass edited, or one it includes, wherever it is on the stage | `ObjectsChanged` on a property of a recorded collection, or a resync of its prim | Re-resolve |
+| Any other collection edited | Ignored | None |
 | Prims added, removed, dirtied | Filter's `_PrimsAdded/_PrimsRemoved/_PrimsDirtied` | Filtered as they pass |
 | Stage replaced, `primPath` changed | Existing producer rebuild | New filter, first frame resolves |
 

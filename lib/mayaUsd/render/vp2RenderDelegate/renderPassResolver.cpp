@@ -68,10 +68,81 @@ SdfPathExpression _Rebase(const SdfPathExpression& expr, const SdfPath& prefix)
     return expr.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
 }
 
-bool _IsCollectionProperty(const SdfPath& path)
+//! The path of a collection of a prim, as UsdCollectionAPI::GetCollectionPath,
+//! but for a prim or a collection that need not exist.
+SdfPath _CollectionPath(const SdfPath& primPath, const std::string& name)
 {
-    return path.IsPropertyPath()
-        && TfStringStartsWith(path.GetNameToken().GetString(), kCollectionPropertyPrefix);
+    return primPath.AppendProperty(TfToken(kCollectionPropertyPrefix + name));
+}
+
+//! Adds a collection, and the collections it includes, to the ones the
+//! collections of a render pass are made of. The ones that do not exist are
+//! added too: they change the result the day they do.
+void _AddDependencies(const UsdStageWeakPtr& stage, const SdfPath& collectionPath, SdfPathSet* all)
+{
+    // Also what stops collections that include each other.
+    if (!all->insert(collectionPath).second) {
+        return;
+    }
+
+    TfToken name;
+    if (!UsdCollectionAPI::IsCollectionAPIPath(collectionPath, &name)) {
+        return;
+    }
+    const UsdPrim prim = stage->GetPrimAtPath(collectionPath.GetPrimPath());
+    if (!prim) {
+        return;
+    }
+    const UsdCollectionAPI api(prim, name);
+
+    // Both ways of including another are followed, whichever of them the
+    // collection uses now: it costs nothing, and covers it changing its mind.
+
+    // A rule-based collection includes another by targeting it.
+    if (const UsdRelationship includes = api.GetIncludesRel()) {
+        SdfPathVector targets;
+        includes.GetTargets(&targets);
+        for (const SdfPath& target : targets) {
+            TfToken targetName;
+            if (UsdCollectionAPI::IsCollectionAPIPath(target, &targetName)) {
+                _AddDependencies(stage, target, all);
+            }
+        }
+    }
+
+    // An expression-based one, by a reference: "%/World:others", or "%:others"
+    // for one of the same prim. "%_" is not a collection.
+    if (const UsdAttribute expressionAttr = api.GetMembershipExpressionAttr()) {
+        SdfPathExpression expression;
+        if (expressionAttr.Get(&expression) && expression.ContainsExpressionReferences()) {
+            const SdfPath& primPath = prim.GetPath();
+            // TfFunctionRef only refers to a function that outlives it.
+            auto onLogic = [](SdfPathExpression::Op, int) {};
+            auto onPattern = [](const SdfPathExpression::PathPattern&) {};
+            auto onReference = [&](const SdfPathExpression::ExpressionReference& ref) {
+                if (ref == SdfPathExpression::ExpressionReference::Weaker()) {
+                    return;
+                }
+                const SdfPath refPrimPath
+                    = ref.path.IsEmpty() ? primPath : ref.path.MakeAbsolutePath(primPath);
+                _AddDependencies(stage, _CollectionPath(refPrimPath, ref.name), all);
+            };
+            expression.Walk(onLogic, onReference, onPattern);
+        }
+    }
+}
+
+//! Whether a property is one of those of a collection: the collection itself,
+//! or its includes, excludes, expression, and so on.
+bool _IsPropertyOfCollection(const SdfPath& propertyPath, const SdfPath& collectionPath)
+{
+    if (propertyPath.GetPrimPath() != collectionPath.GetPrimPath()) {
+        return false;
+    }
+    const std::string& property = propertyPath.GetName();
+    const std::string& collection = collectionPath.GetName();
+    return TfStringStartsWith(property, collection)
+        && (property.size() == collection.size() || property[collection.size()] == ':');
 }
 
 } // namespace
@@ -102,6 +173,7 @@ void HdVP2RenderPassResolver::SetRenderPass(const UsdStageRefPtr& stage, const S
     }
 
     _passPath = passPath;
+    _dependencies.clear();
     _dirty = true;
 }
 
@@ -110,8 +182,15 @@ HdVP2RenderPassCollections HdVP2RenderPassResolver::Resolve()
     _dirty = false;
 
     HdVP2RenderPassCollections collections;
+    _dependencies.clear();
     if (_stage && !_passPath.IsEmpty()) {
         collections = ComputeCollections(_stage->GetPrimAtPath(_passPath));
+
+        // Even of a pass that does not exist yet, or has not authored them.
+        for (const TfToken& name :
+             { _tokens->prune, _tokens->renderVisibility, _tokens->cameraVisibility, _tokens->matte }) {
+            _AddDependencies(_stage, _CollectionPath(_passPath, name.GetString()), &_dependencies);
+        }
     }
 
     TF_DEBUG(HDVP2_DEBUG_RENDER_PASS)
@@ -180,19 +259,46 @@ void HdVP2RenderPassResolver::_OnObjectsChanged(const UsdNotice::ObjectsChanged&
         return;
     }
 
-    // The pass prim, or one of its ancestors, was added, removed or
-    // recomposed, as when the render layer that defines it is activated.
+    // Only the collections the pass is made of matter: its own, and the ones
+    // they include, which can be anywhere on the stage.
+    auto isOfDependency = [this](const SdfPath& propertyPath) {
+        for (const SdfPath& dependency : _dependencies) {
+            if (_IsPropertyOfCollection(propertyPath, dependency)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     for (const SdfPath& path : notice.GetResyncedPaths()) {
-        if (_passPath.HasPrefix(path.GetPrimPath()) || _IsCollectionProperty(path)) {
+        // A property of one of those collections was added or removed.
+        if (path.IsPropertyPath()) {
+            if (isOfDependency(path)) {
+                _dirty = true;
+                return;
+            }
+            continue;
+        }
+
+        // The pass prim, or one of its ancestors, was added, removed or
+        // recomposed, as when the render layer that defines it is activated.
+        if (_passPath.HasPrefix(path)) {
             _dirty = true;
             return;
         }
+
+        // The same for the prim of a collection the pass includes.
+        for (const SdfPath& dependency : _dependencies) {
+            if (dependency.GetPrimPath().HasPrefix(path)) {
+                _dirty = true;
+                return;
+            }
+        }
     }
 
-    // A collection was edited. Not only those of the pass: a collection can
-    // include another, anywhere on the stage.
+    // One of those collections was edited.
     for (const SdfPath& path : notice.GetChangedInfoOnlyPaths()) {
-        if (_IsCollectionProperty(path) || path == _passPath) {
+        if (path == _passPath || (path.IsPropertyPath() && isOfDependency(path))) {
             _dirty = true;
             return;
         }
