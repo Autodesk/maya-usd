@@ -28,10 +28,7 @@ try:
 except ImportError:
     UsdVol = None
 
-try:
-    from PySide2 import QtGui
-except ImportError:
-    from PySide6 import QtGui
+from PySide6 import QtGui
 
 import ufe
 

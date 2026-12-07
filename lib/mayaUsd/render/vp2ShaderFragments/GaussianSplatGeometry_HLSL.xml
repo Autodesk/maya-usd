@@ -163,7 +163,9 @@ void splatGeometry(
 
     // Shared by the four vertices.
     outS.splatOpacity = opacity;
-    outS.splatNumber = (float)primitiveID;
+    // Noise seed for the stochastic opacity.
+    // Masked to 24 bits, the largest integer a float holds exactly, so it loops back to 0 after.
+    outS.splatNumber = (float)(primitiveID & 0xFFFFFF);
 
     [unroll] for (int i = 0; i < 4; ++i)
     {
