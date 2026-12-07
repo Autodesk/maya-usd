@@ -40,7 +40,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <vector>
 
 namespace MAYAUSD_NS_DEF {
 
@@ -182,10 +181,14 @@ void HdVP2GaussianSplat::Sync(
 
     // All splat attributes are primvars, including the positions.
     if (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) {
-        // The color shader depends on the coherence of all the attributes: update the colors last.
-        _UpdatePositionsShaderBuffer(delegate);
-        _UpdateCovarianceShaderBuffers(delegate);
-        _UpdateColorOpacityShaderBuffer(delegate);
+        const size_t numSplats = _UpdatePositionsShaderBuffer(delegate);
+        const bool   validCovariance = _UpdateCovarianceShaderBuffers(delegate, numSplats);
+        // The color buffer semantic depends on the covariance: update the colors last.
+        const bool validColorOpacity
+            = _UpdateColorOpacityShaderBuffer(delegate, numSplats, validCovariance);
+
+        _splatSharedData._numSplats = numSplats;
+        _splatSharedData._hasSplatColors = validCovariance && validColorOpacity;
     }
 
     _SyncEndCommon(*this, delegate, dirtyBits, reprToken, _sharedData, _reprs);
@@ -194,8 +197,11 @@ void HdVP2GaussianSplat::Sync(
     _UpdateRepr(delegate, reprToken);
 }
 
-//! Fill the positions buffer and set the number of splats.
-void HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate)
+/*! \brief  Fill the positions buffer.
+
+    \return the number of splats, zero when there are no usable positions.
+*/
+size_t HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate)
 {
     const PXR_NS::SdfPath& id = GetId();
 
@@ -207,31 +213,34 @@ void HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* s
     if (positions.IsEmpty() || numSplats == 0
         || numSplats > std::numeric_limits<unsigned int>::max()) {
         TF_WARN("Gaussian splat %s has no usable positions.", id.GetText());
-        _splatSharedData._numSplats = 0;
-        return;
+        return 0;
     }
 
     _CommitPositionsBuffer(
         _splatSharedData._positionsBuffer.get(), positions.UncheckedGet<PXR_NS::VtVec3fArray>());
-    _splatSharedData._numSplats = numSplats;
+    return numSplats;
 }
 
 /*! \brief  Fill the color and opacity buffer: rgb from the SH0 coefficient, alpha from the opacity.
 
     Without usable coefficients the splats are drawn with a constant color and the opacity
-    defaults to 1. The buffer is recreated when the semantic expected by the shader changes.
+    defaults to 1. The buffer is recreated when the semantic expected by the shader changes, and
+    reset when it cannot be acquired.
+
+    \param validCovariance whether the scales and orientations are coherent, so that the per-splat
+           color shader can be used.
+    \return true when the buffer was filled from usable coefficients and coherent opacities.
 */
-void HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate)
+bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
+    PXR_NS::HdSceneDelegate* sceneDelegate,
+    size_t                   numSplats,
+    bool                     validCovariance)
 {
-    _splatSharedData._hasColors = false;
-    _splatSharedData._hasCoherentOpacities = true;
-    _splatSharedData._hasColorOpacity = false;
+    if (numSplats == 0) {
+        return false;
+    }
 
     const PXR_NS::SdfPath& id = GetId();
-    const size_t           numSplats = _splatSharedData._numSplats;
-    if (numSplats == 0) {
-        return;
-    }
 
     // An attribute with too few values or an unsupported type is not used, and is not coherent.
     PXR_NS::VtValue coeffs;
@@ -249,27 +258,30 @@ void HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate
             coeffs = PXR_NS::VtValue();
         }
     }
-    _splatSharedData._hasColors = !coeffs.IsEmpty();
 
+    bool                   coherentOpacities = true;
     const PXR_NS::TfToken& opacitiesName = PXR_NS::UsdVolTokens->opacities;
     PXR_NS::VtValue        opacities = sceneDelegate->Get(id, opacitiesName);
     if (!opacities.IsEmpty() && opacities.GetArraySize() < numSplats) {
         _WarnTooFewValues(id, opacitiesName, opacities.GetArraySize(), numSplats);
         opacities = PXR_NS::VtValue();
-        _splatSharedData._hasCoherentOpacities = false;
+        coherentOpacities = false;
     } else if (
         !opacities.IsEmpty() && !opacities.IsHolding<PXR_NS::VtFloatArray>()
         && !opacities.IsHolding<PXR_NS::VtHalfArray>()) {
         _WarnUnsupportedType(id, opacitiesName);
         opacities = PXR_NS::VtValue();
-        _splatSharedData._hasCoherentOpacities = false;
+        coherentOpacities = false;
     }
 
-    // The per-splat color shader is only used with coherent data, else the default color is used.
-    const bool hasColors = _splatSharedData.IsCoherent();
+    // The buffer is filled whenever the colors and opacities are valid, even if another attribute
+    // prevents the per-splat color shader from being used. Its semantic follows the shader: only
+    // the per-splat color shader reads it as a color.
+    const bool valid = !coeffs.IsEmpty() && coherentOpacities;
 
-    const MHWRender::MGeometry::Semantic semantic
-        = hasColors ? MHWRender::MGeometry::kColor : MHWRender::MGeometry::kTexture;
+    const MHWRender::MGeometry::Semantic       semantic = (valid && validCovariance)
+        ? MHWRender::MGeometry::kColor
+        : MHWRender::MGeometry::kTexture;
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
     if (buffer && buffer->descriptor().semantic() != semantic) {
         buffer.reset();
@@ -277,7 +289,8 @@ void HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate
 
     float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4, semantic);
     if (!bufferData) {
-        return;
+        buffer.reset();
+        return false;
     }
 
     const auto writeColors = [&](const auto& shCoeffs) {
@@ -289,7 +302,7 @@ void HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate
             out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
         }
     };
-    if (!hasColors) {
+    if (!valid) {
         for (size_t i = 0; i < numSplats; ++i) {
             bufferData[4 * i] = bufferData[4 * i + 1] = bufferData[4 * i + 2] = 0.0f;
         }
@@ -315,30 +328,34 @@ void HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate
     }
 
     _CommitMVertexBuffer(buffer.get(), bufferData);
-    _splatSharedData._hasColorOpacity = true;
+    return valid;
 }
 
 /*! \brief  Compute the covariance buffers from the orientations and scales.
 
-    Missing orientations or scales default to the identity and a unit scale.
+    Missing orientations or scales default to the identity and a unit scale. A buffer that cannot
+    be acquired is reset.
+
+    \return true when both buffers were filled from coherent scales and orientations.
 */
-void HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate)
+bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(
+    PXR_NS::HdSceneDelegate* sceneDelegate,
+    size_t                   numSplats)
 {
-    _splatSharedData._hasCovariance = false;
-    _splatSharedData._hasCoherentScales = true;
-    _splatSharedData._hasCoherentOrientations = true;
+    if (numSplats == 0) {
+        return false;
+    }
 
     const PXR_NS::SdfPath& id = GetId();
-    const size_t           numSplats = _splatSharedData._numSplats;
-    if (numSplats == 0) {
-        return;
-    }
 
     float* const diagonalData
         = _AcquireFloatStream(_splatSharedData._covarianceDiagonalBuffer, numSplats, 3);
     float* const bottomLeftData
         = _AcquireFloatStream(_splatSharedData._covarianceBottomLeftBuffer, numSplats, 3);
+    bool valid = false;
     if (diagonalData && bottomLeftData) {
+        bool                   coherentScales = true;
+        bool                   coherentOrientations = true;
         const PXR_NS::TfToken& scalesName = PXR_NS::UsdVolTokens->scales;
         const PXR_NS::TfToken& orientationsName = PXR_NS::UsdVolTokens->orientations;
         PXR_NS::VtValue        scales = sceneDelegate->Get(id, scalesName);
@@ -348,42 +365,29 @@ void HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate*
         if (!scales.IsEmpty() && scales.GetArraySize() < numSplats) {
             _WarnTooFewValues(id, scalesName, scales.GetArraySize(), numSplats);
             scales = PXR_NS::VtValue();
-            _splatSharedData._hasCoherentScales = false;
+            coherentScales = false;
         }
         if (!orientations.IsEmpty() && orientations.GetArraySize() < numSplats) {
             _WarnTooFewValues(id, orientationsName, orientations.GetArraySize(), numSplats);
             orientations = PXR_NS::VtValue();
-            _splatSharedData._hasCoherentOrientations = false;
+            coherentOrientations = false;
         }
 
-        // Compute the covariance of each splat, then split the matrices into their diagonal
-        // (xx, yy, zz) and bottom left triangle (yx, zx, zy).
+        // Compute the covariance of each splat and split it into its diagonal (xx, yy, zz) and
+        // bottom left triangle (yx, zx, zy).
         const auto fillCovariances = [&](const auto& orientationsArray, const auto& scalesArray) {
-            std::vector<PXR_NS::GfMatrix3f> covariances(numSplats);
-            std::transform(
-                orientationsArray.begin(),
-                orientationsArray.begin() + numSplats,
-                scalesArray.begin(),
-                covariances.begin(),
-                [](const auto& orientation, const auto& scale) {
-                    return _ComputeCovarianceMat(
-                        PXR_NS::GfQuatf(orientation), PXR_NS::GfVec3f(scale));
-                });
-
-            std::transform(
-                covariances.begin(),
-                covariances.end(),
-                reinterpret_cast<PXR_NS::GfVec3f*>(diagonalData),
-                [](const PXR_NS::GfMatrix3f& m) {
-                    return PXR_NS::GfVec3f(m[0][0], m[1][1], m[2][2]);
-                });
-            std::transform(
-                covariances.begin(),
-                covariances.end(),
-                reinterpret_cast<PXR_NS::GfVec3f*>(bottomLeftData),
-                [](const PXR_NS::GfMatrix3f& m) {
-                    return PXR_NS::GfVec3f(m[1][0], m[2][0], m[2][1]);
-                });
+            for (size_t i = 0; i < numSplats; ++i) {
+                const PXR_NS::GfMatrix3f m = _ComputeCovarianceMat(
+                    PXR_NS::GfQuatf(orientationsArray[i]), PXR_NS::GfVec3f(scalesArray[i]));
+                float* const diagonal = diagonalData + 3 * i;
+                float* const bottomLeft = bottomLeftData + 3 * i;
+                diagonal[0] = m[0][0];
+                diagonal[1] = m[1][1];
+                diagonal[2] = m[2][2];
+                bottomLeft[0] = m[1][0];
+                bottomLeft[1] = m[2][0];
+                bottomLeft[2] = m[2][1];
+            }
         };
 
         // The array of the held precision, else null.
@@ -402,11 +406,11 @@ void HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate*
 
         if (!orientations.IsEmpty() && !orientationsH && !orientationsF) {
             _WarnUnsupportedType(id, orientationsName);
-            _splatSharedData._hasCoherentOrientations = false;
+            coherentOrientations = false;
         }
         if (!scales.IsEmpty() && !scalesH && !scalesF) {
             _WarnUnsupportedType(id, scalesName);
-            _splatSharedData._hasCoherentScales = false;
+            coherentScales = false;
         }
 
         // Missing or unusable attributes default to the identity and a unit scale.
@@ -430,16 +434,29 @@ void HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate*
         } else if (orientationsF && scalesF) {
             fillCovariances(*orientationsF, *scalesF);
         }
+
+        valid = coherentScales && coherentOrientations;
     }
-    // Commit an acquired buffer even if the other failed, to release it.
+    // Commit an acquired buffer even if the other failed, to release it. It was not filled then:
+    // zero it rather than upload whatever it held. Reset the buffer that failed.
     if (diagonalData) {
+        if (!bottomLeftData) {
+            std::fill_n(diagonalData, 3 * numSplats, 0.0f);
+        }
         _CommitMVertexBuffer(_splatSharedData._covarianceDiagonalBuffer.get(), diagonalData);
+    } else {
+        _splatSharedData._covarianceDiagonalBuffer.reset();
     }
     if (bottomLeftData) {
+        if (!diagonalData) {
+            std::fill_n(bottomLeftData, 3 * numSplats, 0.0f);
+        }
         _CommitMVertexBuffer(_splatSharedData._covarianceBottomLeftBuffer.get(), bottomLeftData);
+    } else {
+        _splatSharedData._covarianceBottomLeftBuffer.reset();
     }
 
-    _splatSharedData._hasCovariance = diagonalData && bottomLeftData;
+    return valid;
 }
 
 /*! \brief  Returns the names of built-in primvars, i.e. primvars that are part of the core
@@ -512,8 +529,9 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatRenderItem(const MString
     MHWRender::MRenderItem* const renderItem = MHWRender::MRenderItem::Create(
         name, MHWRender::MRenderItem::MaterialSceneItem, MHWRender::MGeometry::kPoints);
 
-    renderItem->setDrawMode(static_cast<MHWRender::MGeometry::DrawMode>(
-        MHWRender::MGeometry::kShaded | MHWRender::MGeometry::kTextured));
+    renderItem->setDrawMode(
+        static_cast<MHWRender::MGeometry::DrawMode>(
+            MHWRender::MGeometry::kShaded | MHWRender::MGeometry::kTextured));
     renderItem->castsShadows(false);
     renderItem->receivesShadows(false);
     renderItem->setTreatAsTransparent(false);
@@ -575,7 +593,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
     // Use the per-splat color shader when the prim has colors, else the constant color shader.
     bool                        shaderChanged = false;
     MHWRender::MShaderInstance* shader = nullptr;
-    if (_splatSharedData._hasColorOpacity && _splatSharedData.IsCoherent()) {
+    if (_splatSharedData._hasSplatColors) {
         shader = _delegate->GetSplatFallbackCPVShader();
     } else {
         const PXR_NS::GfVec3f defaultColor
@@ -629,12 +647,11 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
     const std::shared_ptr<MHWRender::MVertexBuffer> positionsBuffer
         = _splatSharedData._positionsBuffer;
     const std::shared_ptr<MHWRender::MVertexBuffer> colorOpacityBuffer
-        = _splatSharedData._hasColorOpacity ? _splatSharedData._colorOpacityBuffer : nullptr;
-    const bool                                      hasCovariance = _splatSharedData._hasCovariance;
+        = _splatSharedData._colorOpacityBuffer;
     const std::shared_ptr<MHWRender::MVertexBuffer> covarianceDiagonalBuffer
-        = hasCovariance ? _splatSharedData._covarianceDiagonalBuffer : nullptr;
+        = _splatSharedData._covarianceDiagonalBuffer;
     const std::shared_ptr<MHWRender::MVertexBuffer> covarianceBottomLeftBuffer
-        = hasCovariance ? _splatSharedData._covarianceBottomLeftBuffer : nullptr;
+        = _splatSharedData._covarianceBottomLeftBuffer;
     MHWRender::MIndexBuffer* indexBuffer = drawItemData._indexBuffer.get();
 
     _delegate->GetVP2ResourceRegistry().EnqueueCommit([drawItem,

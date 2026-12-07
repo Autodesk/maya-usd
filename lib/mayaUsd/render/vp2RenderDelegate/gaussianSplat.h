@@ -42,38 +42,22 @@ struct HdVP2GaussianSplatSharedData
     //! Position buffer.
     std::shared_ptr<MHWRender::MVertexBuffer> _positionsBuffer = nullptr;
 
-    //! Color (SH0 rgb) and opacity buffer (float4).
+    //! Color (SH0 rgb) and opacity buffer (float4). Null when it cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _colorOpacityBuffer = nullptr;
 
-    //! Whether the color and opacity buffer was filled and committed.
-    bool _hasColorOpacity { false };
+    //! Whether the splats are drawn with their colors: they have usable SH coefficients and their
+    //! opacities, scales and orientations are coherent, else they are drawn with the default color.
+    //! An attribute is coherent when it is usable, or not authored (the default then applies). An
+    //! authored attribute that has too few values or an unsupported type is not coherent.
+    bool _hasSplatColors { false };
 
-    //! Whether the splats have a color each, from usable SH coefficients.
-    bool _hasColors { false };
-
-    //! Whether the opacities are usable, or not authored (the default then applies). Likewise for
-    //! the scales and the orientations. An authored attribute that has too few values or an
-    //! unsupported type is not coherent.
-    bool _hasCoherentOpacities { true };
-    bool _hasCoherentScales { true };
-    bool _hasCoherentOrientations { true };
-
-    //! Whether the splats are drawn with their colors: the data must be coherent, else they are
-    //! drawn with the default color.
-    bool IsCoherent() const
-    {
-        return _hasColors && _hasCoherentOpacities && _hasCoherentScales
-            && _hasCoherentOrientations;
-    }
-
-    //! Diagonal of the object-space covariance matrix (float3, xx yy zz).
+    //! Diagonal of the object-space covariance matrix (float3, xx yy zz). Null when it cannot be
+    //! acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceDiagonalBuffer = nullptr;
 
-    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy).
+    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy). Null when it
+    //! cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
-
-    //! Whether both covariance buffers were filled and committed.
-    bool _hasCovariance { false };
 
     //! Render tag of the Rprim.
     PXR_NS::TfToken _renderTag;
@@ -115,11 +99,14 @@ private:
 
     void _UpdateDrawItem(PXR_NS::HdSceneDelegate* sceneDelegate, PXR_NS::HdVP2DrawItem* drawItem);
 
-    void _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+    size_t _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
 
-    void _UpdateColorOpacityShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+    bool _UpdateColorOpacityShaderBuffer(
+        PXR_NS::HdSceneDelegate* sceneDelegate,
+        size_t                   numSplats,
+        bool                     validCovariance);
 
-    void _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate);
+    bool _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate, size_t numSplats);
 
     MHWRender::MRenderItem* _CreateSplatRenderItem(const MString& name) const;
 
