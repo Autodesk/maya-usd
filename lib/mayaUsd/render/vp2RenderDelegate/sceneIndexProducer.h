@@ -17,7 +17,6 @@
 #define HD_VP2_SCENE_INDEX_PRODUCER
 
 #include "sceneIndex/sceneIndexPathResolver.h"
-#include "sceneIndex/sceneIndexSelectionResolver.h"
 #include "sceneIndex/subtreeScopingSceneIndex.h"
 #include "usdProducer.h"
 
