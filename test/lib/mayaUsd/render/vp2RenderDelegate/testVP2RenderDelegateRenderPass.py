@@ -23,6 +23,8 @@ import mayaUsd.lib as mayaUsdLib
 from pxr import Sdf, Usd, UsdGeom, UsdRender, UsdShade
 
 import fixturesUtils
+import imageUtils
+import testUtils
 
 import os
 import shutil
@@ -161,16 +163,19 @@ def _buildStage(stage):
 
 
 @unittest.skipUnless(rs, 'Requires the AdskUsdRenderSetup module.')
-class testVP2RenderDelegateRenderPass(unittest.TestCase):
+class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
     '''
     Tests that the render pass bound to the active render layer of a stage
     filters what the viewport draws of that stage. Prims that are not drawn
     cannot be picked, so a marquee selection of the whole viewport tells what
-    is drawn.
+    is drawn. How it is drawn, as the matte colour or the highlighting of what
+    is selected, is compared with images.
     '''
     @classmethod
     def setUpClass(cls):
-        fixturesUtils.setUpClass(__file__, initializeStandalone=False)
+        inputPath = fixturesUtils.setUpClass(__file__, initializeStandalone=False)
+        cls._baselineDir = os.path.join(inputPath, 'VP2RenderDelegateRenderPassTest', 'baseline')
+        cls._snapshotDir = os.path.abspath('.')
         cls._tempDir = tempfile.mkdtemp(prefix='testVP2RenderDelegateRenderPass')
 
     @classmethod
@@ -251,6 +256,55 @@ class testVP2RenderDelegateRenderPass(unittest.TestCase):
         prefix = proxyShape + ','
         drawn = [p[len(prefix):] for p in self._selectable() if p.startswith(prefix)]
         self.assertEqual(drawn, sorted(primPaths))
+
+    def _clickInViewCenter(self):
+        view = OMUI.M3dView.active3dView()
+        viewWidget = wrapInstance(int(view.widget()), QWidget)
+        viewWidget.update()
+        self._processViewEvents()
+        qtInputHelpers.send_mouse_click(viewWidget, viewWidget.rect().center())
+
+    def _select(self, proxyShape, *primPaths):
+        '''
+        Make prims of the stage of a proxy shape the selection.
+        '''
+        globalSel = ufe.GlobalSelection.get()
+        globalSel.clear()
+        for primPath in primPaths:
+            path = ufe.PathString.path(proxyShape + ',' + primPath)
+            globalSel.append(ufe.Hierarchy.createItem(path))
+
+    def _selected(self, proxyShape):
+        prefix = proxyShape + ','
+        return sorted(
+            ufe.PathString.string(item.path())[len(prefix):]
+            for item in ufe.GlobalSelection.get())
+
+    def _picked(self, proxyShape, primPath):
+        '''
+        What a click on a prim selects: the prim is framed, so that it is under
+        the centre of the view.
+        '''
+        self._select(proxyShape, primPath)
+        cmds.viewFit()
+        ufe.GlobalSelection.get().clear()
+        cmds.refresh(force=True)
+        self._processViewEvents()
+        self._clickInViewCenter()
+        picked = self._selected(proxyShape)
+        ufe.GlobalSelection.get().clear()
+        return picked
+
+    def _verifySnapshot(self, imageName):
+        '''
+        Compare what the viewport shows with a baseline image.
+        '''
+        cmds.refresh(force=True)
+        self._processViewEvents()
+        baselineImage = os.path.join(self._baselineDir, imageName)
+        snapshotImage = os.path.join(self._snapshotDir, imageName)
+        imageUtils.snapshot(snapshotImage, width=960, height=540)
+        self.assertImagesClose(baselineImage, snapshotImage)
 
     @staticmethod
     def _without(*removed):
@@ -571,6 +625,201 @@ class testVP2RenderDelegateRenderPass(unittest.TestCase):
 
         manager.SetActiveRenderLayer(stage, '')
         self._verifyDrawn(proxyShape, EVERYTHING)
+
+    def testInstanceAndWhatIsInsideIt(self):
+        '''
+        An instance is filtered as one thing, by its own path: the paths of
+        what is inside it do not count, whether they are in a collection that
+        the instance is not in, or the other way around.
+        '''
+        proxyShape, stage = self._createProxy()
+        inside = INSTANCES[1] + '/geom'
+
+        # What is inside the instance is in the collection, the instance is not.
+        _addPass(stage, 'OnlyInsideInstance', renderVisibility=dict(
+            includeRoot=False, includes=['/World/RedGroup', inside]))
+        self._setActivePass(proxyShape, 'OnlyInsideInstance')
+        self._verifyDrawn(proxyShape, _group('RedGroup'))
+
+        # The instance is in the collection, what is inside it is not.
+        _addPass(stage, 'NotInsideInstance', renderVisibility=dict(excludes=[inside]))
+        self._setActivePass(proxyShape, 'NotInsideInstance')
+        self._verifyDrawn(proxyShape, EVERYTHING)
+
+        _addPass(stage, 'PruneInsideInstance', prune=dict(includes=[inside]))
+        self._setActivePass(proxyShape, 'PruneInsideInstance')
+        self._verifyDrawn(proxyShape, EVERYTHING)
+
+        self._setActivePass(proxyShape, '')
+        self._verifyDrawn(proxyShape, EVERYTHING)
+
+    def testPickingWhileInstancesAreHidden(self):
+        '''
+        A click on an instance selects that instance, whichever of the other
+        instances of its prototype a pass hides.
+        '''
+        proxyShape, stage = self._createProxy()
+
+        for path in INSTANCES:
+            self.assertEqual(self._picked(proxyShape, path), [path])
+
+        # The instances before the one clicked are the ones that matter: they
+        # change its number among the instances that are drawn.
+        self._setActivePass(proxyShape, 'HideInstance')
+        for path in INSTANCES[1:]:
+            with self.subTest(hidden=INSTANCES[0], clicked=path):
+                self.assertEqual(self._picked(proxyShape, path), [path])
+
+        _addPass(stage, 'HideMiddle', renderVisibility=dict(excludes=[INSTANCES[1]]))
+        self._setActivePass(proxyShape, 'HideMiddle')
+        for path in (INSTANCES[0], INSTANCES[2]):
+            with self.subTest(hidden=INSTANCES[1], clicked=path):
+                self.assertEqual(self._picked(proxyShape, path), [path])
+
+        _addPass(stage, 'PruneFirst', prune=dict(includes=[INSTANCES[0]]))
+        self._setActivePass(proxyShape, 'PruneFirst')
+        for path in INSTANCES[1:]:
+            with self.subTest(pruned=INSTANCES[0], clicked=path):
+                self.assertEqual(self._picked(proxyShape, path), [path])
+
+        self._setActivePass(proxyShape, '')
+        for path in INSTANCES:
+            self.assertEqual(self._picked(proxyShape, path), [path])
+
+    def testSelectionKeptWhilePassesChange(self):
+        '''
+        What is selected stays selected, and is the same prim, when passes that
+        hide other prims come and go, and the selection can be changed while a
+        pass is active.
+        '''
+        proxyShape, stage = self._createProxy()
+
+        self._select(proxyShape, INSTANCES[2], CUBES[0])
+        for name in ('HideInstance', 'PruneRed', 'CameraHideInstanced', 'Nothing', ''):
+            with self.subTest(renderPass=name):
+                self._setActivePass(proxyShape, name)
+                cmds.refresh(force=True)
+                self._processViewEvents()
+                self.assertEqual(self._selected(proxyShape), sorted([INSTANCES[2], CUBES[0]]))
+
+        # Changed while a pass is active, then the pass goes away.
+        self._setActivePass(proxyShape, 'HideInstance')
+        self._select(proxyShape, INSTANCES[1])
+        cmds.refresh(force=True)
+        self._processViewEvents()
+        self.assertEqual(self._selected(proxyShape), [INSTANCES[1]])
+        self._setActivePass(proxyShape, '')
+        cmds.refresh(force=True)
+        self._processViewEvents()
+        self.assertEqual(self._selected(proxyShape), [INSTANCES[1]])
+
+        # What is drawn is still what the pass says, selected or not.
+        ufe.GlobalSelection.get().clear()
+        self._verifyDrawn(proxyShape, EVERYTHING)
+
+    def testHighlightingWhileInstancesAreHidden(self):
+        '''
+        The instance that is highlighted is the one that is selected, when a
+        pass hides an instance of the same prototype, before or after the
+        selection is made.
+        '''
+        proxyShape, stage = self._createProxy()
+        cmds.viewFit(all=True)
+
+        # Selected first, then an earlier instance is hidden.
+        self._select(proxyShape, INSTANCES[1])
+        with self.subTest(image='highlight_second_of_three'):
+            self._verifySnapshot('highlight_second_of_three.png')
+        self._setActivePass(proxyShape, 'HideInstance')
+        with self.subTest(image='highlight_second_first_hidden'):
+            self._verifySnapshot('highlight_second_first_hidden.png')
+
+        # Selected while the instance is hidden.
+        self._select(proxyShape, INSTANCES[2])
+        with self.subTest(image='highlight_third_first_hidden'):
+            self._verifySnapshot('highlight_third_first_hidden.png')
+
+        # The pass goes away while it is selected.
+        self._setActivePass(proxyShape, '')
+        with self.subTest(image='highlight_third_of_three'):
+            self._verifySnapshot('highlight_third_of_three.png')
+
+    def testManyInstances(self):
+        '''
+        Hiding one instance among many leaves each of the others to be picked
+        as itself.
+        '''
+        proxyShape, stage = self._createProxy()
+        count = 2000
+        many = []
+        for index in range(count):
+            path = '/World/Many/Inst_{:04d}'.format(index)
+            inst = stage.DefinePrim(path, 'Xform')
+            inst.GetReferences().AddInternalReference('/Prototype')
+            inst.SetInstanceable(True)
+            UsdGeom.XformCommonAPI(inst).SetTranslate(
+                (3.0 * (index % 50) - 75.0, -12.0 - 3.0 * (index // 50), 0.0))
+            many.append(path)
+
+        self._verifyDrawn(proxyShape, EVERYTHING + many)
+
+        _addPass(stage, 'HideOneOfMany', renderVisibility=dict(excludes=[many[0], many[1000]]))
+        self._setActivePass(proxyShape, 'HideOneOfMany')
+        self._verifyDrawn(
+            proxyShape, EVERYTHING + [p for p in many if p not in (many[0], many[1000])])
+
+        self._setActivePass(proxyShape, '')
+        self._verifyDrawn(proxyShape, EVERYTHING + many)
+
+    def testMatteComesAndGoes(self):
+        '''
+        Matte prims are drawn in the matte colour, and as they were once they
+        are no longer matte: with their material, their colour, or neither.
+        '''
+        proxyShape, stage = self._createProxy()
+        plain = UsdGeom.Cube.Define(stage, '/World/Plain')
+        plain.CreateSizeAttr(1.5)
+        UsdGeom.XformCommonAPI(plain).SetTranslate((12.0, 6.0, 0.0))
+        _addPass(stage, 'MatteSome', matte=dict(
+            includes=['/World/Plain', CUBES[0], '/World/BlueGroup']))
+        cmds.viewFit(all=True)
+
+        self._verifySnapshot('matte_none.png')
+        self._setActivePass(proxyShape, 'MatteSome')
+        self._verifySnapshot('matte_some.png')
+        self._setActivePass(proxyShape, 'NoFilter')
+        self._verifySnapshot('matte_none.png')
+        self._setActivePass(proxyShape, 'MatteSome')
+        self._setActivePass(proxyShape, '')
+        self._verifySnapshot('matte_none.png')
+
+    def testMatteWithGeomSubsets(self):
+        '''
+        A matte mesh is drawn in the matte colour all over, including the faces
+        of its subsets that bind a material of their own.
+        '''
+        # The test data is authored Z-up, and a new scene is what points the
+        # camera accordingly.
+        cmds.upAxis(axis='z')
+        try:
+            cmds.file(new=True, force=True)
+            cmds.move(2, -2, 1.5, 'persp')
+            proxyShape, stage = self._createProxy(
+                testUtils.getTestScene('geomSubset', 'perFaceShaders.usda'))
+            UsdRender.Pass.Define(stage, PASSES + 'NoFilter')
+            _addPass(stage, 'MatteCube', matte=dict(includes=['/pCube1']))
+
+            self._setActivePass(proxyShape, 'NoFilter')
+            self._verifySnapshot('subsets_not_matte.png')
+
+            self._setActivePass(proxyShape, 'MatteCube')
+            self._verifySnapshot('subsets_matte.png')
+
+            # The materials of the subsets come back.
+            self._setActivePass(proxyShape, '')
+            self._verifySnapshot('subsets_not_matte.png')
+        finally:
+            cmds.upAxis(axis='y')
 
 
 if __name__ == '__main__':

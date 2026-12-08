@@ -76,12 +76,27 @@ public:
     */
     bool ConsumeRenderPassChange() { return _renderPassChanged.exchange(false); }
 
-    //! \brief  Reads the collections of the render pass, and clears the dirty state.
-    HdVP2RenderPassCollections Resolve();
+    /*! \brief  Reads the collections of the render pass, and clears the dirty state.
+
+        \param  changed If given, set to whether the collections are not the
+                ones it last returned. They are not on the first call only if
+                there is a render pass.
+    */
+    HdVP2RenderPassCollections Resolve(bool* changed = nullptr);
 
     //! \brief  The collections of a render pass prim, on the paths of its stage.
     //!         Inactive if the prim is not a valid UsdRenderPass.
     static HdVP2RenderPassCollections ComputeCollections(const UsdPrim& passPrim);
+
+    /*! \brief  The expression of one of the collections of a render pass.
+
+        A collection the prim does not have, as the versions of UsdRenderPass
+        that lack some of them, is one nobody authored: a visibility collection
+        (renderVisibility, cameraVisibility) then includes everything, and
+        the others nothing. One it has and that includes nothing is empty.
+    */
+    static SdfPathExpression
+    ComputeCollectionExpression(const UsdPrim& prim, const TfToken& name);
 
     //! \brief  The same collections for a scene whose prims are all under a
     //!         prefix, as the ones of a UsdImagingDelegate are.
@@ -98,6 +113,9 @@ private:
     //! the ones they include. Like _passPath, written by the viewport update
     //! and read when the stage notifies, both on the main thread.
     SdfPathSet _dependencies;
+
+    //! What Resolve last returned.
+    HdVP2RenderPassCollections _resolved;
 
     TfNotice::Key     _objectsChangedKey;
     std::atomic<bool> _dirty { false };

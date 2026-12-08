@@ -47,7 +47,14 @@ SdfPathExpression _CollectionExpression(const UsdPrim& passPrim, const TfToken& 
 {
     const UsdCollectionAPI api(passPrim, name);
     if (!api) {
-        return SdfPathExpression();
+        // Not every version of UsdRenderPass has the four collections. One it
+        // does not have is one nobody authored, so it gets what the schemas
+        // that have it default to: everything for the visibility collections,
+        // which would otherwise hide the whole stage, and nothing for the
+        // others. An applied collection that includes nothing stays empty.
+        const bool isVisibility
+            = (name == _tokens->renderVisibility || name == _tokens->cameraVisibility);
+        return isVisibility ? SdfPathExpression::Everything() : SdfPathExpression();
     }
 
     // A collection is either rule-based (includes, excludes, includeRoot) or
@@ -177,7 +184,7 @@ void HdVP2RenderPassResolver::SetRenderPass(const UsdStageRefPtr& stage, const S
     _dirty = true;
 }
 
-HdVP2RenderPassCollections HdVP2RenderPassResolver::Resolve()
+HdVP2RenderPassCollections HdVP2RenderPassResolver::Resolve(bool* changed)
 {
     _dirty = false;
 
@@ -199,7 +206,19 @@ HdVP2RenderPassCollections HdVP2RenderPassResolver::Resolve()
             _passPath.GetText(),
             collections.active ? "resolved" : "none, or not a UsdRenderPass on the stage");
 
+    if (changed) {
+        *changed = (collections != _resolved);
+    }
+    _resolved = collections;
+
     return collections;
+}
+
+/* static */
+SdfPathExpression
+HdVP2RenderPassResolver::ComputeCollectionExpression(const UsdPrim& prim, const TfToken& name)
+{
+    return _CollectionExpression(prim, name);
 }
 
 /* static */

@@ -78,7 +78,9 @@ struct HdVP2RenderPassCollections
     - renderVisibility and cameraVisibility: gprims and lights that do not
       match are made invisible. A render pass can only hide.
     - matte: matching geometry loses its material and gets a constant
-      displayColor, so the fallback shader draws it in the matte colour.
+      displayColor, so the fallback shader draws it in the matte colour. Its
+      geom subsets lose their material too, as they would draw their faces
+      with it whatever the prim itself binds.
 
     The expressions are matched against the paths of the input scene, which
     the prototypes instances are drawn from are not at. Instances are filtered
@@ -91,6 +93,12 @@ struct HdVP2RenderPassCollections
       instancer are, it masks them in the instancer (see SetNativeInstanceFns).
     - The prototypes of any other instancer (a point instancer) are hidden
       when neither they nor their instancer are in the visibility collections.
+
+    An instance draws a prototype it shares, so a part of one instance cannot
+    be shown or hidden alone: only the path of the instance counts, not the
+    paths under it. With an instance at /foo/bar, a visibility collection that
+    has /foo/bar/baz but not /foo/bar hides the whole instance, and one that
+    has /foo/bar but not /foo/bar/baz shows all of it.
 
     The matte collection does not apply to instances.
 
@@ -220,6 +228,11 @@ private:
             SdfPath instancerPath,
             const HdSceneIndexBaseRefPtr& sceneIndex) const;
         bool IsMatte(const SdfPath& primPath, const HdSceneIndexPrim& prim) const;
+        //! A geom subset of a matte prim, which must not keep its own material.
+        bool IsMatteSubset(
+            const SdfPath&                primPath,
+            const HdSceneIndexPrim&       prim,
+            const HdSceneIndexBaseRefPtr& sceneIndex) const;
     };
 
     _State _state;

@@ -28,6 +28,7 @@
 #include <pxr/usdImaging/usdImaging/version.h>
 
 #include <algorithm>
+#include <unordered_map>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -125,13 +126,14 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
             return prim && (prim.IsInstance() || prim.IsInstanceProxy());
         };
 
-        auto instancePaths = [this, isNativeInstance, producerId](
+        auto instancePaths = [this, isNativeInstance, weakStage, producerId](
                                  const SdfPath& instancerPath,
                                  const SdfPath& prototypePath,
                                  size_t         count) {
-            SdfPathVector paths;
+            SdfPathVector        paths;
+            const UsdStageRefPtr usdStage = weakStage;
             // A point instancer has no path for its instances.
-            if (!_delegate || !isNativeInstance(instancerPath)) {
+            if (!_delegate || !usdStage || !isNativeInstance(instancerPath)) {
                 return paths;
             }
             std::vector<int> indices(count);
@@ -141,9 +143,20 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
             // Asked of the scene delegate itself: GetScenePrimPaths asks the filter.
             paths = _delegate->GetScenePrimPaths(prototypePath, indices);
             for (SdfPath& path : paths) {
-                if (!path.IsEmpty()) {
-                    path = path.ReplacePrefix(SdfPath::AbsoluteRootPath(), producerId);
+                if (path.IsEmpty()) {
+                    continue;
                 }
+                // What it gives is the path of the geometry inside the
+                // instance. The instance is the outermost one it is in: it is
+                // filtered as one thing, as it is where instances are prims.
+                for (const SdfPath& prefix : path.GetPrefixes()) {
+                    const UsdPrim prim = usdStage->GetPrimAtPath(prefix);
+                    if (prim && prim.IsInstance()) {
+                        path = prefix;
+                        break;
+                    }
+                }
+                path = path.ReplacePrefix(SdfPath::AbsoluteRootPath(), producerId);
             }
             return paths;
         };
@@ -294,12 +307,30 @@ namespace {
 //! among those of the other. An instance that is not in the other list gets -1.
 void _RenumberInstances(const VtIntArray& from, const VtIntArray& to, std::vector<int>& numbers)
 {
+    // One number is not worth a table.
+    if (numbers.size() == 1) {
+        int& number = numbers[0];
+        if (number >= 0 && size_t(number) < from.size()) {
+            const auto found = std::find(to.begin(), to.end(), from[number]);
+            number = (found == to.end()) ? -1 : int(found - to.begin());
+        }
+        return;
+    }
+
+    // The rprims ask for all their instances at once: where each instance is
+    // in the other list is looked up, not searched for, so that the cost stays
+    // proportional to the number of instances.
+    std::unordered_map<int, int> positions;
+    positions.reserve(to.size());
+    for (size_t i = 0; i < to.size(); ++i) {
+        positions.emplace(to[i], int(i));
+    }
     for (int& number : numbers) {
         if (number < 0 || size_t(number) >= from.size()) {
             continue;
         }
-        const auto found = std::find(to.begin(), to.end(), from[number]);
-        number = (found == to.end()) ? -1 : int(found - to.begin());
+        const auto found = positions.find(from[number]);
+        number = (found == positions.end()) ? -1 : found->second;
     }
 }
 
