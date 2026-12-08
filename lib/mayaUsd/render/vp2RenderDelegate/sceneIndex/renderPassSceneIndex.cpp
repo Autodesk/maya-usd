@@ -51,7 +51,9 @@ bool _IsGeometryType(const TfToken& primType)
 }
 
 //! The prim types the visibility collections apply to: the renderable contents
-//! of the scene, as UsdRenderPass states.
+//! of the scene, "such as geometry and lights", as UsdRenderPass states. The
+//! lights and light filters are there so that the scene is the one any Hydra
+//! renderer would get: VP2 draws neither, so hiding them shows nothing.
 bool _IsRenderableType(const TfToken& primType)
 {
     return _IsGeometryType(primType) || HdPrimTypeIsLight(primType)
@@ -78,6 +80,17 @@ bool _IsNativeInstancePrim(const HdContainerDataSourceHandle& primSource)
     const HdPathDataSourceHandle prototypeDs
         = UsdImagingUsdPrimInfoSchema::GetFromParent(primSource).GetNiPrototypePath();
     return prototypeDs && !prototypeDs->GetTypedValue(0.0f).IsEmpty();
+}
+
+//! Whether a prim has geom subsets, which are prims under it.
+bool _HasGeomSubsets(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& primPath)
+{
+    for (const SdfPath& childPath : sceneIndex->GetChildPrimPaths(primPath)) {
+        if (sceneIndex->GetPrim(childPath).primType == HdPrimTypeTokens->geomSubset) {
+            return true;
+        }
+    }
+    return false;
 }
 
 //! How deep instancers are followed, should they ever refer to each other.
@@ -146,6 +159,16 @@ const HdContainerDataSourceHandle& _MatteDataSource()
                 HdRetainedTypedSampledDataSource<VtArray<float>>::New(VtArray<float> { 1.0f }),
                 TfToken())));
     return matteDs;
+}
+
+//! No material, for the subsets of a matte mesh: a subset draws its faces with
+//! the material it binds, whatever the mesh binds, and without one its faces
+//! are drawn as the rest of the mesh is.
+const HdContainerDataSourceHandle& _NoMaterialDataSource()
+{
+    static const HdContainerDataSourceHandle noMaterialDs = HdRetainedContainerDataSource::New(
+        HdMaterialBindingsSchema::GetSchemaToken(), HdBlockDataSource::New());
+    return noMaterialDs;
 }
 
 //! What VP2 has to look at again when a prim becomes matte or stops being so.
@@ -347,6 +370,18 @@ bool HdVP2RenderPassSceneIndex::_State::IsMatte(
         && matteEval->Match(primPath);
 }
 
+bool HdVP2RenderPassSceneIndex::_State::IsMatteSubset(
+    const SdfPath&                primPath,
+    const HdSceneIndexPrim&       prim,
+    const HdSceneIndexBaseRefPtr& sceneIndex) const
+{
+    if (!matteEval || beforeInstancing || prim.primType != HdPrimTypeTokens->geomSubset) {
+        return false;
+    }
+    const SdfPath parentPath = primPath.GetParentPath();
+    return IsMatte(parentPath, sceneIndex->GetPrim(parentPath));
+}
+
 /* static */
 HdVP2RenderPassSceneIndexRefPtr
 HdVP2RenderPassSceneIndex::New(const HdSceneIndexBaseRefPtr& inputSceneIndex)
@@ -389,6 +424,9 @@ HdSceneIndexPrim HdVP2RenderPassSceneIndex::GetPrim(const SdfPath& primPath) con
     }
     if (_state.IsMatte(primPath, prim)) {
         prim.dataSource = HdOverlayContainerDataSource::New(_MatteDataSource(), prim.dataSource);
+    } else if (_state.IsMatteSubset(primPath, prim, _GetInputSceneIndex())) {
+        prim.dataSource
+            = HdOverlayContainerDataSource::New(_NoMaterialDataSource(), prim.dataSource);
     }
     return prim;
 }
@@ -451,12 +489,17 @@ void HdVP2RenderPassSceneIndex::SetCollections(const HdVP2RenderPassCollections&
 
     // Compare, for every prim of the input, what the prior collections made of
     // it with what the new ones do.
+    // The prim that is removed and added back, with what is under it, which is
+    // visited next.
+    SdfPath resyncedPath;
+
     HdSceneIndexPrimView view(inputSceneIndex);
     for (auto it = view.begin(); it != view.end(); ++it) {
         const SdfPath& path = *it;
         if (path.IsAbsoluteRootPath()) {
             continue;
         }
+        const bool resynced = !resyncedPath.IsEmpty() && path.HasPrefix(resyncedPath);
 
         const bool wasRemoved = priorState.IsRemoved(path, inputSceneIndex);
         if (_state.IsRemoved(path, inputSceneIndex)) {
@@ -471,9 +514,19 @@ void HdVP2RenderPassSceneIndex::SetCollections(const HdVP2RenderPassCollections&
 
         const HdSceneIndexPrim prim = inputSceneIndex->GetPrim(path);
 
-        if (wasRemoved) {
+        if (wasRemoved || resynced) {
             // No longer pruned: add it back. Its descendants are visited next.
             addedEntries.push_back({ path, prim.primType });
+            continue;
+        }
+
+        const bool matteChanged = priorState.IsMatte(path, prim) != _state.IsMatte(path, prim);
+        if (matteChanged && _HasGeomSubsets(inputSceneIndex, path)) {
+            // The subsets lose or get back their materials, which VP2 only
+            // looks at when it first draws the prim: have it start over.
+            removedEntries.push_back({ path });
+            addedEntries.push_back({ path, prim.primType });
+            resyncedPath = path;
             continue;
         }
 
@@ -486,7 +539,7 @@ void HdVP2RenderPassSceneIndex::SetCollections(const HdVP2RenderPassCollections&
             != _state.IsHidden(path, prim, inputSceneIndex)) {
             locators.insert(HdVisibilitySchema::GetDefaultLocator());
         }
-        if (priorState.IsMatte(path, prim) != _state.IsMatte(path, prim)) {
+        if (matteChanged) {
             locators.insert(_MatteLocators());
         }
         if (!locators.IsEmpty()) {

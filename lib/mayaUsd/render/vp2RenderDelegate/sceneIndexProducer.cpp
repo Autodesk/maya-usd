@@ -482,7 +482,12 @@ void HdVP2SceneIndexProducer::SetRenderPassCollections(
     HdVP2RenderPassCollections others = collections;
     others.prune = SdfPathExpression();
 
+    // The filter ahead of instancing sends the added and removed notices
+    // itself, so batch them as SetExcludedPaths does.
+    _noticeBatchingSceneIndex->SetBatchingEnabled(true);
     _renderPassPruning->SetCollections(pruning);
+    _noticeBatchingSceneIndex->SetBatchingEnabled(false);
+
     _renderPassFilter->SetCollections(others);
 
     // Prims the filter no longer prunes are added back, materials included,
@@ -846,7 +851,9 @@ HdVP2SceneIndexProducer::_InstanceIds(const SdfPath& instancer, const SdfPath& p
     \return No ids for a selection without instancing, or one whose instances
             are all hidden.
 */
-VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema& selection)
+VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(
+    const HdSelectionSchema& selection,
+    const SdfPath&           selectedPath)
 {
     const HdInstanceIndicesVectorSchema levels = selection.GetNestedInstanceIndices();
     if (levels.GetNumElements() == 0) {
@@ -885,15 +892,38 @@ VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema
         const std::unordered_map<int, int>& drawIdByInstanceIndex
             = _InstanceIds(instancer, prototypes[prototype]);
         const int  idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
+
+        // The instance indices selected: position -> instance index (unmasked).
+        VtIntArray selectedInstanceIndices;
+
+        // An instancer of native instances says where its instances are, and
+        // that is where the selected ones are looked for: once an instance
+        // prim has been removed, as by an exclusion or by a render pass, the
+        // positions the selection gives for the instances that are left are
+        // still the ones they had, whereas the instancer has renumbered them.
+        if (const HdPathArrayDataSourceHandle locationsSource = topology.GetInstanceLocations()) {
+            const VtArray<SdfPath> locations = locationsSource->GetTypedValue(0.0f);
+            for (size_t i = 0; i < locations.size(); ++i) {
+                // The instance, a prim above it, or a prim inside it is selected.
+                if (locations[i].HasPrefix(selectedPath) || selectedPath.HasPrefix(locations[i])) {
+                    selectedInstanceIndices.push_back(static_cast<int>(i));
+                }
+            }
+        }
+        if (selectedInstanceIndices.empty()) {
+            for (const int position : selectedPositions) {
+                if (position >= 0
+                    && static_cast<size_t>(position) < unmaskedInstanceIndices.size()) {
+                    selectedInstanceIndices.push_back(unmaskedInstanceIndices[position]);
+                }
+            }
+        }
+
         VtIntArray nested;
         for (const int outer : ids) {
-            for (const int position : selectedPositions) {
-                if (position < 0
-                    || static_cast<size_t>(position) >= unmaskedInstanceIndices.size()) {
-                    continue;
-                }
-                // position -> instance index (unmasked) -> draw id (masked, hidden dropped)
-                const auto entry = drawIdByInstanceIndex.find(unmaskedInstanceIndices[position]);
+            for (const int instanceIndex : selectedInstanceIndices) {
+                // instance index (unmasked) -> draw id (masked, hidden dropped)
+                const auto entry = drawIdByInstanceIndex.find(instanceIndex);
                 if (entry != drawIdByInstanceIndex.end()) {
                     nested.push_back(outer * idsPerOuterInstance + entry->second);
                 }
@@ -1018,7 +1048,7 @@ void HdVP2SceneIndexProducer::PopulateSelection(
             const HdSelectionsSchema selections = HdSelectionsSchema::GetFromParent(
                 _selectionSceneIndex->GetPrim(chainPath).dataSource);
             for (size_t i = 0; i < selections.GetNumElements(); ++i) {
-                const VtIntArray instanceIds = _SelectedInstanceIds(selections.GetElement(i));
+                const VtIntArray instanceIds = _SelectedInstanceIds(selections.GetElement(i), usdPath);
                 // An empty array would select every instance.
                 if (!instanceIds.empty()) {
                     result->AddInstance(HdSelection::HighlightModeSelect, indexPath, instanceIds);

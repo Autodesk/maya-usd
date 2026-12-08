@@ -104,6 +104,13 @@ private:
     //! delegate gives for it. They differ when the render pass filter masks
     //! instances, and VP2 numbers the instances it draws, whereas the scene
     //! delegate numbers the ones it gives. False when they are the same.
+    //!
+    //! Nothing used to remove instances between the scene delegate and VP2, so
+    //! the two numberings were one: even the excluded prims are left out by
+    //! the scene delegate itself, which numbers what is left. The filter is
+    //! the first thing to mask instances after the scene delegate numbered
+    //! them. GetScenePrimPath(s) and PopulateSelection, where a number goes
+    //! from one side to the other, translate it.
     bool _GetMaskedInstanceIndices(
         const SdfPath& rprimId,
         VtIntArray*    drawn,

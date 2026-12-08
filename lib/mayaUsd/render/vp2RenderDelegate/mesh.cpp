@@ -2598,8 +2598,35 @@ void HdVP2Mesh::_UpdatePrimvarSources(
     ErasePrimvarInfoFunc erasePrimvarInfo
         = [this](const TfToken& name) { _meshSharedData->_primvarInfo.erase(name); };
 
+    // The smooth hull render items pick their fallback material from the constant
+    // displayColor: they have to look again when it changes.
+    auto markFallbackColorDirty = [this]() {
+        for (const std::pair<TfToken, HdReprSharedPtr>& pair : _reprs) {
+
+            _MeshReprConfig::DescArray reprDescs = _GetReprDesc(pair.first);
+            // Iterate through all reprdescs for the current repr to figure out if
+            // any of them requires the fallback material
+            for (size_t descIdx = 0; descIdx < reprDescs.size(); ++descIdx) {
+                const HdMeshReprDesc& desc = reprDescs[descIdx];
+                if (desc.geomStyle == HdMeshGeomStyleHull) {
+                    RenderItemFunc renderItemFunc
+                        = [](HdVP2DrawItem::RenderItemData& renderItemData) {
+                              renderItemData._fallbackColorDirty = true;
+                          };
+
+                    _ForEachRenderItemInRepr(pair.second, renderItemFunc);
+                }
+            }
+        }
+    };
+
+    bool displayColorUpdated = false;
+
     UpdatePrimvarInfoFunc updatePrimvarInfo
         = [&](const TfToken& name, const VtValue& value, const HdInterpolation interpolation) {
+              if (name == HdTokens->displayColor) {
+                  displayColorUpdated = true;
+              }
               PrimvarInfo* info = _getInfo(_meshSharedData->_primvarInfo, name);
               if (info) {
                   info->_source.data = value;
@@ -2613,24 +2640,7 @@ void HdVP2Mesh::_UpdatePrimvarSources(
               // if the primvar color changes then we might need to use a different fallback
               // material
               if (interpolation == HdInterpolationConstant && name == HdTokens->displayColor) {
-                  // find all the smooth hull render items and mark their _fallbackColorDirty true
-                  for (const std::pair<TfToken, HdReprSharedPtr>& pair : _reprs) {
-
-                      _MeshReprConfig::DescArray reprDescs = _GetReprDesc(pair.first);
-                      // Iterate through all reprdescs for the current repr to figure out if
-                      // any of them requires the fallback material
-                      for (size_t descIdx = 0; descIdx < reprDescs.size(); ++descIdx) {
-                          const HdMeshReprDesc& desc = reprDescs[descIdx];
-                          if (desc.geomStyle == HdMeshGeomStyleHull) {
-                              RenderItemFunc renderItemFunc
-                                  = [](HdVP2DrawItem::RenderItemData& renderItemData) {
-                                        renderItemData._fallbackColorDirty = true;
-                                    };
-
-                              _ForEachRenderItemInRepr(pair.second, renderItemFunc);
-                          }
-                      }
-                  }
+                  markFallbackColorDirty();
               }
           };
 
@@ -2641,6 +2651,30 @@ void HdVP2Mesh::_UpdatePrimvarSources(
     // check to see if there are any HdExtComputation which should replace
     // primvar data or fill in for a missing primvar.
     _UpdateComputedPrimvarSourcesGeneric(sceneDelegate, requiredPrimvars, *this, updatePrimvarInfo);
+
+    // Only the primvars the prim has are looked at above, so a displayColor it
+    // no longer has would be kept, and the prim would stay in that colour.
+    // Without it, the default colour is used again.
+    if (!displayColorUpdated
+        && HdChangeTracker::IsPrimvarDirty(dirtyBits, GetId(), HdTokens->displayColor)) {
+        const PrimvarInfo* info = _getInfo(_meshSharedData->_primvarInfo, HdTokens->displayColor);
+        if (info && info->_source.dataSource == PrimvarSource::Primvar) {
+            bool stillThere = false;
+            for (size_t i = 0; i < HdInterpolationCount && !stillThere; ++i) {
+                for (const HdPrimvarDescriptor& pv :
+                     GetPrimvarDescriptors(sceneDelegate, static_cast<HdInterpolation>(i))) {
+                    if (pv.name == HdTokens->displayColor) {
+                        stillThere = true;
+                        break;
+                    }
+                }
+            }
+            if (!stillThere) {
+                erasePrimvarInfo(HdTokens->displayColor);
+                markFallbackColorDirty();
+            }
+        }
+    }
 }
 
 #ifdef MAYA_NEW_POINT_SNAPPING_SUPPORT

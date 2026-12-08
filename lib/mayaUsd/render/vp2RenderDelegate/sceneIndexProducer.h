@@ -223,7 +223,10 @@ private:
 
 #if PXR_VERSION < 2608
     //! The instance ids, as HdVP2Mesh indexes instances, one selection covers.
-    VtIntArray _SelectedInstanceIds(const HdSelectionSchema& selection);
+    //! \param selectedPath The path that was selected, which native instances
+    //!        are looked up by in their instancer.
+    VtIntArray
+    _SelectedInstanceIds(const HdSelectionSchema& selection, const SdfPath& selectedPath);
 #endif
 
     /*! \brief  Converts a render index path back into a path in this chain.

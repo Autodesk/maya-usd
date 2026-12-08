@@ -219,6 +219,8 @@ Optional follow-ups:
   filtered with the instance they are in, not on their own.
 - The instances of a point instancer cannot be filtered individually.
 - The matte collection does not apply to instances.
+- A matte mesh that has geom subsets is removed and added back when it becomes matte or stops
+  being so, because VP2 only reads the materials of subsets when it first draws the mesh.
 - Expression predicates are evaluated by Hydra's predicate library, so USD-only predicates
   (`isa`, `kind`, `variant`) are not supported.
 - The Hydra 1 splice depends on the render index's internal layout; it disables itself with a
@@ -228,6 +230,30 @@ Optional follow-ups:
 - Without the Render Setup bridge (mayaUsdUI not loaded), nothing is filtered.
 - The scene-wide active render description path no longer has any effect on the viewport.
 - Frame-all still includes hidden or pruned prims (bounding boxes come from USD).
+
+## Changes after code review
+- **Matte and geom subsets.** The subsets of a matte mesh lose their material too. Without this
+  the faces of a subset that binds a material kept that material.
+- **Colour after matte.** `HdVP2Mesh` now drops a `displayColor` the prim no longer has
+  (`mesh.cpp`, `_UpdatePrimvarSources`). A mesh with neither colour nor material stayed green
+  after it stopped being matte.
+- **Instances are filtered by their own path in both builds.** In Hydra 1 the path given for an
+  instance was the path of the geometry inside it; it is now the outermost instance, as in
+  Hydra 2.
+- **Selection.** The selection is built again when the collections of the pass change
+  (`ProxyRenderDelegate::_UpdateRenderPass`). In Hydra 2, the selected native instances are looked
+  up in the instance locations of their instancer (`_SelectedInstanceIds`): after an instance prim
+  is removed, the positions the selection scene index gives for the others are stale.
+- **Collections a `UsdRenderPass` does not have.** A visibility collection that is not applied
+  resolves to everything, for the USD versions whose schema lacks some of the collections.
+- **Batching.** `HdVP2SceneIndexProducer::SetRenderPassCollections` batches the notices of the
+  filter placed ahead of instancing, as `SetExcludedPaths` does.
+- **Instance renumbering.** `_RenumberInstances` uses a lookup table, so translating all the
+  instances of an rprim is linear.
+- **Tests added.** Unit: subsets of a matte mesh, instances and what is inside them, collections
+  the prim does not have. Viewport: picking and selection while instances are hidden, 2,000
+  instances with two hidden, and image comparisons of highlighting, matte, and matte with subsets
+  (baselines in `VP2RenderDelegateRenderPassTest/baseline`).
 
 ## Verification
 

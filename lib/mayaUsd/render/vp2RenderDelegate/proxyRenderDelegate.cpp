@@ -1003,7 +1003,15 @@ void ProxyRenderDelegate::_UpdateRenderPass()
     if (_renderPassResolver->IsDirty()) {
         MProfilingScope subProfilingScope(
             HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorC_L1, "UpdateRenderPass");
-        _producer->SetRenderPassCollections(_renderPassResolver->Resolve());
+        bool changed = false;
+        _producer->SetRenderPassCollections(_renderPassResolver->Resolve(&changed));
+
+        // The selection names instances by their number among the drawn ones,
+        // which a pass that shows or hides instances changes: build it again,
+        // or another instance than the selected one would be highlighted.
+        if (changed) {
+            _selectionChanged = true;
+        }
     }
 }
 

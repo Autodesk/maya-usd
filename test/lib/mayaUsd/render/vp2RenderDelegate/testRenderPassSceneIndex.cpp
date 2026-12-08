@@ -990,3 +990,154 @@ TEST(HdVP2RenderPassResolver, includedCollections)
     resolver.Resolve();
     EXPECT_FALSE(resolver.IsDirty());
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups
+// ---------------------------------------------------------------------------
+
+TEST(HdVP2RenderPassSceneIndex, matteAlsoUnbindsGeomSubsets)
+{
+    // A subset draws its faces with the material it binds, whatever the mesh
+    // binds: the ones of a matte mesh must lose theirs too.
+    const SdfPath kSubsetA = kMeshA.AppendChild(TfToken("Subset"));
+    const SdfPath kSubsetB = kMeshB.AppendChild(TfToken("Subset"));
+
+    HdRetainedSceneIndexRefPtr scene = makeScene();
+    scene->AddPrims({ { kSubsetA, HdPrimTypeTokens->geomSubset, meshDataSource() },
+                      { kSubsetB, HdPrimTypeTokens->geomSubset, meshDataSource() } });
+
+    HdVP2RenderPassSceneIndexRefPtr filter = HdVP2RenderPassSceneIndex::New(scene);
+    Recorder                        recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    EXPECT_TRUE(hasMaterial(filter, kSubsetA));
+    EXPECT_TRUE(hasMaterial(filter, kSubsetB));
+
+    // Naming the mesh is enough: the subset need not be in the collection.
+    HdVP2RenderPassCollections collections = everythingVisible();
+    collections.matte = SdfPathExpression("/World/B/Mesh");
+    filter->SetCollections(collections);
+
+    EXPECT_FALSE(hasMaterial(filter, kMeshB));
+    EXPECT_FALSE(hasMaterial(filter, kSubsetB));
+    EXPECT_TRUE(hasMaterial(filter, kMeshA));
+    EXPECT_TRUE(hasMaterial(filter, kSubsetA));
+    // VP2 only looks at the materials of subsets when it first draws the mesh:
+    // the mesh is removed and added back with its subsets.
+    EXPECT_EQ(recorder.removed, std::set<SdfPath> { kMeshB });
+    EXPECT_EQ(recorder.added, (std::set<SdfPath> { kMeshB, kSubsetB }));
+    EXPECT_EQ(recorder.dirtied.count(kMeshA), 0u);
+    EXPECT_EQ(recorder.dirtied.count(kSubsetA), 0u);
+
+    // The subset is not itself drawn in the matte colour: the mesh is.
+    EXPECT_EQ(displayColor(filter, kSubsetB), GfVec3f(1.0f, 0.0f, 0.0f));
+
+    // Clearing gives the material back, and says so.
+    recorder.Clear();
+    filter->SetCollections(everythingVisible());
+    EXPECT_TRUE(hasMaterial(filter, kSubsetB));
+    EXPECT_EQ(recorder.removed, std::set<SdfPath> { kMeshB });
+    EXPECT_EQ(recorder.added, (std::set<SdfPath> { kMeshB, kSubsetB }));
+
+    // A mesh without subsets is only told to look again.
+    recorder.Clear();
+    collections.matte = SdfPathExpression("/World/C/Mesh");
+    filter->SetCollections(collections);
+    EXPECT_TRUE(recorder.removed.empty());
+    EXPECT_TRUE(recorder.added.empty());
+    EXPECT_TRUE(recorder.Dirtied(kMeshC, HdMaterialBindingsSchema::GetDefaultLocator()));
+
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+}
+
+TEST(HdVP2RenderPassSceneIndex, maskedInstanceIsFilteredByItsOwnPath)
+{
+    // An instance is one thing: only its own path counts, not the paths of
+    // what is inside it.
+    HdVP2RenderPassSceneIndexRefPtr filter
+        = HdVP2RenderPassSceneIndex::New(makeInstancedScene(false));
+    filter->SetNativeInstanceFns(
+        [](const SdfPath& path) { return path.HasPrefix(kNativeInstancer); },
+        [](const SdfPath& instancer, const SdfPath&, size_t) {
+            return instancer == kNativeInstancer
+                ? SdfPathVector { kInstanceA, kInstanceB, kInstanceC }
+                : SdfPathVector();
+        });
+
+    // Something inside the instance is in the collection, the instance is not:
+    // the whole instance is hidden.
+    HdVP2RenderPassCollections collections = everythingVisible();
+    collections.renderVisibility = SdfPathExpression("/World/A// /World/B/Instance/Geom//");
+    filter->SetCollections(collections);
+    EXPECT_EQ(drawnInstances(filter, kNativeInstancer), (std::vector<bool> { true, false, false }));
+
+    // The instance is in the collection, something inside it is not: the whole
+    // instance is shown.
+    collections.renderVisibility = SdfPathExpression("// - /World/B/Instance/Geom//");
+    filter->SetCollections(collections);
+    EXPECT_EQ(drawnInstances(filter, kNativeInstancer), (std::vector<bool> { true, true, true }));
+}
+
+TEST(HdVP2RenderPassSceneIndex, removedInstanceIsFilteredByItsOwnPath)
+{
+    // The same ahead of instancing, where the instance is a prim.
+    HdRetainedSceneIndexRefPtr scene = makeScene();
+    scene->AddPrims({ { kInstanceB,
+                        TfToken(),
+                        HdRetainedContainerDataSource::New(
+                            UsdImagingUsdPrimInfoSchema::GetSchemaToken(),
+                            UsdImagingUsdPrimInfoSchema::Builder()
+                                .SetNiPrototypePath(HdRetainedTypedSampledDataSource<SdfPath>::New(
+                                    SdfPath("/__Prototype_1")))
+                                .Build()) } });
+
+    HdVP2RenderPassSceneIndexRefPtr filter = HdVP2RenderPassSceneIndex::New(scene);
+    filter->SetFiltersBeforeInstancing(true);
+
+    HdVP2RenderPassCollections collections = everythingVisible();
+    collections.renderVisibility = SdfPathExpression("/World/A// /World/B/Instance/Geom//");
+    filter->SetCollections(collections);
+    EXPECT_FALSE(exists(filter, kInstanceB));
+
+    collections.renderVisibility = SdfPathExpression("// - /World/B/Instance/Geom//");
+    filter->SetCollections(collections);
+    EXPECT_TRUE(exists(filter, kInstanceB));
+}
+
+TEST(HdVP2RenderPassResolver, collectionThePrimDoesNotHave)
+{
+    // Not every version of UsdRenderPass has the four collections. A prim
+    // without them stands for a pass of such a version.
+    UsdStageRefPtr stage = makeStage();
+    const UsdPrim  bare = stage->GetPrimAtPath(kWorld);
+    ASSERT_FALSE(UsdCollectionAPI(bare, kCameraVisibility));
+
+    // Nobody authored it: what it defaults to where it exists.
+    EXPECT_EQ(
+        HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kRenderVisibility),
+        SdfPathExpression::Everything());
+    EXPECT_EQ(
+        HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kCameraVisibility),
+        SdfPathExpression::Everything());
+    EXPECT_TRUE(HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kPrune).IsEmpty());
+    EXPECT_TRUE(HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kMatte).IsEmpty());
+
+    // Everything is then shown.
+    HdVP2RenderPassSceneIndexRefPtr filter = HdVP2RenderPassSceneIndex::New(makeScene());
+    HdVP2RenderPassCollections      collections;
+    collections.active = true;
+    collections.renderVisibility
+        = HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kRenderVisibility);
+    collections.cameraVisibility
+        = HdVP2RenderPassResolver::ComputeCollectionExpression(bare, kCameraVisibility);
+    filter->SetCollections(collections);
+    for (const SdfPath& path : { kMeshA, kMeshB, kMeshC }) {
+        EXPECT_TRUE(isVisible(filter, path));
+    }
+
+    // One the prim has, and that includes nothing, still hides everything.
+    const UsdPrim pass = stage->GetPrimAtPath(kPass);
+    collection(stage, kCameraVisibility).CreateIncludeRootAttr().Set(false);
+    EXPECT_TRUE(
+        HdVP2RenderPassResolver::ComputeCollectionExpression(pass, kCameraVisibility).IsEmpty());
+}

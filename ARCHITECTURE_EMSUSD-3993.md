@@ -46,7 +46,7 @@ Inactive collections are ignored. An empty visibility expression hides everythin
 |---|---|
 | prune | Removal, not an overlay. `GetPrim` returns an empty prim and `GetChildPrimPaths` skips removed prims. The prim and each ancestor are tested, since an expression may only match the subtree root. Native instances are exempt as ancestors, otherwise pruning the first instance would remove the shared instancer |
 | renderVisibility, cameraVisibility | Overlay setting `visibility=false`. Only renderable types are touched (gprims, implicit surfaces, nurbs, lights, light filters). Groups are left alone because children would inherit the hidden state |
-| matte | Overlay blocking `materialBindings` and setting constant `displayColor` (0,1,0). Not applied to instances |
+| matte | Overlay blocking `materialBindings` and setting constant `displayColor` (0,1,0). The geom subsets of a matte mesh have their `materialBindings` blocked too, and such a mesh is removed and re-added when its matte state changes. Not applied to instances |
 | native instances, after instancing | `InstanceMask` computes `instancerTopology.mask` per instance using `instancePaths(instancer, prototype, count)`. It returns null for nested instancers, instancers that already have `instanceLocations`, or a count mismatch |
 | native instances, before instancing | The filter removes instances outside the visibility collections, so the instancer never includes them |
 | point instancers | Filtered as a whole. Prototypes are hidden when neither they nor their instancer match |
@@ -151,8 +151,8 @@ Sequencing and ownership:
 | Filter: prune | `testRenderPassSceneIndex.cpp` (C++ unit, Windows only): `pruneRemovesSubtree`, `pruneFiltersNotices`, `pruneExemption`, `inactiveFiltersNothing` | Removal and re-add notices, notices for pruned prims are dropped, native-instance exemption, inactive does nothing |
 | Filter: visibility | `renderVisibilityHidesWhatIsNotIncluded`, `cameraVisibilityHidesWhatIsNotIncluded`, `emptyVisibilityCollectionHidesEverything` | Overlay on meshes only, groups untouched, dirty notices only for changed prims |
 | Filter: instancing | `instancesAreMaskedOneByOne`, `instancerWithInstanceLocationsIsLeftAlone`, `beforeInstancingRemovesNativeInstances`, `pointInstancerIsFilteredAsAWhole` | Per-instance mask for prune, render and camera visibility (using stub callbacks), before-instancing removal, point instancer as a whole |
-| Filter: matte, switching | `matteReplacesMaterialByColor`, `switchingPasses` | Binding removed and green colour, direct pass-to-pass switch, no notices when unchanged |
-| Resolver | `notARenderPass`, `defaultPassShowsEverything`, `includesAndExcludes`, `pruneAndMatte`, `membershipExpression`, `rebaseOnPrefix`, `dirtyTracking`, `includedCollections` (C++ unit) | Collections to expressions, `Rebase`, dirty and change flags across stage and layer edits |
+| Filter: matte, switching | `matteReplacesMaterialByColor`, `matteAlsoUnbindsGeomSubsets`, `switchingPasses` | Binding removed and green colour, direct pass-to-pass switch, no notices when unchanged |
+| Resolver | `notARenderPass`, `defaultPassShowsEverything`, `includesAndExcludes`, `pruneAndMatte`, `membershipExpression`, `rebaseOnPrefix`, `dirtyTracking`, `includedCollections`, `collectionThePrimDoesNotHave` (C++ unit) | Collections to expressions, `Rebase`, dirty and change flags across stage and layer edits |
 | End to end | `testVP2RenderDelegateRenderPass.py` (Maya integration, needs `AdskUsdRenderSetup`, Maya > 2022) | Marquee selection of the whole viewport is used as "what is drawn". Covers no active pass, each collection (15 passes, including membership expressions), per-instance filtering, instances added while active, switching passes, targeted layers, bind or delete while active, not-a-pass, pass created late, live collection edits, prims added while active, two proxies filtered independently, restore on file load |
 | Producers | The Python test, indirectly | Scene index: `_renderPassPruning` removing single native instances, prune/visibility split. Delegate: filter insertion, `Rebase`, the callbacks, and drawn-to-given renumbering in `GetScenePrimPath(s)` through marquee selection. Only the producer chosen at build time runs |
 
@@ -161,10 +161,9 @@ No C++ test constructs either producer. `testSceneIndexProducer` only gains comp
 ### Needs manual testing
 
 - [ ] Run the Python test with and without `CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX` - the build selects one producer
-- [ ] Highlight in the outliner an instance after a masked one (for example Inst_3 with Inst_1 hidden) and check the right instance highlights, and that selecting a hidden instance highlights nothing - `PopulateSelection` renumbering is untested
-- [ ] Single-click pick and point snapping on masked instances - only marquee selection is tested
+- [ ] Select a hidden instance in the outliner and check nothing highlights - highlighting of a drawn instance while another is hidden is now covered by image tests in both builds
+- [ ] Point snapping on masked instances - single-click picking and marquee selection are tested
 - [ ] Nested instancing (native in native, point instancer in native) with a pass - renumbering handles one level and `InstanceMask` skips nested instancers
-- [ ] Matte appearance: green colour shown, material gone in VP2 - tests only check the prims stay selectable
 - [ ] Un-prune a pass and check the pruned material returns - `_ResyncPrunedMaterials` result is not asserted
 - [ ] Emulation disabled and unexpected merging layout in the delegate producer - expect `TF_WARN`, no filtering, no crash
 - [ ] Delete the proxy or swap the stage while a pass is active - destructor clears the callbacks
