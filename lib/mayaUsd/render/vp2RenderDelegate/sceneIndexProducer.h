@@ -16,6 +16,8 @@
 #ifndef HD_VP2_SCENE_INDEX_PRODUCER
 #define HD_VP2_SCENE_INDEX_PRODUCER
 
+#include "sceneIndex/sceneIndexPathResolver.h"
+#include "sceneIndex/sceneIndexSelectionResolver.h"
 #include "sceneIndex/subtreeScopingSceneIndex.h"
 #include "usdProducer.h"
 
@@ -295,6 +297,9 @@ private:
     //! Turns the HdSelectionsSchema that _selectionSceneIndex stamps onto prims
     //! back into an HdSelection.
     HdxSelectionSceneIndexObserver _selectionObserver;
+
+    //! Resolves batches of rprim instances to scene paths, for GetScenePrimPaths.
+    HdVP2SceneIndexPathResolver _pathResolver;
 
     //! Caches for point instance selection, valid for one selection pass. An
     //! empty optional records an instancer that cannot be resolved, so it is

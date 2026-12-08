@@ -597,9 +597,9 @@ SdfPath HdVP2SceneIndexProducer::GetScenePrimPath(
 // The result is indexed positionally by the caller, so it must carry one entry
 // per requested instance.
 //
-// FromPickHits rather than a loop over FromPickHit: it caches the instance index
-// and location arrays it computes per instancer across the whole batch, and
-// every caller here asks about many instances of one prim at once.
+// HdVP2SceneIndexPathResolver rather than a loop over FromPickHit: it reads
+// what the instances of the batch share once, and every caller here asks about
+// many instances of one prim at once.
 SdfPathVector HdVP2SceneIndexProducer::GetScenePrimPaths(
     const SdfPath&          rprimId,
     const std::vector<int>& instanceIndexes) const
@@ -614,23 +614,7 @@ SdfPathVector HdVP2SceneIndexProducer::GetScenePrimPaths(
         return SdfPathVector(instanceIndexes.size(), chainPath);
     }
 
-    std::vector<HdxPickHit> hits(instanceIndexes.size());
-    for (size_t i = 0; i < instanceIndexes.size(); ++i) {
-        hits[i].objectId = chainPath;
-        hits[i].instanceIndex = instanceIndexes[i];
-    }
-
-    const std::vector<HdxPrimOriginInfo> infos
-        = HdxPrimOriginInfo::FromPickHits(_displayStyle, hits);
-
-    SdfPathVector scenePaths;
-    scenePaths.reserve(infos.size());
-    for (const HdxPrimOriginInfo& info : infos) {
-        const SdfPath scenePath = info.GetFullPath();
-        scenePaths.push_back(scenePath.IsEmpty() ? chainPath : scenePath);
-    }
-
-    return scenePaths;
+    return _pathResolver.resolve(*_displayStyle, chainPath, instanceIndexes);
 }
 
 /*  Collects the rprims a point instancer draws, so a single point instance can
