@@ -16,9 +16,12 @@
 #ifndef HDVP2_GAUSSIAN_SPLAT_H
 #define HDVP2_GAUSSIAN_SPLAT_H
 
+#include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
+#include "shader.h"
 
+#include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/enums.h>
 #include <pxr/imaging/hd/rprim.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
@@ -30,6 +33,13 @@
 #include <memory>
 
 namespace MAYAUSD_NS_DEF {
+
+//! SH texture of a splat prim, bound to its shader. Shared with the commits, and only touched in
+//! commits, on the main thread.
+struct HdVP2GaussianSplatSHTexture
+{
+    PXR_NS::HdVP2TextureUniquePtr _texture;
+};
 
 /*! \brief  HdVP2GaussianSplat-specific data shared among all its draw items.
     \class  HdVP2GaussianSplatSharedData
@@ -59,6 +69,10 @@ struct HdVP2GaussianSplatSharedData
     //! authored attribute that has too few values or an unsupported type is not coherent.
     bool _hasSplatColors { false };
 
+    //! SH degree the splats are drawn with, the authored one. Above 0 the splat item uses the
+    //! Rprim's own shader, which evaluates the SH texture, else the SH0 color stream.
+    size_t _shDegree { 0 };
+
     //! Render tag of the Rprim.
     PXR_NS::TfToken _renderTag;
 };
@@ -72,6 +86,9 @@ struct HdVP2GaussianSplatSharedData
     item (2). The three items are enabled and each one has the VP2 draw mode of the display style
     it stands for: the splats are drawn when shaded or textured, the points when in wireframe, and
     the bounding box when in bounding box style. VP2 then chooses the items of each viewport.
+
+    The splats are colored with SH up to the authored degree. Above degree 0 the geometry stage
+    evaluates the SH from a texture, for the direction of the camera of each viewport.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
@@ -130,7 +147,12 @@ private:
     bool _UpdateColorOpacityShaderBuffer(
         PXR_NS::HdSceneDelegate* sceneDelegate,
         size_t                   numSplats,
-        bool                     validCovariance);
+        const PXR_NS::VtValue&   shCoeffs,
+        size_t                   shStride);
+
+    void _UpdateSHTexture(const PXR_NS::VtValue& shCoeffs, size_t shStride, size_t degree);
+
+    void _ReleaseSHTexture();
 
     bool _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate, size_t numSplats);
 
@@ -152,6 +174,14 @@ private:
     };
 
     HdVP2GaussianSplatSharedData _splatSharedData;
+
+    //! Clone of the per-splat color shader, which holds the SH texture of the Rprim. Created the
+    //! first time the splats are drawn with a SH degree above 0.
+    PXR_NS::HdVP2ShaderUniquePtr _shShader;
+
+    //! SH texture bound to _shShader, null when there is none. The commits that change it share
+    //! its ownership.
+    std::shared_ptr<HdVP2GaussianSplatSHTexture> _shTexture;
 };
 
 } // namespace MAYAUSD_NS_DEF

@@ -38,8 +38,14 @@
 #include <maya/MColor.h>
 #include <maya/MProfiler.h>
 #include <maya/MSelectionMask.h>
+#include <maya/MStateManager.h>
+#include <maya/MTextureManager.h>
+#include <maya/MViewport2Renderer.h>
 
 #include <algorithm>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace MAYAUSD_NS_DEF {
 
@@ -106,11 +112,12 @@ void _WarnTooFewValues(
         expected);
 }
 
-/*! \brief  Get the number of SH coefficients of each splat, (degree + 1)^2.
+/*! \brief  Read the SH degree of the splats: the authored one, or the schema fallback when it is
+            not authored or has an unsupported type.
 
-    \return zero when the degree is out of range.
+    \return -1 when the degree is out of range.
 */
-size_t _GetSHStride(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::SdfPath& id)
+short _ReadSHDegree(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::SdfPath& id)
 {
     const PXR_NS::TfToken& name = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsDegree;
     const PXR_NS::VtValue  value = sceneDelegate->Get(id, name);
@@ -129,9 +136,109 @@ size_t _GetSHStride(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::SdfPat
             name.GetText(),
             degree,
             kMaxSHDegree);
-        return 0;
+        return -1;
     }
-    return static_cast<size_t>(degree + 1) * static_cast<size_t>(degree + 1);
+    return static_cast<short>(degree);
+}
+
+/*! \brief  Read the SH coefficients of the splats, shStride per splat.
+
+    \return an empty value when the coefficients are not usable: too few values or an unsupported
+            type, which are warned about.
+*/
+PXR_NS::VtValue _ReadSHCoefficients(
+    PXR_NS::HdSceneDelegate* sceneDelegate,
+    const PXR_NS::SdfPath&   id,
+    size_t                   numSplats,
+    size_t                   shStride)
+{
+    const PXR_NS::TfToken& name = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients;
+    PXR_NS::VtValue        coeffs = sceneDelegate->Get(id, name);
+    if (coeffs.IsEmpty()) {
+        return coeffs;
+    }
+    if (coeffs.GetArraySize() < numSplats * shStride) {
+        _WarnTooFewValues(id, name, coeffs.GetArraySize(), numSplats * shStride);
+        return PXR_NS::VtValue();
+    }
+    if (!coeffs.IsHolding<PXR_NS::VtVec3fArray>() && !coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
+        _WarnUnsupportedType(id, name);
+        return PXR_NS::VtValue();
+    }
+    return coeffs;
+}
+
+/*! \brief  SH coefficients packed into the texels of a RGBA32F texture.
+
+    Each splat takes ceil(3 * coefficients / 4) consecutive texels (1, 3, 7 or 12 for the degrees
+    0 to 3) of a row-major 2D texture, holding the rgb triples of its coefficients up to the
+    degree, one after the other.
+
+    Four channels let the rgb triples straddle texels with no padding: each fetch reads four floats,
+    so a degree 3 splat (16 coefficients) takes 12 texel fetches in the geometry stage instead of 16
+    with one coefficient per texel.
+*/
+struct _SHTexels
+{
+    std::vector<float> _data;
+    unsigned int       _width { 0 };
+    unsigned int       _height { 0 };
+    unsigned int       _texelsPerSplat { 0 };
+};
+
+/*! \brief  Pack the SH coefficients of either precision into a RGBA32F texture.
+
+    \return false when the texture would be larger than maxWidth x maxHeight texels.
+*/
+bool _PackSHTexels(
+    const PXR_NS::VtValue& shCoeffs,
+    size_t                 numSplats,
+    size_t                 shStride,
+    size_t                 degree,
+    unsigned int           maxWidth,
+    unsigned int           maxHeight,
+    _SHTexels&             texels)
+{
+    const size_t numCoeffs = (degree + 1) * (degree + 1);
+    const size_t texelsPerSplat = (3 * numCoeffs + 3) / 4;
+    const size_t numTexels = numSplats * texelsPerSplat;
+    const size_t width = std::min<size_t>(numTexels, maxWidth);
+    const size_t height = width > 0 ? (numTexels + width - 1) / width : 0;
+    if (width == 0 || height > maxHeight) {
+        return false;
+    }
+
+    texels._width = static_cast<unsigned int>(width);
+    texels._height = static_cast<unsigned int>(height);
+    texels._texelsPerSplat = static_cast<unsigned int>(texelsPerSplat);
+    texels._data.assign(4 * width * height, 0.0f);
+
+    if (shCoeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
+        const auto& coeffs = shCoeffs.UncheckedGet<PXR_NS::VtVec3hArray>();
+
+        for (size_t i = 0; i < numSplats; ++i) {
+            float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
+            for (size_t c = 0; c < numCoeffs; ++c) {
+                const auto& coeff = coeffs[i * shStride + c];
+                out[3 * c] = float(coeff[0]);
+                out[3 * c + 1] = float(coeff[1]);
+                out[3 * c + 2] = float(coeff[2]);
+            }
+        }
+    } else if (shCoeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
+        const auto& coeffs = shCoeffs.UncheckedGet<PXR_NS::VtVec3fArray>();
+
+        for (size_t i = 0; i < numSplats; ++i) {
+            float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
+            for (size_t c = 0; c < numCoeffs; ++c) {
+                const auto& coeff = coeffs[i * shStride + c];
+                out[3 * c] = float(coeff[0]);
+                out[3 * c + 1] = float(coeff[1]);
+                out[3 * c + 2] = float(coeff[2]);
+            }
+        }
+    }
+    return true;
 }
 
 /*! \brief  The object-space covariance of a splat, R * S * S * transpose(R).
@@ -193,12 +300,31 @@ void HdVP2GaussianSplat::Sync(
     if (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) {
         const size_t numSplats = _UpdatePositionsShaderBuffer(delegate);
         const bool   validCovariance = _UpdateCovarianceShaderBuffers(delegate, numSplats);
-        // The color buffer semantic depends on the covariance: update the colors last.
+
+        // The SH degree is the authored one, which the file must set to match its coefficients. It
+        // is never inferred from the number of coefficients.
+        const int shDegree = numSplats > 0 ? _ReadSHDegree(delegate, GetId()) : -1;
+
+        // An attribute with too few values or an unsupported type is not used, and is not coherent.
+        size_t          shStride = 0;
+        PXR_NS::VtValue shCoeffs;
+        if (shDegree >= 0) {
+            shStride = static_cast<size_t>(shDegree + 1) * static_cast<size_t>(shDegree + 1);
+            shCoeffs = _ReadSHCoefficients(delegate, GetId(), numSplats, shStride);
+        }
+
         const bool validColorOpacity
-            = _UpdateColorOpacityShaderBuffer(delegate, numSplats, validCovariance);
+            = _UpdateColorOpacityShaderBuffer(delegate, numSplats, shCoeffs, shStride);
 
         _splatSharedData._numSplats = numSplats;
         _splatSharedData._hasSplatColors = validCovariance && validColorOpacity;
+
+        // The SH texture is only read by the per-splat color shader, above degree 0.
+        if (_splatSharedData._hasSplatColors && shDegree > 0) {
+            _UpdateSHTexture(shCoeffs, shStride, static_cast<size_t>(shDegree));
+        } else {
+            _ReleaseSHTexture();
+        }
     }
 
     _SyncEndCommon(*this, delegate, dirtyBits, reprToken, _sharedData, _reprs);
@@ -255,40 +381,26 @@ size_t HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate*
 /*! \brief  Fill the color and opacity buffer: rgb from the SH0 coefficient, alpha from the opacity.
 
     Without usable coefficients the splats are drawn with a constant color and the opacity
-    defaults to 1. The buffer is recreated when the semantic expected by the shader changes, and
-    reset when it cannot be acquired.
+    defaults to 1. The buffer is reset when it cannot be acquired. The geometry stage reads it
+    with every splat shader, as a float4 stream of the kTexture semantic.
 
-    \param validCovariance whether the scales and orientations are coherent, so that the per-splat
-           color shader can be used.
+    The SH0 color is also the fallback of the splats drawn with a higher SH degree, when their SH
+    texture cannot be created.
+
+    \param coeffs the usable SH coefficients, empty when there are none.
     \return true when the buffer was filled from usable coefficients and coherent opacities.
 */
 bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
     PXR_NS::HdSceneDelegate* sceneDelegate,
     size_t                   numSplats,
-    bool                     validCovariance)
+    const PXR_NS::VtValue&   coeffs,
+    size_t                   shStride)
 {
     if (numSplats == 0) {
         return false;
     }
 
     const PXR_NS::SdfPath& id = GetId();
-
-    // An attribute with too few values or an unsupported type is not used, and is not coherent.
-    PXR_NS::VtValue coeffs;
-    const size_t    shStride = _GetSHStride(sceneDelegate, id);
-    if (shStride != 0) {
-        const PXR_NS::TfToken& name = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients;
-        coeffs = sceneDelegate->Get(id, name);
-        if (!coeffs.IsEmpty() && coeffs.GetArraySize() < numSplats * shStride) {
-            _WarnTooFewValues(id, name, coeffs.GetArraySize(), numSplats * shStride);
-            coeffs = PXR_NS::VtValue();
-        } else if (
-            !coeffs.IsEmpty() && !coeffs.IsHolding<PXR_NS::VtVec3fArray>()
-            && !coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
-            _WarnUnsupportedType(id, name);
-            coeffs = PXR_NS::VtValue();
-        }
-    }
 
     bool                   coherentOpacities = true;
     const PXR_NS::TfToken& opacitiesName = PXR_NS::UsdVolTokens->opacities;
@@ -306,19 +418,11 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
     }
 
     // The buffer is filled whenever the colors and opacities are valid, even if another attribute
-    // prevents the per-splat color shader from being used. Its semantic follows the shader: only
-    // the per-splat color shader reads it as a color.
+    // prevents the per-splat color shader from being used.
     const bool valid = !coeffs.IsEmpty() && coherentOpacities;
 
-    const MHWRender::MGeometry::Semantic semantic = (valid && validCovariance)
-        ? MHWRender::MGeometry::kColor
-        : MHWRender::MGeometry::kTexture;
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
-    if (buffer && buffer->descriptor().semantic() != semantic) {
-        buffer.reset();
-    }
-
-    float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4, semantic);
+    float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4);
     if (!bufferData) {
         buffer.reset();
         return false;
@@ -360,6 +464,140 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
 
     _CommitFloatStream(_delegate, buffer, bufferData);
     return valid;
+}
+
+/*! \brief  Update the SH texture of the splats from their usable SH coefficients, for a SH degree
+            above 0.
+
+    The coefficients up to the degree are packed here, and a commit acquires a new texture, binds
+    it to the Rprim's shader with the SH parameters, then releases the old one. When the texture
+    does not fit the device, it is released and the splats use the SH0 color stream.
+
+    The geometry stage reads the texels of a splat at its primitive ID.
+    This assumes that the primitive ID is the splat index of the texture.
+
+    \param coeffs the usable SH coefficients.
+*/
+void HdVP2GaussianSplat::_UpdateSHTexture(
+    const PXR_NS::VtValue& coeffs,
+    size_t                 shStride,
+    size_t                 degree)
+{
+    const size_t numSplats = _splatSharedData._numSplats;
+
+    const PXR_NS::SdfPath& id = GetId();
+    if (!_shShader) {
+        MHWRender::MShaderInstance* const shader = _delegate->GetSplatFallbackCPVShader();
+        if (shader) {
+            _shShader.reset(shader->clone());
+        }
+    }
+    // Without the shader there is no texture to bind: the next Sync tries to get it again.
+    if (!_shShader) {
+        _splatSharedData._shDegree = 0;
+        TF_RUNTIME_ERROR(
+            "Gaussian splat %s: the SH shader is not available, using the SH0 color.",
+            id.GetText());
+        return;
+    }
+
+    // The output target size is the proxy of the device texture limit.
+    unsigned int                maxWidth = 0;
+    unsigned int                maxHeight = 0;
+    MHWRender::MRenderer* const renderer = MHWRender::MRenderer::theRenderer();
+    if (renderer) {
+        renderer->GPUmaximumOutputTargetSize(maxWidth, maxHeight);
+    }
+
+    auto texels = std::make_shared<_SHTexels>();
+    if (!_PackSHTexels(coeffs, numSplats, shStride, degree, maxWidth, maxHeight, *texels)) {
+        TF_RUNTIME_ERROR(
+            "Gaussian splat %s: the SH data (%zu splats, degree %zu) does not fit the GPU "
+            "texture limit (%u x %u), using the SH0 color.",
+            id.GetText(),
+            numSplats,
+            degree,
+            maxWidth,
+            maxHeight);
+        _ReleaseSHTexture();
+        return;
+    }
+
+    if (!_shTexture) {
+        _shTexture = std::make_shared<HdVP2GaussianSplatSHTexture>();
+    }
+    _splatSharedData._shDegree = degree;
+    _delegate->GetVP2ResourceRegistry().EnqueueCommit(
+        [delegate = _delegate, shader = _shShader, shTexture = _shTexture, texels, degree, id]() {
+            PXR_NS::HdVP2TextureUniquePtr     texture;
+            MHWRender::MRenderer* const       renderer = MHWRender::MRenderer::theRenderer();
+            MHWRender::MTextureManager* const textureMgr
+                = renderer ? renderer->getTextureManager() : nullptr;
+            if (textureMgr) {
+                MHWRender::MTextureDescription desc;
+                desc.setToDefault2DTexture();
+                desc.fWidth = texels->_width;
+                desc.fHeight = texels->_height;
+                desc.fMipmaps = 1;
+                desc.fFormat = MHWRender::kR32G32B32A32_FLOAT;
+                desc.fBytesPerRow = 4 * sizeof(float) * texels->_width;
+                desc.fBytesPerSlice = desc.fBytesPerRow * texels->_height;
+
+                // An unnamed texture is never served from the texture cache, so a change of the
+                // data never gets a stale texture.
+                texture.reset(textureMgr->acquireTexture("", desc, texels->_data.data(), false));
+            }
+            if (!texture) {
+                TF_RUNTIME_ERROR(
+                    "Gaussian splat %s: could not create the SH texture, using the SH0 color.",
+                    id.GetText());
+            }
+
+            // The splats keep the SH0 color stream when there is no texture: the shader reads the
+            // texture only above degree 0.
+            MHWRender::MTextureAssignment assignment;
+            assignment.texture = texture.get();
+            shader->setParameter("shTexture", assignment);
+            if (texture) {
+                // Point sampling: neighbouring texels belong to other coefficients or splats.
+                MHWRender::MSamplerStateDesc samplerDesc;
+                samplerDesc.filter = MHWRender::MSamplerState::kMinMagMipPoint;
+                samplerDesc.addressU = samplerDesc.addressV = samplerDesc.addressW
+                    = MHWRender::MSamplerState::kTexClamp;
+                const MHWRender::MSamplerState* const sampler
+                    = delegate->GetSamplerState(samplerDesc);
+                if (sampler) {
+                    shader->setParameter("shTextureSampler", *sampler);
+                }
+                shader->setParameter("shTextureWidth", static_cast<float>(texels->_width));
+                shader->setParameter(
+                    "shTexelsPerSplat", static_cast<float>(texels->_texelsPerSplat));
+            }
+            shader->setParameter("shDegree", texture ? static_cast<float>(degree) : 0.0f);
+
+            // The shader holds its own reference to the texture it is bound to: release the old one
+            // once the new one is bound.
+            shTexture->_texture = std::move(texture);
+        });
+}
+
+//! Release the SH texture, if there is one: the splats use the SH0 color stream.
+void HdVP2GaussianSplat::_ReleaseSHTexture()
+{
+    _splatSharedData._shDegree = 0;
+    if (!_shTexture) {
+        return;
+    }
+    // Unbind the texture before releasing it.
+    _delegate->GetVP2ResourceRegistry().EnqueueCommit(
+        [shader = _shShader, shTexture = _shTexture]() {
+            // The assignment is a plain struct: its texture must be set.
+            MHWRender::MTextureAssignment noTexture { nullptr };
+            shader->setParameter("shTexture", noTexture);
+            shader->setParameter("shDegree", 0.0f);
+            shTexture->_texture.reset();
+        });
+    _shTexture.reset();
 }
 
 /*! \brief  Compute the covariance buffers from the orientations and scales.
@@ -665,8 +903,9 @@ void HdVP2GaussianSplat::_UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate)
 /*! \brief  The shader of a draw item, null when the item keeps the one it was created with.
 
     The splat item uses the per-splat color shader when the prim has colors, else the constant
-    color shader. The points item always uses the constant color fat point shader. The bounding box
-    item keeps the solid shader it was created with.
+    color shader. When drawn with a SH degree above 0, it uses the Rprim's own clone of the
+    per-splat color shader, which holds its SH texture. The points item always uses the constant
+    color fat point shader. The bounding box item keeps the solid shader it was created with.
 */
 MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex itemIndex) const
 {
@@ -676,7 +915,8 @@ MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex ite
 
     const bool isPointsItem = itemIndex == kPointsItem;
     if (!isPointsItem && _splatSharedData._hasSplatColors) {
-        return _delegate->GetSplatFallbackCPVShader();
+        return _splatSharedData._shDegree > 0 ? _shShader.get()
+                                              : _delegate->GetSplatFallbackCPVShader();
     }
 
     auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());

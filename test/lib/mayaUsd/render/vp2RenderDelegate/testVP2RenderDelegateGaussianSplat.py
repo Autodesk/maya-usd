@@ -88,6 +88,17 @@ BLUE = (0.0, 0.0, 1.0)
 # Factor converting the first SH coefficient to a color: rgb = 0.5 + SH_C0 * coefficient.
 SH_C0 = 0.28209479177387814
 
+# Factors of the SH basis functions that the SH test splat uses (see shViewCoefficients): band 1
+# along z, and the zonal functions of bands 2 and 3.
+SH_C1 = 0.4886025119029199
+SH_C2_ZONAL = 0.31539156525252005
+SH_C3_ZONAL = 0.3731763325901154
+
+# The colors of the SH test splat seen from the default camera, along -z, drawn with the SH up to
+# each degree: each band changes the color of the previous degree.
+YELLOW = (1.0, 1.0, 0.0)
+SH_VIEW_COLORS = {0: RED, 1: GREEN, 2: BLUE, 3: YELLOW}
+
 # Quaternion (real, x, y, z) of a rotation of 90 degrees around Z, the view axis.
 ROTATE_90_Z = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
 
@@ -107,13 +118,33 @@ ALL_HALF = tuple(SPLAT_INPUTS)
 def shCoefficients(colors, degree=0):
     """
     The SH coefficients of splats of the given rgb colors. Only the first coefficient of a splat
-    gives its color: the others are set to a value that would give white if they were used.
+    gives its color: the others are zero, so the color is the same from every direction.
     """
     stride = (degree + 1) ** 2
     coefficients = []
     for rgb in colors:
         coefficients.append(tuple((c - 0.5) / SH_C0 for c in rgb))
-        coefficients.extend([(3.0, 3.0, 3.0)] * (stride - 1))
+        coefficients.extend([(0.0, 0.0, 0.0)] * (stride - 1))
+    return coefficients
+
+
+def shViewCoefficients(degree=3, band3=(1.0, 1.0, -1.0)):
+    """
+    The SH coefficients, up to the degree, of a splat whose color seen along -z (from the default
+    camera) is a different color at each degree: SH_VIEW_COLORS. Along -z the only basis functions
+    that are not zero are the zonal ones, and band 1 along z is -SH_C1, the zonal function of band
+    2 is 2 * SH_C2_ZONAL and the one of band 3 is -2 * SH_C3_ZONAL. Each band adds a change of
+    color to the previous degree, before the clamp: red, then green, blue and yellow (band3 is the
+    change of band 3). Seen along x, the band 1 term is zero: the color at degree 1 is red.
+    """
+    coefficients = [(0.0, 0.0, 0.0)] * ((degree + 1) ** 2)
+    coefficients[0] = tuple((c - 0.5) / SH_C0 for c in RED)
+    if degree >= 1:
+        coefficients[2] = tuple(d / -SH_C1 for d in (-1.0, 1.0, 0.0))
+    if degree >= 2:
+        coefficients[6] = tuple(d / (2.0 * SH_C2_ZONAL) for d in (0.0, -1.0, 1.0))
+    if degree >= 3:
+        coefficients[12] = tuple(d / (-2.0 * SH_C3_ZONAL) for d in band3)
     return coefficients
 
 
@@ -666,8 +697,7 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
     def _testSphericalHarmonicsDegree(self, degree):
         """
         Splats with SH of the given degree have (degree + 1) ** 2 coefficients each. The first
-        one gives the color, the others (the view dependent bands) are set to a value that would
-        give white, and are not evaluated.
+        one gives the color, the others (the view dependent bands) are zero.
         """
         stage = self._createStage()
         self._defineRgbRow(stage, shDegree=degree)
@@ -1264,6 +1294,101 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         discs = self._snapshotDiscs()
         self._assertDiscs(discs, 3)
         self._assertDiscsAt(discs, moved)
+
+    # Spherical harmonics view-dependent color tests
+
+    def _defineSHSplat(self, stage, degree=3):
+        """
+        Define a prim with one opaque splat at the origin, with the coefficients of
+        shViewCoefficients up to the SH degree, which is also the authored one.
+        """
+        return self._defineSplats(
+            stage,
+            shDegree=degree,
+            positions=[(0.0, 0.0, 0.0)],
+            scales=[(0.5, 0.5, 0.5)],
+            opacities=[1.0],
+            sh=shViewCoefficients(degree))
+
+    def _assertSnapshotColor(self, expected):
+        """Snapshot the view and assert that the splat at its center has the expected color."""
+        self._takeSnapshot()
+        self._assertCenterColor(expected)
+
+    def _moveCamera(self, camera, translate, rotate):
+        cmds.setAttr('%s.translate' % camera, *translate, type='float3')
+        cmds.setAttr('%s.rotate' % camera, *rotate, type='float3')
+
+    def test_TP_55_camera_move_recolors_the_splats(self):
+        """
+        The SH color depends on the direction from the camera to the splat: at degree 1, the splat
+        is green seen along -z and red seen along -x, and green again when the camera comes back.
+        At degree 0, it is red from both.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage, degree=1)
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        self._moveCamera('persp', (CAMERA_DISTANCE, 0.0, 0.0), (0.0, 90.0, 0.0))
+        self._assertSnapshotColor(RED)
+        self._moveCamera('persp', (0.0, 0.0, CAMERA_DISTANCE), (0.0, 0.0, 0.0))
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+
+        self._setSplatInput(prim, 'sh', shViewCoefficients(degree=0))
+        self.assertTrue(prim.GetAttribute('radiance:sphericalHarmonicsDegree').Set(0))
+        self._assertSnapshotColor(RED)
+        self._moveCamera('persp', (CAMERA_DISTANCE, 0.0, 0.0), (0.0, 90.0, 0.0))
+        self._assertSnapshotColor(RED)
+
+    def test_TP_56_two_viewports_show_their_own_view_dependent_color(self):
+        """
+        Two viewports with cameras along -z and -x draw the same splat in their own color, the
+        one of their camera direction, frame after frame.
+        """
+        stage = self._createStage()
+        self._defineSHSplat(stage, degree=1)
+
+        mainPanel = mayaUtils.activeModelPanel()
+        sideCamera = cmds.camera()[0]
+        self._moveCamera(sideCamera, (CAMERA_DISTANCE, 0.0, 0.0), (0.0, 90.0, 0.0))
+
+        # A second viewport, in its own window, that looks through the side camera.
+        window = cmds.window(widthHeight=(SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT))
+        self.addCleanup(cmds.deleteUI, window)
+        self.addCleanup(cmds.modelEditor, mainPanel, edit=True, activeView=True)
+        cmds.paneLayout()
+        sidePanel = cmds.modelPanel(menuBarVisible=False)
+        cmds.modelEditor(sidePanel, edit=True, camera=sideCamera, grid=False,
+                         displayAppearance='smoothShaded', rendererName='vp2Renderer')
+        cmds.showWindow(window)
+
+        for _ in range(2):
+            cmds.refresh(force=True)
+            cmds.modelEditor(mainPanel, edit=True, activeView=True)
+            self.assertEqual(mayaUtils.activeModelPanel(), mainPanel)
+            self._assertSnapshotColor(SH_VIEW_COLORS[1])
+            cmds.modelEditor(sidePanel, edit=True, activeView=True)
+            self.assertEqual(mayaUtils.activeModelPanel(), sidePanel)
+            self._assertSnapshotColor(RED)
+
+    def test_TP_61_half_precision_sh_coefficients_draw_view_dependent_color(self):
+        """
+        SH coefficients authored as half precision (VtVec3hArray) are packed into the SH texture
+        like float ones: at each degree from 1 to 3 the splat draws the color of its degree.
+        """
+        stage = self._createStage()
+        for degree in (1, 2, 3):
+            if stage.GetPrimAtPath('/Splat'):
+                stage.RemovePrim('/Splat')
+            self._defineSplats(
+                stage,
+                half=('sh',),
+                shDegree=degree,
+                positions=[(0.0, 0.0, 0.0)],
+                scales=[(0.5, 0.5, 0.5)],
+                opacities=[1.0],
+                sh=shViewCoefficients(degree))
+            self._assertSnapshotColor(SH_VIEW_COLORS[degree])
 
 
 if __name__ == '__main__':

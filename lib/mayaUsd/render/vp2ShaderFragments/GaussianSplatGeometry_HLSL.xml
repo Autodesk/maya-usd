@@ -21,6 +21,7 @@ otherwise accompanies this software in either electronic or hard copy form.
     <float3 name="splatCovarianceDiagonal" semantic="splatCovarianceDiagonal" flags="isRequirementOnly,varyingInputParam" />
     <float2 name="splatGaussianPosition" semantic="splatGaussianPosition" flags="isRequirementOnly,varyingInputParam" />
     <float name="splatOpacity" semantic="splatOpacity" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ColorFromGS" semantic="ColorFromGS" flags="isRequirementOnly,varyingInputParam" />
     <float name="splatNumber" semantic="splatNumber" flags="isRequirementOnly,varyingInputParam" />
     <undefined name="GPUStage" semantic="GPUStage" />
     <struct name="inputs" size="1" struct_name="geometryInS" />
@@ -29,8 +30,18 @@ otherwise accompanies this software in either electronic or hard copy form.
     <float2 name="viewportPixelSize" semantic="ViewportPixelSize" />
     <float2 name="quadPositionUV" semantic="quadPositionUVType5" size="4" />
     <int name="primitiveID" semantic="SV_PrimitiveID" flags="varyingInputParam" />
+    <float3 name="cameraPosition" semantic="worldcameraposition" />
+    <float4x4 name="worldInverse" semantic="worldinverse" />
+    <float name="shDegree" />
+    <float name="shTexelsPerSplat" />
+    <float name="shTextureWidth" />
+    <texture2 name="shTexture" />
+    <sampler name="shTextureSampler" />
   </properties>
   <values>
+    <float name="shDegree" value="0.0" />
+    <float name="shTexelsPerSplat" value="1.0" />
+    <float name="shTextureWidth" value="1.0" />
   </values>
   <outputs>
     <triStream name="outStream" size="4" struct_name="geometryInS" isInOutParam="true" />
@@ -121,6 +132,56 @@ bool splatEllipseAxes(float3 covariance, out float2 axis1, out float2 axis2)
     return true;
 }
 
+// Constant factor of each real SH basis function, up to degree 3, in the 3DGS order.
+static const float kSHBasisFactors[16] = {
+    0.28209479177387814,
+    -0.4886025119029199, 0.4886025119029199, -0.4886025119029199,
+    1.0925484305920792, -1.0925484305920792, 0.31539156525252005, -1.0925484305920792,
+    0.5462742152960396,
+    -0.5900435899266435, 2.890611442640554, -0.4570457994644658, 0.3731763325901154,
+    -0.4570457994644658, 1.445305721320277, -0.5900435899266435 };
+
+// Color of a splat for a unit direction in the local space of the prim: 0.5 + the sum of its SH
+// coefficients up to the degree (1 to 3) times their basis, read from the texels of the splat in
+// the SH texture.
+float3 splatSHColor(
+    Texture2D coefficients, int splat, int degree, int texelsPerSplat, int textureWidth, float3 direction)
+{
+    // The rgb triples of the coefficients, packed 4 floats per texel. Past the texels of the
+    // splat, the values stay 0.
+    float values[48];
+    [unroll] for (int i = 0; i < 48; ++i)
+        values[i] = 0.0;
+    [loop] for (int k = 0; k < texelsPerSplat; ++k)
+    {
+        int index = splat * texelsPerSplat + k;
+        float4 texel = coefficients.Load(int3(index % textureWidth, index / textureWidth, 0));
+        values[4 * k] = texel.x;
+        values[4 * k + 1] = texel.y;
+        values[4 * k + 2] = texel.z;
+        values[4 * k + 3] = texel.w;
+    }
+
+    // The direction dependent part of each basis function.
+    float x = direction.x, y = direction.y, z = direction.z;
+    float xx = x * x, yy = y * y, zz = z * z;
+    float basis[16] = {
+        1.0,
+        y, z, x,
+        x * y, y * z, 2.0 * zz - xx - yy, x * z, xx - yy,
+        y * (3.0 * xx - yy), x * y * z, y * (4.0 * zz - xx - yy), z * (2.0 * zz - 3.0 * xx - 3.0 * yy),
+        x * (4.0 * zz - xx - yy), z * (xx - yy), x * (xx - 3.0 * yy) };
+
+    int numCoeffs = (degree + 1) * (degree + 1);
+    float3 result = float3(0.0, 0.0, 0.0);
+    [loop] for (int c = 0; c < numCoeffs; ++c)
+    {
+        float3 coefficient = float3(values[3 * c], values[3 * c + 1], values[3 * c + 2]);
+        result += kSHBasisFactors[c] * basis[c] * coefficient;
+    }
+    return saturate(result + 0.5);
+}
+
 void splatGeometry(
     geometryInS inputs[1],
     float4x4 viewProjection,
@@ -128,6 +189,13 @@ void splatGeometry(
     float2 viewportPixelSize,
     float2 quadPosition[4],
     int primitiveID,
+    float3 cameraPosition,
+    float4x4 worldInverse,
+    float shDegree,
+    float shTexelsPerSplat,
+    float shTextureWidth,
+    Texture2D shTexture,
+    sampler shTextureSampler,
     inout TriangleStream<geometryInS> outStream)
 {
     geometryInS outS = inputs[0];
@@ -166,6 +234,23 @@ void splatGeometry(
     // Noise seed for the stochastic opacity.
     // Masked to 24 bits, the largest integer a float holds exactly, so it loops back to 0 after.
     outS.splatNumber = (float)(primitiveID & 0xFFFFFF);
+    // View-dependent color, see GaussianSplatGeometry_GLSL.xml.
+    float3 rgb = outS.diffuseColorOpacity.rgb;
+    int degree = (int)(shDegree + 0.5);
+    if (degree > 0)
+    {
+        float3 direction = mul(outS.Pw - cameraPosition, (float3x3)worldInverse);
+        float directionLength = length(direction);
+        if (directionLength > 1.0e-20)
+            direction = direction / directionLength;
+        else
+            direction = float3(0.0, 0.0, -1.0);
+        rgb = splatSHColor(shTexture, primitiveID, degree, (int)(shTexelsPerSplat + 0.5),
+            (int)(shTextureWidth + 0.5), direction);
+    }
+    // The pixel stage reads the color from ColorFromGS. Writing diffuseColorOpacity here does not
+    // reach mayaCPVPassing in the pixel stage: the splats draw gray.
+    outS.ColorFromGS = float4(rgb, 1.0);
 
     [unroll] for (int i = 0; i < 4; ++i)
     {
