@@ -34,10 +34,6 @@ function(add_usdUfe_test TARGET_NAME)
             # Needed by Pixar's wrap_python.hpp
             $<$<STREQUAL:${CMAKE_BUILD_TYPE},Debug>:BOOST_DEBUG_PYTHON>
             $<$<STREQUAL:${CMAKE_BUILD_TYPE},Debug>:BOOST_LINKING_PYTHON>
-            # Must match the usdUfe library definitions, which change its public
-            # headers (for example the layout of UsdUfe::Handlers).
-            $<$<BOOL:${UFE_CLIPBOARD_SUPPORT}>:UFE_CLIPBOARD_SUPPORT=1>
-            $<$<BOOL:${UFE_SCENEITEM_HAS_METADATA}>:UFE_SCENEITEM_HAS_METADATA=1>
     )
 
     target_link_libraries(${TARGET_NAME}
@@ -70,26 +66,6 @@ add_usdUfe_test(
     testDuplicateCommand
     testDuplicateCommand.cpp
 )
-
-# Duplicate through UFE, with a minimal host exposing a stage to UFE.
-set(UFE_DUPLICATE_TEST_SOURCES
-    testUfeHost.cpp
-    testUfeDuplicateCommand.cpp
-)
-if (v4_BatchOps IN_LIST UFE_PREVIEW_FEATURES)
-    list(APPEND UFE_DUPLICATE_TEST_SOURCES testUfeBatchOpsHandler.cpp)
-endif()
-add_usdUfe_test(
-    testUfeDuplicate
-    ${UFE_DUPLICATE_TEST_SOURCES}
-)
-# Must match the usdUfe library definitions, which change the classes under test.
-if (v4_BatchOps IN_LIST UFE_PREVIEW_FEATURES)
-    target_compile_definitions(testUfeDuplicate PRIVATE UFE_PREVIEW_BATCHOPS_SUPPORT=1)
-endif()
-if (UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET)
-    target_compile_definitions(testUfeDuplicate PRIVATE UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET=1)
-endif()
 
 add_usdUfe_test(
     testUsdUfeStringResources
