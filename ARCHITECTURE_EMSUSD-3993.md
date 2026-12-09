@@ -77,6 +77,7 @@ class HdVP2RenderPassResolver : public TfWeakBase {
 - **Change detection.** `_OnObjectsChanged` (a `UsdNotice::ObjectsChanged` listener on the stage) writes only atomics.
   - Pseudo-root resync or info change (layer-stack or root-layer metadata) sets `_renderPassChanged`, so the consumer asks for the active pass again.
   - Resync of the pass or an ancestor, or an edit of one of the collections the pass is made of, sets `_dirty`. Those are its own four and the ones they include, directly or through others, wherever they are on the stage; `Resolve()` records them in `_dependencies`. An edit of any other collection is ignored.
+- **Python.** `mayaUsd.lib.setActiveRenderPassFn(callable or None)` and `mayaUsd.lib.getActiveRenderPass(stage)` wrap the two functions (`lib/mayaUsd/python/wrapActiveRenderPass.cpp`). The viewport test uses them to stand in for Render Setup.
 - **Registration.** `lib/usd/ui/renderSetup/renderLayers.cpp` registers a lambda returning `RenderLayerManager::instance().getActiveRenderLayer(stage)->renderPassPath`. The `RenderLayers` destructor registers `nullptr`, which also refreshes the views so the filter clears.
 
 ### Producer wiring
@@ -153,10 +154,12 @@ Sequencing and ownership:
 | Filter: instancing | `instancesAreMaskedOneByOne`, `instancerWithInstanceLocationsIsLeftAlone`, `beforeInstancingRemovesNativeInstances`, `pointInstancerIsFilteredAsAWhole` | Per-instance mask for prune, render and camera visibility (using stub callbacks), before-instancing removal, point instancer as a whole |
 | Filter: matte, switching | `matteReplacesMaterialByColor`, `matteAlsoUnbindsGeomSubsets`, `switchingPasses` | Binding removed and green colour, direct pass-to-pass switch, no notices when unchanged |
 | Resolver | `notARenderPass`, `defaultPassShowsEverything`, `includesAndExcludes`, `pruneAndMatte`, `membershipExpression`, `rebaseOnPrefix`, `dirtyTracking`, `includedCollections`, `collectionThePrimDoesNotHave` (C++ unit) | Collections to expressions, `Rebase`, dirty and change flags across stage and layer edits |
-| End to end | `testVP2RenderDelegateRenderPass.py` (Maya integration, needs `AdskUsdRenderSetup`, Maya > 2022) | Marquee selection of the whole viewport is used as "what is drawn". Covers no active pass, each collection (15 passes, including membership expressions), per-instance filtering, instances added while active, switching passes, targeted layers, bind or delete while active, not-a-pass, pass created late, live collection edits, prims added while active, two proxies filtered independently, restore on file load |
-| Producers | The Python test, indirectly | Scene index: `_renderPassPruning` removing single native instances, prune/visibility split. Delegate: filter insertion, `Rebase`, the callbacks, and drawn-to-given renumbering in `GetScenePrimPath(s)` through marquee selection. Only the producer chosen at build time runs |
+| End to end | `testVP2RenderDelegateRenderPass.py` (Maya integration, Maya > 2022, does not need `AdskUsdRenderSetup`: the test registers the active render pass function itself) | Marquee selection of the whole viewport is used as "what is drawn". Covers no active pass, each collection (15 passes, including membership expressions), per-instance filtering, instances added while active, switching passes, not-a-pass, pass created late, live collection edits, prims added while active, two proxies filtered independently, a stage filtered from the moment it loads, picking, selection and highlighting while instances are hidden, 2,000 instances, and image comparisons of matte on meshes, on meshes with subsets, and on curves and points |
+| End to end with Render Setup | `testVP2RenderDelegateRenderPassRenderSetup.py` (Maya integration, only when `AdskUsdRenderSetup` is found) | Activation through `RenderLayerManager`: no active pass, switching, pass created late, two proxies, targeted layers, bind or delete while active, restore on file load |
+| Scene index producer | `testSceneIndexProducer.cpp` (C++ unit, Windows and scene index build only): the `renderPass...` tests and `RestoredMaterial.isNotPrunedAfterRenderPass` | `SetRenderPassCollections`: prune and restore, materials restored after a prune, hidden gprims kept invisible, native instances removed ahead of instancing and filtered by their own path, instance ids of the selection after an earlier instance is hidden, matte after instancing, switching collections |
+| Delegate producer | The Python tests, indirectly | Filter insertion, `Rebase`, the callbacks, and drawn-to-given renumbering in `GetScenePrimPath(s)` through picking and marquee selection |
 
-No C++ test constructs either producer. `testSceneIndexProducer` only gains compiled-in sources.
+No C++ test constructs the delegate producer.
 
 ### Needs manual testing
 
@@ -164,10 +167,10 @@ No C++ test constructs either producer. `testSceneIndexProducer` only gains comp
 - [ ] Select a hidden instance in the outliner and check nothing highlights - highlighting of a drawn instance while another is hidden is now covered by image tests in both builds
 - [ ] Point snapping on masked instances - single-click picking and marquee selection are tested
 - [ ] Nested instancing (native in native, point instancer in native) with a pass - renumbering handles one level and `InstanceMask` skips nested instancers
-- [ ] Un-prune a pass and check the pruned material returns - `_ResyncPrunedMaterials` result is not asserted
 - [ ] Emulation disabled and unexpected merging layout in the delegate producer - expect `TF_WARN`, no filtering, no crash
 - [ ] Delete the proxy or swap the stage while a pass is active - destructor clears the callbacks
 - [ ] Render Setup UI layer switching, undo/redo, plugin unload and reload - tests call `RenderLayerManager` directly
+- [ ] A build without `AdskUsdRenderSetup` - the main viewport test is written to run there, but was only run in a build that has it
 - [ ] Layer-stack changes (edit target, muting the sublayer that defines the pass) and stage reload
 - [ ] Switching passes on a large stage (for example ALab) - `SetCollections` walks the whole input and the producer resyncs from the root
 - [ ] Lights and light filters, and nurbs or implicit surfaces under visibility - only meshes are unit tested
@@ -177,11 +180,12 @@ No C++ test constructs either producer. `testSceneIndexProducer` only gains comp
 - `proxyRenderDelegate.{h,cpp}`: `_UpdateRenderPass()`, the resolver member, the version member and a profiler scope.
 - `debugCodes.{h,cpp}`: new `HDVP2_DEBUG_RENDER_PASS`.
 - `vp2RenderDelegate/CMakeLists.txt`: new sources and `activeRenderPass.h`.
-- Test CMake: a Windows-only `testRenderPassSceneIndex` target, the Python test added to the Lambert list, and extra sources for `testSceneIndexProducer`.
+- Test CMake: a Windows-only `testRenderPassSceneIndex` target, the Python tests added to the Lambert list (the Render Setup one only when it is found), and extra sources for `testSceneIndexProducer`.
+- `mayaPrimCommon.{h,cpp}`, `mesh.cpp`, `basisCurves.cpp`, `points.cpp`: a `displayColor` (and, for curves and points, a `displayOpacity`) the prim no longer has is forgotten, so that a prim without a colour of its own is not left in the matte colour.
+- `lib/mayaUsd/python`: `wrapActiveRenderPass.cpp`.
 
 ## 7. Review notes
 
-- `SetRenderPassCollections` in the scene index producer doesn't enable notice batching around the change (unlike `SetExcludedPaths`). `_renderPassPruning` sits upstream of the batching scene index, so its notices go out unbatched.
 - `GetScenePrimPaths` renumbering can turn an unmapped index into -1, which equals `UsdImagingDelegate::ALL_INSTANCES`. This only happens for out-of-range indices.
 - The "exactly one merged input" check in `_InsertRenderPassFilter` holds only because `Initialize` runs before the task controller is created.
 
@@ -196,4 +200,4 @@ No C++ test constructs either producer. `testSceneIndexProducer` only gains comp
 | Scene index producer | `sceneIndexProducer.{h,cpp}` |
 | Delegate producer | `usdImagingDelegateProducer.{h,cpp}` |
 | Driver | `proxyRenderDelegate.{h,cpp}` |
-| Tests | `test/lib/mayaUsd/render/vp2RenderDelegate/testRenderPassSceneIndex.cpp`, `testVP2RenderDelegateRenderPass.py`, `CMakeLists.txt` |
+| Tests | `test/lib/mayaUsd/render/vp2RenderDelegate/testRenderPassSceneIndex.cpp`, `testSceneIndexProducer.cpp`, `testVP2RenderDelegateRenderPass.py`, `testVP2RenderDelegateRenderPassRenderSetup.py`, `CMakeLists.txt`, `test/testUtils/renderPassTestUtils.py` |

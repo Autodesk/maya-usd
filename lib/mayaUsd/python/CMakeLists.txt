@@ -27,6 +27,7 @@ target_sources(${PYTHON_TARGET_NAME}
         module.cpp
         pythonObjectRegistry.cpp
         wrapSparseValueWriter.cpp
+        wrapActiveRenderPass.cpp
         wrapAdaptor.cpp
         wrapBlockSceneModificationContext.cpp
         wrapColorSpace.cpp

@@ -2658,21 +2658,10 @@ void HdVP2Mesh::_UpdatePrimvarSources(
     if (!displayColorUpdated
         && HdChangeTracker::IsPrimvarDirty(dirtyBits, GetId(), HdTokens->displayColor)) {
         const PrimvarInfo* info = _getInfo(_meshSharedData->_primvarInfo, HdTokens->displayColor);
-        if (info && info->_source.dataSource == PrimvarSource::Primvar) {
-            bool stillThere = false;
-            for (size_t i = 0; i < HdInterpolationCount && !stillThere; ++i) {
-                for (const HdPrimvarDescriptor& pv :
-                     GetPrimvarDescriptors(sceneDelegate, static_cast<HdInterpolation>(i))) {
-                    if (pv.name == HdTokens->displayColor) {
-                        stillThere = true;
-                        break;
-                    }
-                }
-            }
-            if (!stillThere) {
-                erasePrimvarInfo(HdTokens->displayColor);
-                markFallbackColorDirty();
-            }
+        if (info && info->_source.dataSource == PrimvarSource::Primvar
+            && !_HasPrimvar(sceneDelegate, *this, HdTokens->displayColor)) {
+            erasePrimvarInfo(HdTokens->displayColor);
+            markFallbackColorDirty();
         }
     }
 }

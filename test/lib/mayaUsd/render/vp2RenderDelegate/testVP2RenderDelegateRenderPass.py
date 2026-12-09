@@ -16,309 +16,105 @@
 #
 
 from maya import cmds
-from maya.api import OpenMayaUI as OMUI
 
 import mayaUsd.lib as mayaUsdLib
 
-from pxr import Sdf, Usd, UsdGeom, UsdRender, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdRender
 
 import fixturesUtils
-import imageUtils
+import renderPassTestUtils
 import testUtils
+from renderPassTestUtils import (
+    CUBES, EVERYTHING, INSTANCES, PASSES, POINTS, _addPass, _buildStage, _group)
 
 import os
-import shutil
-import tempfile
-import unittest
 
 import ufe
 
-try:
-    from PySide2 import QtCore
-    from PySide2.QtWidgets import QWidget
-    from shiboken2 import wrapInstance
-except Exception:
-    from PySide6 import QtCore
-    from PySide6.QtWidgets import QWidget
-    from shiboken6 import wrapInstance
 
-import qtInputHelpers
-
-try:
-    import AdskUsdRenderSetup as rs
-except ImportError:
-    rs = None
-
-
-GROUPS = ('RedGroup', 'GreenGroup', 'BlueGroup')
-CUBES = ['/World/{}/Cube_{}'.format(group, i) for group in GROUPS for i in (1, 2, 3)]
-INSTANCES = ['/World/Instances/Inst_{}'.format(i) for i in (1, 2, 3)]
-# A point instancer is picked as a whole.
-POINTS = ['/World/Points']
-EVERYTHING = CUBES + INSTANCES + POINTS
-
-PASSES = '/Render/Passes/'
-
-
-def _group(name):
-    return [p for p in CUBES if p.startswith('/World/{}/'.format(name))]
-
-
-def _addPass(stage, name, **collections):
+class testVP2RenderDelegateRenderPass(
+        renderPassTestUtils.ActivationTests, renderPassTestUtils.RenderPassTestCase):
     '''
-    Author a render pass. Each collection is given as a dict with any of
-    includeRoot, includes, excludes and expression.
-    '''
-    prim = UsdRender.Pass.Define(stage, PASSES + name).GetPrim()
-    for collectionName, spec in collections.items():
-        collection = Usd.CollectionAPI(prim, collectionName)
-        if 'includeRoot' in spec:
-            collection.CreateIncludeRootAttr(spec['includeRoot'])
-        for path in spec.get('includes', []):
-            collection.CreateIncludesRel().AddTarget(path)
-        for path in spec.get('excludes', []):
-            collection.CreateExcludesRel().AddTarget(path)
-        if 'expression' in spec:
-            collection.CreateMembershipExpressionAttr(Sdf.PathExpression(spec['expression']))
-    return prim
+    Tests what the viewport draws of a stage that previews a render pass.
 
-
-def _buildStage(stage):
-    '''
-    Nine cubes in three groups, one of them with a material, three native
-    instances of a cube, a point instancer, and render passes that filter them
-    in various ways.
-    '''
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
-    UsdGeom.Xform.Define(stage, '/World')
-
-    material = UsdShade.Material.Define(stage, '/World/Materials/Grey')
-    shader = UsdShade.Shader.Define(stage, '/World/Materials/Grey/Surface')
-    shader.CreateIdAttr('UsdPreviewSurface')
-    shader.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).Set((0.5, 0.5, 0.6))
-    material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
-
-    colors = {'RedGroup': (1.0, 0.1, 0.1), 'GreenGroup': (0.1, 1.0, 0.1)}
-    for column, group in enumerate(GROUPS):
-        xform = UsdGeom.Xform.Define(stage, '/World/' + group)
-        UsdGeom.XformCommonAPI(xform).SetTranslate((6.0 * (column - 1), 0.0, 0.0))
-        for row in (1, 2, 3):
-            cube = UsdGeom.Cube.Define(stage, '/World/{}/Cube_{}'.format(group, row))
-            cube.CreateSizeAttr(1.5)
-            UsdGeom.XformCommonAPI(cube).SetTranslate((0.0, 3.0 * row, 0.0))
-            if group in colors:
-                cube.CreateDisplayColorAttr([colors[group]])
-            else:
-                UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(material)
-
-    # The prototype is under a class prim so that only its instances draw.
-    stage.CreateClassPrim('/Prototype')
-    UsdGeom.Cube.Define(stage, '/Prototype/geom').CreateSizeAttr(1.5)
-    UsdGeom.Xform.Define(stage, '/World/Instances')
-    for column, path in enumerate(INSTANCES):
-        inst = stage.DefinePrim(path, 'Xform')
-        inst.GetReferences().AddInternalReference('/Prototype')
-        inst.SetInstanceable(True)
-        UsdGeom.XformCommonAPI(inst).SetTranslate((6.0 * (column - 1), -3.0, 0.0))
-
-    points = UsdGeom.PointInstancer.Define(stage, POINTS[0])
-    prototype = UsdGeom.Cube.Define(stage, POINTS[0] + '/Prototypes/Cube')
-    prototype.CreateSizeAttr(1.5)
-    points.CreatePrototypesRel().AddTarget(prototype.GetPath())
-    points.CreateProtoIndicesAttr([0, 0, 0])
-    points.CreatePositionsAttr([(-6.0, -6.0, 0.0), (0.0, -6.0, 0.0), (6.0, -6.0, 0.0)])
-
-    UsdGeom.Scope.Define(stage, '/Render')
-    UsdGeom.Scope.Define(stage, '/Render/Passes')
-    UsdRender.Settings.Define(stage, '/Render/Settings')
-
-    # The way Render Setup authors collections: includes and excludes.
-    _addPass(stage, 'NoFilter')
-    _addPass(stage, 'PruneRed', prune=dict(includes=['/World/RedGroup']))
-    _addPass(stage, 'PruneGreenCube', prune=dict(includes=['/World/GreenGroup/Cube_2']))
-    _addPass(stage, 'OnlyGreen',
-             renderVisibility=dict(includeRoot=False, includes=['/World/GreenGroup']))
-    _addPass(stage, 'NotBlue', renderVisibility=dict(excludes=['/World/BlueGroup']))
-    _addPass(stage, 'Nothing', renderVisibility=dict(includeRoot=False))
-    _addPass(stage, 'CameraOnlyRed',
-             cameraVisibility=dict(includeRoot=False, includes=['/World/RedGroup'],
-                                   excludes=['/World/RedGroup/Cube_2']))
-    _addPass(stage, 'MatteGreen', matte=dict(includes=['/World/GreenGroup']))
-    _addPass(stage, 'Combined',
-             prune=dict(includes=['/World/RedGroup']),
-             renderVisibility=dict(excludes=['/World/GreenGroup/Cube_1']),
-             cameraVisibility=dict(excludes=['/World/BlueGroup/Cube_3']),
-             matte=dict(includes=['/World/BlueGroup']))
-    _addPass(stage, 'PruneInstances', prune=dict(includes=['/World/Instances']))
-    _addPass(stage, 'PrunePoints', prune=dict(includes=POINTS))
-    _addPass(stage, 'OnlyInstanced',
-             renderVisibility=dict(includeRoot=False, includes=[INSTANCES[1]] + POINTS))
-    _addPass(stage, 'HideInstance', renderVisibility=dict(excludes=[INSTANCES[0]]))
-    _addPass(stage, 'CameraHideInstanced',
-             cameraVisibility=dict(excludes=[INSTANCES[2]] + POINTS))
-    # The other way: path expressions.
-    _addPass(stage, 'ExpressionPrune', prune=dict(expression='//Cube_1'))
-    _addPass(stage, 'ExpressionOnlyBlue',
-             renderVisibility=dict(includeRoot=False, expression='/World/BlueGroup//'))
-
-
-@unittest.skipUnless(rs, 'Requires the AdskUsdRenderSetup module.')
-class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
-    '''
-    Tests that the render pass bound to the active render layer of a stage
-    filters what the viewport draws of that stage. Prims that are not drawn
-    cannot be picked, so a marquee selection of the whole viewport tells what
-    is drawn. How it is drawn, as the matte colour or the highlighting of what
-    is selected, is compared with images.
+    The test tells the viewport which pass each stage previews, the way Render
+    Setup does it, so that it runs without Render Setup. What Render Setup does
+    of its own is in testVP2RenderDelegateRenderPassRenderSetup.
     '''
     @classmethod
     def setUpClass(cls):
-        inputPath = fixturesUtils.setUpClass(__file__, initializeStandalone=False)
-        cls._baselineDir = os.path.join(inputPath, 'VP2RenderDelegateRenderPassTest', 'baseline')
-        cls._snapshotDir = os.path.abspath('.')
-        cls._tempDir = tempfile.mkdtemp(prefix='testVP2RenderDelegateRenderPass')
+        cls.setUpRenderPassTest(__file__)
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls._tempDir, ignore_errors=True)
+        mayaUsdLib.setActiveRenderPassFn(None)
+        super(testVP2RenderDelegateRenderPass, cls).tearDownClass()
 
     def setUp(self):
-        cmds.file(new=True, force=True)
+        super(testVP2RenderDelegateRenderPass, self).setUp()
+        # The pass each render layer is bound to and the pass that is active,
+        # by stage, and the pass of the stages that were not given one.
+        self._bound = {}
+        self._active = {}
+        self._activeOnLoad = Sdf.Path()
+        mayaUsdLib.setActiveRenderPassFn(self._activeRenderPass)
 
-    def _processViewEvents(self, timeout=10):
-        QtCore.QCoreApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, timeout)
+    @staticmethod
+    def _stageKey(stage):
+        return stage.GetRootLayer().identifier
 
-    def _dragSelectActiveView(self):
-        view = OMUI.M3dView.active3dView()
-        viewWidget = wrapInstance(int(view.widget()), QWidget)
-
-        viewWidget.update()
-        self._processViewEvents()
-
-        top_left = viewWidget.rect().topLeft() + QtCore.QPoint(1, 1)
-        bottom_right = viewWidget.rect().bottomRight() - QtCore.QPoint(1, 1)
-        qtInputHelpers.send_mouse_drag(viewWidget, top_left, bottom_right)
-
-    def _createProxy(self, filePath=None):
+    def _activeRenderPass(self, stage):
         '''
-        Create a proxy shape on the test stage, in memory or loaded from a file.
+        The function the viewport asks for the pass a stage previews.
         '''
-        cmds.createNode('mayaUsdProxyShape', name='stageShape')
-        proxyShape = cmds.ls(sl=True, l=True)[0]
-        if filePath:
-            cmds.setAttr(proxyShape + '.filePath', filePath, type='string')
-        stage = mayaUsdLib.GetPrim(proxyShape).GetStage()
-        if not filePath:
-            _buildStage(stage)
-        cmds.setAttr(proxyShape + '.enableUfeSelection', True)
-        cmds.select(clear=True)
-        return proxyShape, stage
+        return self._active.get(self._stageKey(stage), self._activeOnLoad)
 
     def _activate(self, proxyShape, layerName, passPath=None):
         '''
         Make a render layer of the stage of the proxy shape the active one,
-        creating it, bound to a render pass, if the stage has none of that
-        name. An empty name leaves no render layer active.
+        bound to a render pass the first time the stage sees that name. An
+        empty name leaves no render layer active.
         '''
-        stage = mayaUsdLib.GetPrim(proxyShape).GetStage()
-        manager = rs.RenderLayerManager
-        if layerName and layerName not in [l.name for l in manager.GetRenderLayers(stage)]:
-            self.assertEqual(manager.CreateRenderLayer(stage, layerName), layerName)
-            manager.BindRenderPass(stage, layerName, Sdf.Path(passPath))
-        manager.SetActiveRenderLayer(stage, layerName)
+        key = self._stageKey(mayaUsdLib.GetPrim(proxyShape).GetStage())
+        if layerName:
+            self._active[key] = self._bound.setdefault((key, layerName), Sdf.Path(passPath))
+        else:
+            self._active[key] = Sdf.Path()
+        # The viewport asks again when a function is registered.
+        mayaUsdLib.setActiveRenderPassFn(self._activeRenderPass)
 
-    def _setActivePass(self, proxyShape, name):
+    def testActiveRenderPassFunction(self):
         '''
-        Make active the render layer bound to one of the passes of the test stage.
+        The function registered is the one that answers for a stage, and
+        without one no stage previews a pass.
         '''
-        self._activate(proxyShape, name, PASSES + name)
+        proxyShape, stage = self._createProxy()
+        self.assertEqual(mayaUsdLib.getActiveRenderPass(stage), Sdf.Path())
 
-    def _selectable(self):
-        '''
-        Marquee-select the whole viewport and return the UFE paths selected.
-        '''
-        globalSel = ufe.GlobalSelection.get()
-        globalSel.clear()
+        self._setActivePass(proxyShape, 'PruneRed')
+        self.assertEqual(mayaUsdLib.getActiveRenderPass(stage), Sdf.Path(PASSES + 'PruneRed'))
 
-        cmds.viewFit(all=True)
-        cmds.refresh(force=True)
-        self._processViewEvents()
-        self._dragSelectActiveView()
-
-        selected = sorted(ufe.PathString.string(item.path()) for item in globalSel)
-        globalSel.clear()
-        return selected
-
-    def _verifyDrawn(self, proxyShape, primPaths):
-        '''
-        Verify what is drawn of the stage of a proxy shape, and only of it.
-        '''
-        prefix = proxyShape + ','
-        drawn = [p[len(prefix):] for p in self._selectable() if p.startswith(prefix)]
-        self.assertEqual(drawn, sorted(primPaths))
-
-    def _clickInViewCenter(self):
-        view = OMUI.M3dView.active3dView()
-        viewWidget = wrapInstance(int(view.widget()), QWidget)
-        viewWidget.update()
-        self._processViewEvents()
-        qtInputHelpers.send_mouse_click(viewWidget, viewWidget.rect().center())
-
-    def _select(self, proxyShape, *primPaths):
-        '''
-        Make prims of the stage of a proxy shape the selection.
-        '''
-        globalSel = ufe.GlobalSelection.get()
-        globalSel.clear()
-        for primPath in primPaths:
-            path = ufe.PathString.path(proxyShape + ',' + primPath)
-            globalSel.append(ufe.Hierarchy.createItem(path))
-
-    def _selected(self, proxyShape):
-        prefix = proxyShape + ','
-        return sorted(
-            ufe.PathString.string(item.path())[len(prefix):]
-            for item in ufe.GlobalSelection.get())
-
-    def _picked(self, proxyShape, primPath):
-        '''
-        What a click on a prim selects: the prim is framed, so that it is under
-        the centre of the view.
-        '''
-        self._select(proxyShape, primPath)
-        cmds.viewFit()
-        ufe.GlobalSelection.get().clear()
-        cmds.refresh(force=True)
-        self._processViewEvents()
-        self._clickInViewCenter()
-        picked = self._selected(proxyShape)
-        ufe.GlobalSelection.get().clear()
-        return picked
-
-    def _verifySnapshot(self, imageName):
-        '''
-        Compare what the viewport shows with a baseline image.
-        '''
-        cmds.refresh(force=True)
-        self._processViewEvents()
-        baselineImage = os.path.join(self._baselineDir, imageName)
-        snapshotImage = os.path.join(self._snapshotDir, imageName)
-        imageUtils.snapshot(snapshotImage, width=960, height=540)
-        self.assertImagesClose(baselineImage, snapshotImage)
-
-    @staticmethod
-    def _without(*removed):
-        return [p for p in EVERYTHING if p not in removed]
-
-    def testNoActivePass(self):
-        '''
-        Without an active render pass the whole stage is drawn.
-        '''
-        proxyShape, _ = self._createProxy()
+        mayaUsdLib.setActiveRenderPassFn(None)
+        self.assertEqual(mayaUsdLib.getActiveRenderPass(stage), Sdf.Path())
         self._verifyDrawn(proxyShape, EVERYTHING)
 
-        # A pass whose collections are all left to their default filters nothing.
-        self._setActivePass(proxyShape, 'NoFilter')
+    def testFilteredOnLoad(self):
+        '''
+        A stage that previews a pass from the moment it is loaded is filtered.
+        '''
+        usdFile = os.path.join(self._tempDir, 'renderPass.usda')
+        stage = Usd.Stage.CreateInMemory()
+        _buildStage(stage)
+        stage.GetRootLayer().Export(usdFile)
+        del stage
+
+        self._activeOnLoad = Sdf.Path(PASSES + 'PruneRed')
+        mayaUsdLib.setActiveRenderPassFn(self._activeRenderPass)
+
+        proxyShape, _ = self._createProxy(usdFile)
+        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
+
+        self._setActivePass(proxyShape, '')
         self._verifyDrawn(proxyShape, EVERYTHING)
 
     def testEachCollection(self):
@@ -407,69 +203,6 @@ class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
         self._verifyDrawn(
             proxyShape, EVERYTHING + ['/World/Instances/Inst_4', '/World/Instances/Inst_5'])
 
-    def testSwitchingPasses(self):
-        '''
-        Going from a pass straight to another applies the second one only.
-        '''
-        proxyShape, _ = self._createProxy()
-
-        self._setActivePass(proxyShape, 'PruneRed')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        self._setActivePass(proxyShape, 'OnlyGreen')
-        self._verifyDrawn(proxyShape, _group('GreenGroup'))
-
-        self._setActivePass(proxyShape, 'ExpressionPrune')
-        self._verifyDrawn(
-            proxyShape, self._without(*[p for p in CUBES if p.endswith('Cube_1')]))
-
-        self._setActivePass(proxyShape, 'PruneRed')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        self._setActivePass(proxyShape, 'NoFilter')
-        self._verifyDrawn(proxyShape, EVERYTHING)
-
-    def testTargetedRenderLayer(self):
-        '''
-        Targeting a render layer activates it too, and the collections the
-        artist then edits are overrides in the layer: they go away with it.
-        '''
-        proxyShape, stage = self._createProxy()
-        manager = rs.RenderLayerManager
-        self._setActivePass(proxyShape, 'PruneRed')
-        self._setActivePass(proxyShape, '')
-
-        manager.SetTargetRenderLayer(stage, 'PruneRed')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        prune = Usd.CollectionAPI(stage.GetPrimAtPath(PASSES + 'PruneRed'), 'prune')
-        prune.GetIncludesRel().AddTarget('/World/BlueGroup')
-        self._verifyDrawn(
-            proxyShape, self._without(*(_group('RedGroup') + _group('BlueGroup'))))
-
-        manager.SetTargetRenderLayer(stage, '')
-        self._verifyDrawn(proxyShape, EVERYTHING)
-
-        manager.SetActiveRenderLayer(stage, 'PruneRed')
-        self._verifyDrawn(
-            proxyShape, self._without(*(_group('RedGroup') + _group('BlueGroup'))))
-
-    def testRenderPassBoundWhileActive(self):
-        '''
-        Binding another render pass to the active render layer applies it.
-        '''
-        proxyShape, stage = self._createProxy()
-        manager = rs.RenderLayerManager
-
-        self._setActivePass(proxyShape, 'PruneRed')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        manager.BindRenderPass(stage, 'PruneRed', Sdf.Path(PASSES + 'OnlyGreen'))
-        self._verifyDrawn(proxyShape, _group('GreenGroup'))
-
-        manager.DeleteRenderLayer(stage, 'PruneRed')
-        self._verifyDrawn(proxyShape, EVERYTHING)
-
     def testNotARenderPass(self):
         '''
         A render layer bound to something that is not a render pass filters nothing.
@@ -517,22 +250,6 @@ class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
         prune.GetIncludesRel().ClearTargets(True)
         self._verifyDrawn(proxyShape, EVERYTHING)
 
-    def testPassCreatedAfterActivation(self):
-        '''
-        The active render layer can be bound to a pass that does not exist yet,
-        which is applied when it appears, and no longer when it goes away.
-        '''
-        proxyShape, stage = self._createProxy()
-
-        self._setActivePass(proxyShape, 'Later')
-        self._verifyDrawn(proxyShape, EVERYTHING)
-
-        _addPass(stage, 'Later', prune=dict(includes=['/World/GreenGroup']))
-        self._verifyDrawn(proxyShape, self._without(*_group('GreenGroup')))
-
-        stage.RemovePrim(PASSES + 'Later')
-        self._verifyDrawn(proxyShape, EVERYTHING)
-
     def testPrimsAddedWhileActive(self):
         '''
         Prims that appear on the stage while a pass is active are filtered too.
@@ -553,78 +270,6 @@ class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
         self._verifyDrawn(
             proxyShape,
             EVERYTHING + ['/World/RedGroup/Cube_4', '/World/GreenGroup/Cube_4'])
-
-    def testOtherStagesAreNotFiltered(self):
-        '''
-        Each stage is filtered by its own active render layer, even when
-        another stage has prims and passes at the same paths.
-        '''
-        first, _ = self._createProxy()
-        second, _ = self._createProxy()
-        transform = cmds.listRelatives(second, parent=True, fullPath=True)[0]
-        cmds.xform(transform, translation=(0.0, 0.0, -10.0))
-        polyCube = cmds.ls(cmds.polyCube()[0], long=True)[0]
-        cmds.xform(polyCube, translation=(0.0, 16.0, 0.0))
-        cmds.select(clear=True)
-
-        self._setActivePass(first, 'PruneRed')
-        self._verifyDrawn(first, self._without(*_group('RedGroup')))
-        self._verifyDrawn(second, EVERYTHING)
-        self.assertIn(polyCube, self._selectable())
-
-        self._setActivePass(second, 'OnlyGreen')
-        self._verifyDrawn(first, self._without(*_group('RedGroup')))
-        self._verifyDrawn(second, _group('GreenGroup'))
-        self.assertIn(polyCube, self._selectable())
-
-        self._setActivePass(first, '')
-        self._verifyDrawn(first, EVERYTHING)
-        self._verifyDrawn(second, _group('GreenGroup'))
-
-        self._setActivePass(second, '')
-        self._verifyDrawn(first, EVERYTHING)
-        self._verifyDrawn(second, EVERYTHING)
-
-    def testFilteredOnLoad(self):
-        '''
-        A scene saved with an active render layer is filtered when it is opened.
-        '''
-        usdFile = os.path.join(self._tempDir, 'renderPass.usda')
-        stage = Usd.Stage.CreateInMemory()
-        _buildStage(stage)
-        stage.GetRootLayer().Export(usdFile)
-        renderLayer = Sdf.Layer.CreateNew(os.path.join(self._tempDir, 'beauty.usda'))
-        renderLayer.Save()
-
-        proxyShape, stage = self._createProxy(usdFile)
-        manager = rs.RenderLayerManager
-        self.assertEqual(manager.AddRenderLayer(stage, renderLayer, 'Beauty', False), 'Beauty')
-        manager.BindRenderPass(stage, 'Beauty', Sdf.Path(PASSES + 'PruneRed'))
-        # The render layers of a stage are listed in its root layer.
-        stage.GetRootLayer().Save()
-        manager.SetActiveRenderLayer(stage, 'Beauty')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        # Keep what is unsaved of the stage, here its session layer, in the Maya
-        # file, without asking.
-        cmds.optionVar(intValue=(mayaUsdLib.OptionVarTokens.SerializedUsdEditsLocation, 2))
-        cmds.optionVar(intValue=(mayaUsdLib.OptionVarTokens.SerializedUsdEditsLocationPrompt, 0))
-        mayaFile = os.path.join(self._tempDir, 'renderPass.ma')
-        cmds.file(rename=mayaFile)
-        cmds.file(save=True, force=True, type='mayaAscii')
-        del stage
-
-        cmds.file(new=True, force=True)
-        cmds.file(mayaFile, open=True, force=True)
-
-        stage = mayaUsdLib.GetPrim(proxyShape).GetStage()
-        active = manager.GetActiveRenderLayer(stage)
-        self.assertIsNotNone(active)
-        self.assertEqual(active.name, 'Beauty')
-        self._verifyDrawn(proxyShape, self._without(*_group('RedGroup')))
-
-        manager.SetActiveRenderLayer(stage, '')
-        self._verifyDrawn(proxyShape, EVERYTHING)
 
     def testInstanceAndWhatIsInsideIt(self):
         '''
@@ -820,6 +465,56 @@ class testVP2RenderDelegateRenderPass(imageUtils.ImageDiffingTestCase):
             self._verifySnapshot('subsets_not_matte.png')
         finally:
             cmds.upAxis(axis='y')
+
+    def testMatteOnCurvesAndPoints(self):
+        '''
+        Matte curves and points are drawn in the matte colour, and as they were
+        once they are no longer matte: in their colour, or in the default one.
+        '''
+        def build(stage):
+            UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+            UsdGeom.Xform.Define(stage, '/World')
+            for index, color in enumerate((None, (1.0, 0.1, 0.1))):
+                x = 6.0 * index
+                curves = UsdGeom.BasisCurves.Define(stage, '/World/Curves_{}'.format(index))
+                curves.CreateTypeAttr(UsdGeom.Tokens.linear)
+                curves.CreateCurveVertexCountsAttr([4])
+                curves.CreatePointsAttr(
+                    [Gf.Vec3f(x + px, py, 0.0)
+                     for px, py in ((0.0, 0.0), (1.0, 3.0), (3.0, 1.0), (4.0, 4.0))])
+                curves.CreateWidthsAttr([0.2])
+                curves.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+
+                points = UsdGeom.Points.Define(stage, '/World/Points_{}'.format(index))
+                points.CreatePointsAttr(
+                    [Gf.Vec3f(x + px, -2.0 - py, 0.0) for px in range(5) for py in range(3)])
+                points.CreateWidthsAttr([0.5])
+                points.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+
+                if color:
+                    curves.CreateDisplayColorAttr([color])
+                    points.CreateDisplayColorAttr([color])
+
+            UsdRender.Pass.Define(stage, PASSES + 'NoFilter')
+            _addPass(stage, 'MatteAll', matte=dict(includes=['/World']))
+
+        proxyShape, stage = self._createProxy(build=build)
+        cmds.viewFit(all=True, fitFactor=0.6)
+
+        with self.subTest(image='curves_points_not_matte'):
+            self._verifySnapshot('curves_points_not_matte.png')
+        self._setActivePass(proxyShape, 'MatteAll')
+        with self.subTest(image='curves_points_matte'):
+            self._verifySnapshot('curves_points_matte.png')
+        self._setActivePass(proxyShape, 'NoFilter')
+        with self.subTest(image='curves_points_not_matte_again'):
+            self._verifySnapshot(
+                'curves_points_not_matte.png', 'curves_points_not_matte_again.png')
+        self._setActivePass(proxyShape, 'MatteAll')
+        self._setActivePass(proxyShape, '')
+        with self.subTest(image='curves_points_not_matte_inactive'):
+            self._verifySnapshot(
+                'curves_points_not_matte.png', 'curves_points_not_matte_inactive.png')
 
 
 if __name__ == '__main__':

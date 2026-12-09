@@ -28,6 +28,12 @@ if (MAYA_APP_VERSION VERSION_GREATER 2022)
         testVP2RenderDelegateMarqueeSelection.py
         testVP2RenderDelegateRenderPass.py
     )
+    # What only Render Setup can do with the render pass a stage previews.
+    if (AdskUsdRenderSetup_FOUND)
+        list(APPEND TEST_SCRIPT_FILES_LAMBERT
+            testVP2RenderDelegateRenderPassRenderSetup.py
+        )
+    endif()
 endif()
 
 if (MAYA_APP_VERSION VERSION_GREATER 2024)
