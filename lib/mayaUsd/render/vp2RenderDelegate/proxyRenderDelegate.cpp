@@ -980,8 +980,8 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
     }
 }
 
-//! \brief  Filter what is drawn by the render pass that is the scene's active render
-//!         description, if it is one of this proxy shape's stage.
+//! \brief  Filter what is drawn by the active render pass, if it is one of this proxy shape's
+//! stage.
 void ProxyRenderDelegate::_UpdateRenderPass()
 {
     // The resolver goes away with the producer, so a new producer, whose filter

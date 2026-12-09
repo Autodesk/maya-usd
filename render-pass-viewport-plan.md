@@ -227,7 +227,8 @@ Optional follow-ups:
   warning if a USD update changes that layout.
 - Each pass or collection change scans every prim, and prune changes destroy and rebuild the
   affected rprims.
-- Without the Render Setup bridge (mayaUsdUI not loaded), nothing is filtered.
+- Without the Render Setup bridge (mayaUsdUI not loaded), nothing is filtered, unless a
+  function is registered some other way (`mayaUsd.lib.setActiveRenderPassFn` in Python).
 - The scene-wide active render description path no longer has any effect on the viewport.
 - Frame-all still includes hidden or pruned prims (bounding boxes come from USD).
 
@@ -255,6 +256,24 @@ Optional follow-ups:
   instances with two hidden, and image comparisons of highlighting, matte, and matte with subsets
   (baselines in `VP2RenderDelegateRenderPassTest/baseline`).
 
+## Changes after the second code review
+- **Curves and points after matte.** `HdVP2BasisCurves` and `HdVP2Points` now drop a
+  `displayColor` or `displayOpacity` the prim no longer has, as `HdVP2Mesh` does: curves and
+  points without a colour of their own stayed green after they stopped being matte. The check is
+  shared (`MayaUsdRPrim::_HasPrimvar`). Geom subsets are not concerned: only meshes draw them.
+- **Python binding of the hook.** `mayaUsd.lib.setActiveRenderPassFn(callable or None)` and
+  `mayaUsd.lib.getActiveRenderPass(stage)` (`lib/mayaUsd/python/wrapActiveRenderPass.cpp`).
+- **Viewport tests without Render Setup.** `testVP2RenderDelegateRenderPass.py` no longer needs
+  `AdskUsdRenderSetup`: it registers the function that tells which pass a stage previews, and
+  registers it again to activate another pass. What is about Render Setup itself (targeted layer,
+  binding while active, a scene saved with an active layer) is in
+  `testVP2RenderDelegateRenderPassRenderSetup.py`, which is only added when Render Setup is found.
+  Both share `test/testUtils/renderPassTestUtils.py`, and the tests of activation run in both.
+- **Producer tests.** `testSceneIndexProducer.cpp` now tests `SetRenderPassCollections` on the
+  Hydra 2 producer: prune and restore, materials restored after a prune, hidden gprims kept
+  invisible, native instances removed ahead of instancing and filtered by their own path, the
+  instance selected after an earlier one is hidden, matte, and switching collections.
+
 ## Verification
 
 Build and run with `mk.sh build` and `mk.sh test --name <test>`.
@@ -265,7 +284,8 @@ Build and run with `mk.sh build` and `mk.sh test --name <test>`.
 - **Viewport (steps 4-5):** `test/lib/mayaUsd/render/vp2RenderDelegate/testVP2RenderDelegateRenderPass.py`,
   query-based like `testMarqueeSkipsExcludedPrimPaths` (hidden prims cannot be marquee-picked),
   registered in `TEST_SCRIPT_FILES_LAMBERT`, driven with `AdskUsdRenderSetup.RenderLayerManager`
-  (create, bind, activate, target, delete). Stage: port the prototype's
+  (create, bind, activate, target, delete) at first, and since the second review with a function
+  the test registers itself (see above). Stage: port the prototype's
   `scripts/renderPassSpikeDemo.py` stage (nine cubes, three groups, five passes), extended with
   includes/excludes-authored collections and a native instance. Cases: each collection applied;
   **each collection cleared again**; **switching directly between two layers**; deactivating;
