@@ -39,17 +39,11 @@ struct HdVP2GaussianSplatSharedData
     //! Number of splats. Zero when there are no usable positions.
     size_t _numSplats { 0 };
 
-    //! Position buffer.
+    //! Position buffer. Null until the first splats, or when it cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _positionsBuffer = nullptr;
 
     //! Color (SH0 rgb) and opacity buffer (float4). Null when it cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _colorOpacityBuffer = nullptr;
-
-    //! Whether the splats are drawn with their colors: they have usable SH coefficients and their
-    //! opacities, scales and orientations are coherent, else they are drawn with the default color.
-    //! An attribute is coherent when it is usable, or not authored (the default then applies). An
-    //! authored attribute that has too few values or an unsupported type is not coherent.
-    bool _hasSplatColors { false };
 
     //! Diagonal of the object-space covariance matrix (float3, xx yy zz). Null when it cannot be
     //! acquired.
@@ -59,6 +53,12 @@ struct HdVP2GaussianSplatSharedData
     //! cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
 
+    //! Whether the splats are drawn with their colors: they have usable SH coefficients and their
+    //! opacities, scales and orientations are coherent, else they are drawn with the default color.
+    //! An attribute is coherent when it is usable, or not authored (the default then applies). An
+    //! authored attribute that has too few values or an unsupported type is not coherent.
+    bool _hasSplatColors { false };
+
     //! Render tag of the Rprim.
     PXR_NS::TfToken _renderTag;
 };
@@ -67,6 +67,11 @@ struct HdVP2GaussianSplatSharedData
     \class  HdVP2GaussianSplat
 
     Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
+
+    One repr owns the draw items: the splat item (0), the bounding box item (1) and the points
+    item (2). The three items are enabled and each one has the VP2 draw mode of the display style
+    it stands for: the splats are drawn when shaded or textured, the points when in wireframe, and
+    the bounding box when in bounding box style. VP2 then chooses the items of each viewport.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
@@ -92,12 +97,33 @@ protected:
 
     void _InitRepr(const PXR_NS::TfToken& reprToken, PXR_NS::HdDirtyBits* dirtyBits) override;
 
+    //! The render tag storage of MayaUsdRPrim: _SyncEndCommon writes the Hydra render tag of the
+    //! Rprim to it on each Sync, and _ShouldEnableItem hides the items when the tag is not drawn.
     PXR_NS::TfToken& _RenderTag() override { return _splatSharedData._renderTag; }
 
 private:
-    void _UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::TfToken& reprToken);
+    //! Indices of the draw items of the repr that owns them.
+    enum DrawItemIndex : size_t
+    {
+        kSplatItem = 0,
+        kBoundingBoxItem = 1,
+        kPointsItem = 2
+    };
 
-    void _UpdateDrawItem(PXR_NS::HdSceneDelegate* sceneDelegate, PXR_NS::HdVP2DrawItem* drawItem);
+    PXR_NS::HdReprSharedPtr _GetOwningRepr() const;
+
+    void _UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate);
+
+    void _UpdateDrawItem(
+        PXR_NS::HdSceneDelegate* sceneDelegate,
+        PXR_NS::HdVP2DrawItem*   drawItem,
+        DrawItemIndex            itemIndex);
+
+    MHWRender::MShaderInstance* _GetItemShader(DrawItemIndex itemIndex) const;
+
+    bool _ShouldEnableItem(const PXR_NS::HdVP2DrawItem* drawItem, DrawItemIndex itemIndex) const;
+
+    MHWRender::MGeometry::DrawMode _GetItemDrawMode(DrawItemIndex itemIndex) const;
 
     size_t _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
 
@@ -110,9 +136,19 @@ private:
 
     MHWRender::MRenderItem* _CreateSplatRenderItem(const MString& name) const;
 
+    MHWRender::MRenderItem* _CreateSplatBoundingBoxRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateSplatPointsRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateMaterialRenderItem(
+        const MString&                  name,
+        MHWRender::MGeometry::Primitive primitive,
+        MHWRender::MShaderInstance*     shader) const;
+
     enum DirtyBits : PXR_NS::HdDirtyBits
     {
-        DirtySelectionHighlight = PXR_NS::MayaUsdRPrim::DirtySelectionHighlight
+        DirtySelectionHighlight = PXR_NS::MayaUsdRPrim::DirtySelectionHighlight,
+        DirtyDisplayLayers = PXR_NS::MayaUsdRPrim::DirtyDisplayLayers
     };
 
     HdVP2GaussianSplatSharedData _splatSharedData;

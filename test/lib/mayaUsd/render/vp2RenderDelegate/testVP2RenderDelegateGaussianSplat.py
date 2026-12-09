@@ -20,6 +20,8 @@ import imageUtils
 import mayaUtils
 
 from maya import cmds
+from maya.api import OpenMaya
+import mayaUsd.lib as mayaUsdLib
 
 from pxr import Gf, UsdGeom, Vt
 
@@ -38,6 +40,10 @@ import unittest
 
 SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
 
+# An extent that contains the splats of _defineRgbRow, and is not much taller than they are: the top
+# and bottom edges of its box are clear of the splats (see _boxEdgePixels).
+BOX_EXTENT = ((-2.2, -1.2, -1.0), (2.2, 1.2, 1.0))
+
 SNAPSHOT_WIDTH = 960
 SNAPSHOT_HEIGHT = 540
 
@@ -55,6 +61,22 @@ STEP = 2
 
 # A pixel is covered when a channel differs from the background by more than this (out of 255).
 COVERED_THRESHOLD = 40
+
+# The size of a point, in pixels, and the size of a point in the snapshots: the width and height,
+# and the number of pixels (a point of 2 pixels covers 2 * 2 pixels, a little more or less when it
+# is not aligned with the pixel grid).
+POINT_SIZE = 2
+DISC_SIZE = (1, 4)
+DISC_PIXELS = (2, 12)
+
+# About how many pixels one unit is at the origin, when the camera is CAMERA_DISTANCE away.
+PIXELS_PER_UNIT = 115
+
+# A connected set of fewer pixels than this is noise, not a disc.
+MIN_DISC_PIXELS = 2
+
+# The radius, in pixels, around the center of a splat where its speckle is measured.
+SPLAT_CENTER_RADIUS = 4
 
 # A pixel is red, green or blue when that channel is above the other two by more than this.
 DOMINANCE = 60
@@ -133,6 +155,43 @@ class Blob(object):
         return self._maxY - self._minY + STEP
 
 
+class Disc(object):
+    """A connected set of covered pixels of a snapshot: its area, bounding box and centroid."""
+
+    def __init__(self):
+        self.count = 0
+        self._sumX = 0
+        self._sumY = 0
+        self._minX = self._minY = float('inf')
+        self._maxX = self._maxY = float('-inf')
+        self.color = None
+
+    def add(self, x, y):
+        self.count += 1
+        self._sumX += x
+        self._sumY += y
+        self._minX = min(self._minX, x)
+        self._maxX = max(self._maxX, x)
+        self._minY = min(self._minY, y)
+        self._maxY = max(self._maxY, y)
+
+    @property
+    def centerX(self):
+        return self._sumX / float(self.count)
+
+    @property
+    def centerY(self):
+        return self._sumY / float(self.count)
+
+    @property
+    def width(self):
+        return self._maxX - self._minX + 1
+
+    @property
+    def height(self):
+        return self._maxY - self._minY + 1
+
+
 def dominantColor(r, g, b):
     if r > g + DOMINANCE and r > b + DOMINANCE:
         return 'red'
@@ -171,9 +230,25 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         cmds.setAttr('persp.translate', 0, 0, CAMERA_DISTANCE, type='float3')
         cmds.setAttr('persp.rotate', 0, 0, 0, type='float3')
         cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, grid=False)
+        panel = mayaUtils.activeModelPanel()
+        self.addCleanup(
+            cmds.modelEditor, panel, edit=True,
+            displayAppearance=cmds.modelEditor(panel, query=True, displayAppearance=True),
+            displayTextures=cmds.modelEditor(panel, query=True, displayTextures=True),
+            wireframeOnShaded=cmds.modelEditor(panel, query=True, wireframeOnShaded=True))
+        self._setDisplayStyle('smoothShaded')
 
         self._snapshotCount = 0
         self._center = (SNAPSHOT_WIDTH // 2, SNAPSHOT_HEIGHT // 2)
+
+    def _setDisplayStyle(self, appearance, textures=False, wireframeOnShaded=False):
+        """
+        Set the display style of the active viewport: its display appearance (wireframe,
+        smoothShaded or boundingBox), textures and wireframe on shaded. The style is restored when
+        the test ends.
+        """
+        cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, displayAppearance=appearance,
+                         displayTextures=textures, wireframeOnShaded=wireframeOnShaded)
 
     # Stage helpers
 
@@ -194,14 +269,14 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             values = [quatType(*q) for q in values]
         self.assertTrue(prim.GetAttribute(attrName).Set(arrayType(values)))
 
-    def _defineSplats(self, stage, half=(), shDegree=0, **inputs):
+    def _defineSplats(self, stage, half=(), shDegree=0, path='/Splat', **inputs):
         """
         Define a splat prim, with the given inputs (see SPLAT_INPUTS). The inputs that are not
         given are not authored. The inputs named in half are authored in half precision. The SH
         degree is authored with the SH coefficients, unless it is None: the schema fallback of 3
         then applies.
         """
-        prim = stage.DefinePrim('/Splat', SPLAT_SCHEMA_NAME)
+        prim = stage.DefinePrim(path, SPLAT_SCHEMA_NAME)
         # The extent contains all the splats of the tests.
         self.assertTrue(prim.GetAttribute('extent').Set(
             Vt.Vec3fArray([Gf.Vec3f(-3, -3, -3), Gf.Vec3f(3, 3, 3)])))
@@ -222,6 +297,20 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             opacities=[1.0] * 3,
             sh=shCoefficients([RED, GREEN, BLUE], shDegree))
 
+    def _setExtent(self, prim, extent):
+        lo, hi = extent
+        self.assertTrue(prim.GetAttribute('extent').Set(Vt.Vec3fArray([Gf.Vec3f(*lo), Gf.Vec3f(*hi)])))
+
+    def _defineColoredSplat(self, stage, path, x, color):
+        """Define a prim with one splat of the given color at x, on the X axis."""
+        return self._defineSplats(
+            stage,
+            path=path,
+            positions=[(x, 0.0, 0.0)],
+            scales=[(0.25, 0.25, 0.25)],
+            opacities=[1.0],
+            sh=shCoefficients([color]))
+
     def _defineEllipses(self, stage, orientations, half=()):
         """
         Define a splat prim with a red splat and a blue splat, which are ellipsoids that are long
@@ -238,6 +327,40 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
 
     # Snapshot helpers
 
+    def _takeSnapshot(self):
+        """Snapshot the view, keep it as the last snapshot and return it."""
+        self._snapshotCount += 1
+        path = os.path.join(
+            os.path.abspath('.'), '%s_%d.png' % (self._testMethodName, self._snapshotCount))
+        # The snapshot sets attributes and options. Keep that out of the undo queue, so that an
+        # undo after a snapshot undoes the last edit of the test and not the snapshot.
+        cmds.undoInfo(stateWithoutFlush=False)
+        try:
+            imageUtils.snapshot(path, width=SNAPSHOT_WIDTH, height=SNAPSHOT_HEIGHT)
+        finally:
+            cmds.undoInfo(stateWithoutFlush=True)
+        image = QtGui.QImage(path)
+        self.assertFalse(image.isNull())
+        self._image = image
+        self._center = (image.width() // 2, image.height() // 2)
+        return image
+
+    def _isCovered(self, image):
+        """
+        A function telling if a pixel of the image is drawn. The background of a snapshot is
+        transparent, and the splats are opaque: the alpha tells them apart even when a splat has
+        the color of the background.
+        """
+        background = image.pixel(0, 0)
+        backgroundAlpha = (background >> 24) & 255
+        backgroundRgb = ((background >> 16) & 255, (background >> 8) & 255, background & 255)
+
+        def isCovered(pixel):
+            rgb = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)
+            return not ((pixel >> 24) & 255 == backgroundAlpha and max(
+                abs(c - b) for c, b in zip(rgb, backgroundRgb)) < COVERED_THRESHOLD)
+        return isCovered
+
     def _snapshotBlobs(self, box=None, step=STEP):
         """
         Snapshot the view and classify the pixels of the box (left, top, right, bottom, by
@@ -245,34 +368,141 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         are in the blob 'all' (the pixels with another alpha or another color than the
         background) and in the blob of their color: 'red', 'green', 'blue' or 'other'.
         """
-        self._snapshotCount += 1
-        path = os.path.join(
-            os.path.abspath('.'), '%s_%d.png' % (self._testMethodName, self._snapshotCount))
-        imageUtils.snapshot(path, width=SNAPSHOT_WIDTH, height=SNAPSHOT_HEIGHT)
-        image = QtGui.QImage(path)
-        self.assertFalse(image.isNull())
-        self._image = image
-        self._center = (image.width() // 2, image.height() // 2)
+        image = self._takeSnapshot()
 
         left, top, right, bottom = box or (
             SIDE_MARGIN, 0, image.width() - SIDE_MARGIN, image.height())
-        # The background of a snapshot is transparent, and the splats are opaque: the alpha
-        # tells them apart even when a splat has the color of the background.
-        background = image.pixel(0, 0)
-        backgroundAlpha = (background >> 24) & 255
-        backgroundRgb = ((background >> 16) & 255, (background >> 8) & 255, background & 255)
+        isCovered = self._isCovered(image)
 
         blobs = dict((name, Blob()) for name in ('all', 'red', 'green', 'blue', 'other'))
         for y in range(top, bottom, step):
             for x in range(left, right, step):
                 pixel = image.pixel(x, y)
-                rgb = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)
-                if (pixel >> 24) & 255 == backgroundAlpha and max(
-                        abs(c - b) for c, b in zip(rgb, backgroundRgb)) < COVERED_THRESHOLD:
+                if not isCovered(pixel):
                     continue
+                rgb = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)
                 blobs['all'].add(x, y)
                 blobs[dominantColor(*rgb)].add(x, y)
         return blobs
+
+    def _snapshotDiscs(self, box=None):
+        """
+        Snapshot the view and return the connected sets of drawn pixels of the box (by default
+        the snapshot without its side margins), from left to right. Each has the rgb color
+        (0 to 255) of its pixel at its centroid. Sets of fewer than MIN_DISC_PIXELS pixels are
+        ignored.
+        """
+        image = self._takeSnapshot()
+
+        left, top, right, bottom = box or (
+            SIDE_MARGIN, 0, image.width() - SIDE_MARGIN, image.height())
+        isCovered = self._isCovered(image)
+
+        covered = set((x, y) for y in range(top, bottom) for x in range(left, right)
+                      if isCovered(image.pixel(x, y)))
+        discs = []
+        while covered:
+            stack = [covered.pop()]
+            disc = Disc()
+            while stack:
+                x, y = stack.pop()
+                disc.add(x, y)
+                for neighbour in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if neighbour in covered:
+                        covered.remove(neighbour)
+                        stack.append(neighbour)
+            if disc.count >= MIN_DISC_PIXELS:
+                pixel = image.pixel(int(round(disc.centerX)), int(round(disc.centerY)))
+                disc.color = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)
+                discs.append(disc)
+        return sorted(discs, key=lambda disc: disc.centerX)
+
+    def _assertDiscs(self, discs, count):
+        """Assert that there are count discs, with the size of a point."""
+        self.assertEqual(len(discs), count, [(d.centerX, d.centerY, d.width, d.height, d.count)
+                                              for d in discs])
+        for disc in discs:
+            self._assertDisc(disc)
+
+    def _assertDisc(self, disc):
+        """Assert that the disc is square, with the size of a point."""
+        info = (disc.centerX, disc.centerY, disc.width, disc.height, disc.count)
+        for size in (disc.width, disc.height):
+            self.assertGreaterEqual(size, DISC_SIZE[0], info)
+            self.assertLessEqual(size, DISC_SIZE[1], info)
+        self.assertLessEqual(abs(disc.width - disc.height), 2, info)
+        self.assertGreaterEqual(disc.count, DISC_PIXELS[0], info)
+        self.assertLessEqual(disc.count, DISC_PIXELS[1], info)
+
+    def _pixelOf(self, x, y):
+        """About the pixel of the snapshot of the point (x, y, 0), with the default camera."""
+        return (SNAPSHOT_WIDTH // 2 + PIXELS_PER_UNIT * x, SNAPSHOT_HEIGHT // 2 - PIXELS_PER_UNIT * y)
+
+    def _assertDiscsAt(self, discs, points, delta=12):
+        """Assert that the discs, from left to right, are at the points (x, y, 0), by x."""
+        self.assertEqual(len(discs), len(points))
+        for disc, point in zip(discs, sorted(points)):
+            expectedX, expectedY = self._pixelOf(point[0], point[1])
+            self.assertAlmostEqual(disc.centerX, expectedX, delta=delta, msg=str(point))
+            self.assertAlmostEqual(disc.centerY, expectedY, delta=delta, msg=str(point))
+
+    def _centerCoverage(self, centers, radius):
+        """
+        The fraction of the pixels of the last snapshot within radius pixels of each center
+        (x, y) that are drawn.
+        """
+        image = self._image
+        isCovered = self._isCovered(image)
+        fractions = []
+        for cx, cy in centers:
+            pixels = [image.pixel(cx + dx, cy + dy)
+                      for dx in range(-radius, radius + 1)
+                      for dy in range(-radius, radius + 1)
+                      if dx * dx + dy * dy <= radius ** 2]
+            fractions.append(sum(1 for p in pixels if isCovered(p)) / float(len(pixels)))
+        return fractions
+
+    def _boxEdgePixels(self):
+        """
+        The number of drawn pixels in the strips above and below the splats of _defineRgbRow, where
+        the top and bottom edges of the box of BOX_EXTENT are: it is zero without the box.
+        """
+        cy = SNAPSHOT_HEIGHT // 2
+        top = self._snapshotBlobs(
+            box=(SIDE_MARGIN, cy - 180, SNAPSHOT_WIDTH - SIDE_MARGIN, cy - 105), step=1)
+        bottom = self._snapshotBlobs(
+            box=(SIDE_MARGIN, cy + 105, SNAPSHOT_WIDTH - SIDE_MARGIN, cy + 180), step=1)
+        return top['all'].count + bottom['all'].count
+
+    def _assertSplatsOnly(self):
+        """Assert the splats of _defineRgbRow are drawn, and not the box of BOX_EXTENT."""
+        self._assertRgbRow(self._snapshotBlobs())
+        edges = self._boxEdgePixels()
+        self.assertEqual(edges, 0, 'box pixels %d' % edges)
+
+    def _assertBoxOnly(self):
+        """Assert the box of BOX_EXTENT is drawn, and not the splats of _defineRgbRow."""
+        blobs = self._snapshotBlobs()
+        for name in ('red', 'green', 'blue'):
+            self.assertEqual(blobs[name].count, 0, '%s pixels %d' % (name, blobs[name].count))
+        edges = self._boxEdgePixels()
+        self.assertGreater(edges, 100, 'box pixels %d' % edges)
+
+    def _assertDiscsOnly(self):
+        """
+        Assert the three discs of _defineRgbRow are drawn, in the default particle color, and
+        neither the splats nor the box of BOX_EXTENT.
+        """
+        discs = self._snapshotDiscs()
+        self._assertDiscs(discs, 3)
+        self._assertDiscsAt(discs, [(-1.5, 0), (0, 0), (1.5, 0)])
+        expected = self._particleColor()
+        for disc in discs:
+            for channel, (a, e) in enumerate(zip(disc.color, expected)):
+                self.assertAlmostEqual(a, e * 255, delta=25, msg='channel %d of %s, expected %s' % (
+                    channel, disc.color, expected))
+        edges = self._boxEdgePixels()
+        self.assertEqual(edges, 0, 'box pixels %d' % edges)
 
     def _centerColor(self):
         """The rgb color (0 to 255) of the center pixel of the last snapshot."""
@@ -545,14 +775,14 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
 
         self._assertEllipses(self._snapshotBlobs(), vertical=True)
 
-    def _assertDefaultColor(self, blobs):
+    def _assertDefaultColor(self, blobs, minPixels=2000):
         """
-        Assert that the splats are drawn with the particle color: the data is not coherent, so
-        the colors of the splats are not used.
+        Assert that the splats (or the points, with a smaller minPixels) are drawn with the
+        particle color: the data is not coherent, so the colors of the splats are not used.
         """
         for name in ('red', 'green', 'blue'):
             self.assertEqual(blobs[name].count, 0, '%s pixels %d' % (name, blobs[name].count))
-        self.assertGreater(blobs['all'].count, 2000)
+        self.assertGreater(blobs['all'].count, minPixels)
         # The splats are not at the center of the view, so the color is classified.
         self.assertGreater(blobs['other'].count, 0.9 * blobs['all'].count)
 
@@ -800,6 +1030,240 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self.assertLess(green.centerY, red.centerY - 100)
         self.assertLess(green.height, 40)
         self.assertLess(blobs['other'].count, 0.1 * blobs['all'].count)
+
+    # Display style tests
+
+    def test_TP_39_splats_follow_the_viewport(self):
+        """
+        A splat prim follows the viewport: in a shaded viewport it draws its splats, and no
+        bounding box.
+        """
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+
+        self._assertSplatsOnly()
+
+    # Points helpers
+
+    def _definePoints(self, stage, path='/Splat', **inputs):
+        """
+        Define a splat prim with the given inputs, with a SH degree of 0 for the colors. The scales and the opacities default to values that draw the splats.
+        """
+        count = len(inputs['positions'])
+        inputs.setdefault('scales', [(0.25, 0.25, 0.25)] * count)
+        inputs.setdefault('opacities', [1.0] * count)
+        return self._defineSplats(stage, path=path, **inputs)
+
+    # Bounding box fallback tests
+
+    def _defineBoxWithoutExtent(self, stage):
+        """
+        Define the splat prim of _defineRgbRow with no authored extent, in a viewport with the
+        bounding box display style.
+        """
+        prim = self._defineRgbRow(stage)
+        self.assertTrue(prim.GetAttribute('extent').Clear())
+        self.assertFalse(prim.GetAttribute('extent').HasAuthoredValue())
+        self._setDisplayStyle('boundingBox')
+        return prim
+
+    def test_TP_15_no_extent_draws_a_unit_box_at_the_local_origin(self):
+        """Without an extent the box is 1 by 1 by 1, centered on the local origin of the prim."""
+        stage = self._createStage()
+        self._defineBoxWithoutExtent(stage)
+
+        box = self._snapshotBlobs(step=1)['all']
+
+        # One unit is about 115 pixels at the origin, and the front face of the box is a bit
+        # closer to the camera.
+        self.assertGreater(box.count, 100)
+        self.assertGreater(box.width, 100)
+        self.assertLess(box.width, 150)
+        self.assertGreater(box.height, 100)
+        self.assertLess(box.height, 150)
+        self.assertAlmostEqual(box.centerX, self._center[0], delta=12)
+        self.assertAlmostEqual(box.centerY, self._center[1], delta=12)
+
+    def test_TP_16_no_extent_warning_is_not_repeated_per_frame(self):
+        """The missing extent warning names the prim, and redraws do not repeat it."""
+        # Write out the warnings of earlier tests first, so they are not counted.
+        mayaUsdLib.DiagnosticDelegate.Flush()
+        messages = []
+
+        def onOutput(message, messageType, clientData):
+            messages.append(message)
+
+        callbackId = OpenMaya.MCommandMessage.addCommandOutputCallback(onOutput)
+        self.addCleanup(OpenMaya.MMessage.removeCallback, callbackId)
+
+        stage = self._createStage()
+        self._defineBoxWithoutExtent(stage)
+
+        def warningCount():
+            # The diagnostic delegate batches the Tf warnings and writes them on idle: flush them.
+            mayaUsdLib.DiagnosticDelegate.Flush()
+            return len([m for m in messages if '/Splat' in m and 'extent' in m])
+
+        self._snapshotBlobs()
+        count = warningCount()
+        self.assertGreaterEqual(count, 1, messages)
+
+        # Many redraws, and moving the prim, do not repeat it: it is logged when the item is
+        # updated, not once per frame.
+        for _ in range(10):
+            cmds.refresh(force=True)
+        UsdGeom.Xformable(stage.GetPrimAtPath('/Splat')).AddTranslateOp().Set(Gf.Vec3d(0.5, 0.0, 0.0))
+        for _ in range(10):
+            cmds.refresh(force=True)
+        self.assertEqual(warningCount(), count, messages)
+
+    # Display-layer override tests
+
+    def _addToDisplayLayer(self, prim):
+        """Put the prim in a new display layer, and return the name of the layer."""
+        cmds.select(clear=True)
+        proxyShape = cmds.ls(type='mayaUsdProxyShapeBase', long=True)[0]
+        layer = cmds.createDisplayLayer(name='splatLayer', empty=True, noRecurse=True)
+        selection = OpenMaya.MSelectionList()
+        selection.add(layer)
+        displayLayer = OpenMaya.MFnDisplayLayer(selection.getDependNode(0))
+        displayLayer.add('%s,%s' % (proxyShape, prim.GetPath()))
+        return layer
+
+    def _setupSplatsAndBox(self):
+        """Return the prim of _defineRgbRow and the display layer holding it."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+        return prim, self._addToDisplayLayer(prim)
+
+    def test_TP_17_bounding_box_override_draws_only_the_box(self):
+        """A display layer with the bounding box level of detail draws only the box."""
+        prim, layer = self._setupSplatsAndBox()
+        self._assertSplatsOnly()
+
+        cmds.setAttr('%s.levelOfDetail' % layer, 1)
+        self._assertBoxOnly()
+
+    def test_TP_18_wireframe_override_draws_only_the_points(self):
+        """
+        A display layer with shading off (wireframe override) draws only the points in a shaded
+        viewport, neither the splats nor the box.
+        """
+        prim, layer = self._setupSplatsAndBox()
+        self._assertSplatsOnly()
+
+        cmds.setAttr('%s.shading' % layer, False)
+        self._assertDiscsOnly()
+
+    # Display styles
+
+    def test_TP_41_follow_viewport_shaded_and_textured_draw_only_splats(self):
+        """In smooth shaded and textured viewports the splats are drawn, not the discs or box."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+
+        self._setDisplayStyle('smoothShaded', textures=False)
+        self._assertSplatsOnly()
+
+        self._setDisplayStyle('smoothShaded', textures=True)
+        self._assertSplatsOnly()
+
+    def test_TP_42_follow_viewport_wireframe_draws_default_color_discs(self):
+        """
+        In a wireframe viewport a disc is drawn per splat, in the default particle color even
+        though the splats have colors, and no splat nor box.
+        """
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+
+        # A prim already synced in a shaded viewport draws its points when the viewport switches.
+        self._setDisplayStyle('smoothShaded')
+        self._assertSplatsOnly()
+
+        self._setDisplayStyle('wireframe')
+        self._assertDiscsOnly()
+
+    def test_TP_43_follow_viewport_bounding_box_style_draws_only_the_box(self):
+        """In a viewport with the bounding box display style only the box is drawn."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+
+        self._setDisplayStyle('boundingBox')
+        self._assertBoxOnly()
+
+    def test_TP_44_follow_viewport_wireframe_on_shaded_draws_splats_and_discs(self):
+        """
+        With wireframe on shaded the splats are drawn, and the discs over them: with half opaque
+        splats the center of each splat is solid, and it is not when the discs are not drawn.
+        """
+        stage = self._createStage()
+        xs = (-1.5, 0.0, 1.5)
+        self._definePoints(
+            stage,
+            positions=[(x, 0.0, 0.0) for x in xs],
+            opacities=[0.5] * 3,
+            sh=shCoefficients([RED, GREEN, BLUE]))
+
+        # The centers of the discs, as measured in a wireframe viewport.
+        self._setDisplayStyle('wireframe')
+        centers = [(int(round(d.centerX)), int(round(d.centerY))) for d in self._snapshotDiscs()]
+        self.assertEqual(len(centers), 3)
+
+        self._setDisplayStyle('smoothShaded')
+        splats = self._snapshotBlobs(step=1)['all']
+        for fraction in self._centerCoverage(centers, SPLAT_CENTER_RADIUS):
+            self.assertLess(fraction, 0.9)
+
+        self._setDisplayStyle('smoothShaded', wireframeOnShaded=True)
+        both = self._snapshotBlobs(step=1)['all']
+        # A point is only a few pixels: its center pixel is the one that is solid.
+        for fraction in self._centerCoverage(centers, 0):
+            self.assertEqual(fraction, 1.0)
+        self.assertAlmostEqual(both.count, splats.count, delta=0.1 * splats.count)
+
+    def test_TP_45_follow_viewport_shading_off_layer_draws_discs_and_no_splats(self):
+        """
+        A display layer with shading off draws the discs in a shaded viewport, and no splats. The
+        splats are drawn again, and not the discs, when the override ends.
+        """
+        prim, layer = self._setupSplatsAndBox()
+        self._assertSplatsOnly()
+
+        cmds.setAttr('%s.shading' % layer, False)
+        self._assertDiscsOnly()
+
+        cmds.setAttr('%s.shading' % layer, True)
+        self._assertSplatsOnly()
+
+    def test_TP_46_follow_viewport_bounding_box_layer_draws_only_the_box(self):
+        """A display layer with the bounding box level of detail draws only the box."""
+        prim, layer = self._setupSplatsAndBox()
+        self._assertSplatsOnly()
+
+        cmds.setAttr('%s.levelOfDetail' % layer, 1)
+        self._assertBoxOnly()
+
+        cmds.setAttr('%s.levelOfDetail' % layer, 0)
+        self._assertSplatsOnly()
+
+    def test_TP_48_follow_viewport_discs_follow_the_edited_positions(self):
+        """In a wireframe viewport the discs move to the new positions of the splats."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setDisplayStyle('wireframe')
+        self._assertDiscsAt(self._snapshotDiscs(), [(-1.5, 0), (0, 0), (1.5, 0)])
+
+        moved = [(-1.0, 0.8, 0.0), (0.3, -0.7, 0.0), (1.2, 0.5, 0.0)]
+        self._setSplatInput(prim, 'positions', moved)
+
+        discs = self._snapshotDiscs()
+        self._assertDiscs(discs, 3)
+        self._assertDiscsAt(discs, moved)
 
 
 if __name__ == '__main__':
