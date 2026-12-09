@@ -19,7 +19,6 @@
 #include <usdUfe/base/api.h>
 #include <usdUfe/ufe/UfeVersionCompat.h>
 #include <usdUfe/ufe/UsdSceneItem.h>
-#include <usdUfe/undo/UsdUndoableItem.h>
 
 #include <ufe/path.h>
 #include <ufe/selection.h>
@@ -33,6 +32,10 @@
 namespace USDUFE_NS_DEF {
 
 //! \brief Duplicate a selection, each item next to itself under its own parent.
+//!
+//! The sub-commands are held in a Ufe::CompositeUndoableCommand rather than derived from it:
+//! Ufe::SelectionUndoableCommand and Ufe::CompositeUndoableCommand both derive non-virtually
+//! from Ufe::UndoableCommand.
 class USDUFE_PUBLIC UsdUndoDuplicateSiblingSelectionCommand : public Ufe::SelectionUndoableCommand
 {
 public:
@@ -59,20 +62,20 @@ private:
     // Transient list of items to duplicate. Needed by execute.
     std::vector<UsdSceneItem::Ptr> _sourceItems;
 
-    // Connection and relationship fixups, the item commands hold the duplicate edits.
-    UsdUndoableItem _undoableItem;
-    const bool      _copyExternalInputs;
+    const bool _copyExternalInputs;
 
     using CommandMap = std::unordered_map<Ufe::Path, Ufe::SceneItemResultUndoableCommand::Ptr>;
     CommandMap _perItemCommands;
 
-    // Item commands in execution order, to undo them in reverse order.
-    std::vector<Ufe::SceneItemResultUndoableCommand::Ptr> _executedCommands;
+    // The item duplicate commands, followed by the connection and relationship fixups.
+    std::shared_ptr<Ufe::CompositeUndoableCommand> _cmds;
 
     // Fixup data:
     using DuplicatePathsMap = std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>;
     using DuplicatesMap = std::unordered_map<Ufe::Path, DuplicatePathsMap>;
     DuplicatesMap _duplicatesMap;
+
+    void fixupDuplicates();
 
     bool updateSdfPathVector(
         PXR_NS::SdfPathVector&               pathVec,

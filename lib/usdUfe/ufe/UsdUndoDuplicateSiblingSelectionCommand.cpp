@@ -15,8 +15,8 @@
 //
 #include "UsdUndoDuplicateSiblingSelectionCommand.h"
 
+#include <usdUfe/ufe/UsdUndoableCommand.h>
 #include <usdUfe/ufe/Utils.h>
-#include <usdUfe/undo/UsdUndoBlock.h>
 #include <usdUfe/utils/usdUtils.h>
 
 #include <pxr/base/tf/token.h>
@@ -62,6 +62,7 @@ UsdUndoDuplicateSiblingSelectionCommand::UsdUndoDuplicateSiblingSelectionCommand
     const Ufe::ValueDictionary& duplicateOptions)
     : Ufe::SelectionUndoableCommand()
     , _copyExternalInputs(shouldConnectExternalInputs(duplicateOptions))
+    , _cmds(std::make_shared<Ufe::CompositeUndoableCommand>())
 {
     _sourceItems.reserve(selection.size());
     for (auto&& item : selection) {
@@ -93,7 +94,6 @@ UsdUndoDuplicateSiblingSelectionCommand::Ptr UsdUndoDuplicateSiblingSelectionCom
 
 void UsdUndoDuplicateSiblingSelectionCommand::execute()
 {
-    // Item commands record their own edits, only the fixups below go in _undoableItem.
     for (auto&& usdItem : _sourceItems) {
         // Need to create and execute. If we create all before executing any, then the collision
         // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
@@ -103,10 +103,10 @@ void UsdUndoDuplicateSiblingSelectionCommand::execute()
             continue;
         }
         duplicateCmd->execute();
+        _cmds->append(duplicateCmd);
 
         // Currently unordered_map since we need to streamline the targetItem override.
         _perItemCommands[usdItem->path()] = duplicateCmd;
-        _executedCommands.push_back(duplicateCmd);
 
         // Fixups only apply to a USD duplicate.
         auto dstItem = downcast(duplicateCmd->sceneItem());
@@ -131,8 +131,19 @@ void UsdUndoDuplicateSiblingSelectionCommand::execute()
     // We no longer require the source selection:
     _sourceItems.clear();
 
-    UsdUndoBlock undoBlock(&_undoableItem);
+    if (_duplicatesMap.empty()) {
+        return;
+    }
 
+    // Recorded in their own command, so they are undone before the item duplicates.
+    auto fixupsCmd = std::make_shared<UsdFunctionUndoableCommand<Ufe::UndoableCommand>>(
+        [this]() { fixupDuplicates(); });
+    fixupsCmd->execute();
+    _cmds->append(fixupsCmd);
+}
+
+void UsdUndoDuplicateSiblingSelectionCommand::fixupDuplicates()
+{
     // Fixups were grouped by stage.
     for (const auto& stageData : _duplicatesMap) {
         PXR_NS::UsdStageWeakPtr stage(getStage(stageData.first));
@@ -252,20 +263,8 @@ bool UsdUndoDuplicateSiblingSelectionCommand::updateSdfPathVector(
     return hasChanged;
 }
 
-void UsdUndoDuplicateSiblingSelectionCommand::undo()
-{
-    _undoableItem.undo();
-    for (auto it = _executedCommands.rbegin(); it != _executedCommands.rend(); ++it) {
-        (*it)->undo();
-    }
-}
+void UsdUndoDuplicateSiblingSelectionCommand::undo() { _cmds->undo(); }
 
-void UsdUndoDuplicateSiblingSelectionCommand::redo()
-{
-    for (const auto& cmd : _executedCommands) {
-        cmd->redo();
-    }
-    _undoableItem.redo();
-}
+void UsdUndoDuplicateSiblingSelectionCommand::redo() { _cmds->redo(); }
 
 } // namespace USDUFE_NS_DEF
