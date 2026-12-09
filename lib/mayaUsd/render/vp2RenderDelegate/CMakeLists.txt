@@ -20,6 +20,7 @@ target_sources(${PROJECT_NAME}
         renderDelegate.cpp
         renderParam.cpp
         sampler.cpp
+        selectionProfiler.cpp
         shader.cpp
         tokens.cpp
         usdImagingDelegateProducer.cpp
