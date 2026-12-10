@@ -38,9 +38,6 @@
 #include <pxr/base/tf/weakPtr.h>
 #include <pxr/usd/sdf/path.h>
 
-#include <ufe/path.h>
-#include <ufe/pathString.h>
-
 #include <AdskUsdRenderSetup/RenderSetupUtils.h>
 
 #include <algorithm>
@@ -56,13 +53,21 @@
 #include <maya/MGlobal.h>
 #include <maya/MItDag.h>
 #include <maya/MQtUtil.h>
+#include <maya/MString.h>
 #include <maya/MStringArray.h>
 #include <maya/MTime.h>
+#include <ufe/globalSelection.h>
+#include <ufe/hierarchy.h>
+#include <ufe/path.h>
 #include <ufe/pathComponent.h>
+#include <ufe/pathString.h>
 #include <ufe/sceneItemOps.h>
+#include <ufe/selection.h>
+#include <ufe/selectionUndoableCommands.h>
 #include <ufe/undoableCommandMgr.h>
 
 #include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -425,6 +430,48 @@ std::vector<std::string> MayaRenderSetupHost::renderingColorSpaces() const
         result.emplace_back(name.asChar());
     }
     return result;
+}
+
+std::vector<std::string> MayaRenderSetupHost::selectionAsText() const
+{
+    // The UFE selection carries the USD items; the DAG selection would not.
+    MStringArray selection;
+    MGlobal::executeCommand("ls -selection -ufe -long", selection);
+    std::vector<std::string> result;
+    result.reserve(selection.length());
+    for (const MString& path : selection) {
+        result.emplace_back(path.asChar());
+    }
+    return result;
+}
+
+bool MayaRenderSetupHost::setSelectionFromText(const std::vector<std::string>& paths)
+{
+    Ufe::Selection selection;
+    for (const std::string& text : paths) {
+        try {
+            if (auto item = Ufe::Hierarchy::createItem(Ufe::PathString::path(text))) {
+                selection.append(item);
+            }
+        } catch (const std::exception&) {
+            // A path that fails to parse or resolve is skipped.
+        }
+    }
+    if (selection.empty()) {
+        return false;
+    }
+    const Ufe::GlobalSelection::Ptr& globalSelection = Ufe::GlobalSelection::get();
+    if (!globalSelection) {
+        return false;
+    }
+    Ufe::UndoableCommandMgr::instance().executeCmd(
+        std::make_shared<Ufe::SelectionReplaceWith>(globalSelection, selection));
+    return true;
+}
+
+std::string MayaRenderSetupHost::stagePath(const PXR_NS::UsdStageRefPtr& stage) const
+{
+    return Ufe::PathString::string(UsdUfe::stagePath(stage));
 }
 
 } // namespace MayaUsdRenderSetup

@@ -60,12 +60,10 @@ using RenderSetupTest::redo;
 using RenderSetupTest::undo;
 using RenderSetupTest::undoName;
 
-#ifdef MAYA_HAS_USD_SETTINGS_NODES
 std::string stagePathString(const UsdStageRefPtr& stage)
 {
     return Ufe::PathString::string(MayaUsd::ufe::stagePath(stage));
 }
-#endif
 
 using ExternalCameras = std::vector<AdskUsdRenderSetup::ExternalCamera>;
 
@@ -487,4 +485,66 @@ TEST_F(MayaRenderSetupHostTest, RenderingColorSpacesIncludeTheCurrentRenderingSp
 
     const std::vector<std::string> spaces = host.renderingColorSpaces();
     EXPECT_NE(std::find(spaces.begin(), spaces.end(), renderingSpace), spaces.end());
+}
+
+TEST_F(MayaRenderSetupHostTest, SelectionIsUndoable)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage();
+    ASSERT_TRUE(stage);
+    stage->DefinePrim(SdfPath("/Cube"), kCubeType);
+    const std::string stagePath = stagePathString(stage);
+    ASSERT_FALSE(stagePath.empty());
+    EXPECT_EQ(host.stagePath(stage), stagePathString(stage));
+
+    MGlobal::executeCommand("select -replace persp");
+    flushUndo();
+    const std::vector<std::string> initial { "|persp" };
+    ASSERT_EQ(host.selectionAsText(), initial);
+
+    const std::vector<std::string> cube { stagePath + ",/Cube" };
+    ASSERT_TRUE(host.setSelectionFromText(cube));
+    EXPECT_EQ(host.selectionAsText(), cube);
+
+    undo();
+    EXPECT_EQ(host.selectionAsText(), initial);
+
+    redo();
+    EXPECT_EQ(host.selectionAsText(), cube);
+}
+
+TEST_F(MayaRenderSetupHostTest, SetSelectionWithoutUsablePathsFails)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage();
+    ASSERT_TRUE(stage);
+    stage->DefinePrim(SdfPath("/Cube"), kCubeType);
+    const std::string stagePath = stagePathString(stage);
+    ASSERT_FALSE(stagePath.empty());
+
+    const std::vector<std::string> cube { stagePath + ",/Cube" };
+    ASSERT_TRUE(host.setSelectionFromText(cube));
+    EXPECT_FALSE(host.setSelectionFromText({}));
+    EXPECT_EQ(host.selectionAsText(), cube);
+    for (const std::string& path :
+         { std::string("bad\"path"), stagePath + ",/Cube\\", stagePath + ",/Missing" }) {
+        EXPECT_FALSE(host.setSelectionFromText({ path })) << path;
+        EXPECT_EQ(host.selectionAsText(), cube) << path;
+    }
+}
+
+TEST_F(MayaRenderSetupHostTest, SelectionSkipsUnresolvablePaths)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage();
+    ASSERT_TRUE(stage);
+    stage->DefinePrim(SdfPath("/Cube"), kCubeType);
+    const std::string stagePath = stagePathString(stage);
+    ASSERT_FALSE(stagePath.empty());
+
+    ASSERT_TRUE(host.setSelectionFromText({ stagePath + ",/Cube", stagePath + ",/Missing" }));
+    EXPECT_EQ(host.selectionAsText(), (std::vector<std::string> { stagePath + ",/Cube" }));
+}
+
+TEST_F(MayaRenderSetupHostTest, StagePathIsEmptyForStageWithoutProxyShape)
+{
+    EXPECT_TRUE(host.stagePath(UsdStage::CreateInMemory()).empty());
+    EXPECT_TRUE(host.stagePath(UsdStageRefPtr()).empty());
 }

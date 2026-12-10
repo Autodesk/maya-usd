@@ -140,6 +140,18 @@ public:
     //!         preferences, in display order.
     std::vector<std::string> renderingColorSpaces() const override;
 
+    //! \return The UFE selection as long path strings, as `ls -selection -ufe -long` reports it.
+    std::vector<std::string> selectionAsText() const override;
+
+    //! Replaces the UFE global selection with the entries in \p paths that
+    //! resolve, as one undoable step.
+    //! \return true when at least one path resolved; false otherwise.
+    bool setSelectionFromText(const std::vector<std::string>& paths) override;
+
+    //! \return The UFE path string of \p stage's gateway node, or empty when Maya does not own the
+    //!         stage.
+    std::string stagePath(const PXR_NS::UsdStageRefPtr& stage) const override;
+
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
 private:
     mutable StageCameraCache _cameraCache;
