@@ -33,6 +33,7 @@
 #include <pxr/imaging/hd/repr.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usdVol/tokens.h>
 
 #include <maya/MColor.h>
@@ -45,9 +46,42 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace MAYAUSD_NS_DEF {
+
+namespace {
+
+//! SH degree of a prim whose authored degree has an unsupported type or is out of range.
+constexpr short kInvalidSHDegree = -1;
+
+} // namespace
+
+/*! \brief  The arrays fetched by one Sync.
+
+    It lives on the stack of Sync: nothing may keep it, or any of its arrays, after Sync returns.
+*/
+struct HdVP2GaussianSplatUpdateData
+{
+    PXR_NS::VtValue _positions;
+    PXR_NS::VtValue _coeffs;
+    PXR_NS::VtValue _opacities;
+    PXR_NS::VtValue _scales;
+    PXR_NS::VtValue _orientations;
+
+    //! SH degree of the splats: the authored one, or the schema fallback when it is not authored.
+    //! It is never inferred from the number of coefficients. kInvalidSHDegree when the authored one
+    //! has an unsupported type or is out of range.
+    short _shDegree { kInvalidSHDegree };
+
+    //! Number of SH coefficients of each splat, (degree + 1)^2. Zero when the degree is out of
+    //! range or has an unsupported type.
+    size_t _shStride { 0 };
+
+    //! Number of splats, from the positions. Zero when there are no usable positions.
+    size_t NumSplats() const { return _positions.GetArraySize(); }
+};
 
 namespace {
 
@@ -67,6 +101,9 @@ const MString kDiffuseColorOpacityStr("diffuseColorOpacity");
 const MString kSplatCovarianceBottomLeftStr("splatCovarianceBottomLeft");
 const MString kSplatCovarianceDiagonalStr("splatCovarianceDiagonal");
 
+//! customData keys of the splat prims.
+const PXR_NS::TfToken kDrawModeKey("AdskMayaGSplats:drawMode");
+
 //! Every display style but the bounding box, same as the one of the wireframe display layer
 //! override in mayaPrimCommon.cpp.
 constexpr auto kDrawModeAllButBBox = static_cast<MHWRender::MGeometry::DrawMode>(
@@ -77,6 +114,46 @@ constexpr auto kDrawModeAllButBBox = static_cast<MHWRender::MGeometry::DrawMode>
 //! back.
 constexpr auto kDrawModeSelectionHighlight = static_cast<MHWRender::MGeometry::DrawMode>(
     MHWRender::MGeometry::kAll | MHWRender::MGeometry::kSelectionHighlighting);
+
+bool _ShouldShowPoints(HdVP2GaussianSplatDrawMode mode)
+{
+    return mode == HdVP2GaussianSplatDrawMode::kFollowViewport
+        || mode == HdVP2GaussianSplatDrawMode::kPoints
+        || mode == HdVP2GaussianSplatDrawMode::kSplatsAndPoints;
+}
+
+/*! \brief  Read a string customData value of a prim.
+
+    \return an empty string when the key is missing or does not hold a string.
+ */
+std::string _ReadCustomDataString(const PXR_NS::UsdPrim& prim, const PXR_NS::TfToken& key)
+{
+    if (prim) {
+        const PXR_NS::VtValue value = prim.GetCustomDataByKey(key);
+        if (value.IsHolding<std::string>()) {
+            return value.UncheckedGet<std::string>();
+        }
+    }
+    return std::string();
+}
+
+/*! \brief  Read the draw mode of a prim from its customData, following the viewport when missing
+            or unknown.
+ */
+HdVP2GaussianSplatDrawMode _ReadDrawMode(const PXR_NS::UsdPrim& prim)
+{
+    const std::string mode = _ReadCustomDataString(prim, kDrawModeKey);
+    if (mode == "splats") {
+        return HdVP2GaussianSplatDrawMode::kSplats;
+    } else if (mode == "points") {
+        return HdVP2GaussianSplatDrawMode::kPoints;
+    } else if (mode == "splatsAndPoints") {
+        return HdVP2GaussianSplatDrawMode::kSplatsAndPoints;
+    } else if (mode == "boundingBox") {
+        return HdVP2GaussianSplatDrawMode::kBoundingBox;
+    }
+    return HdVP2GaussianSplatDrawMode::kFollowViewport;
+}
 
 /*! \brief  Acquire numSplats values of a buffer for writing, creating it if needed.
 
@@ -99,7 +176,7 @@ float* _AcquireFloatStream(
 void _WarnUnsupportedType(const PXR_NS::SdfPath& id, const PXR_NS::TfToken& name)
 {
     TF_WARN(
-        "Gaussian splat %s: %s has an unsupported type, using the default.",
+        "Gaussian splat %s: %s has an unsupported type: drawn as a bounding box.",
         id.GetText(),
         name.GetText());
 }
@@ -111,67 +188,158 @@ void _WarnTooFewValues(
     size_t                 expected)
 {
     TF_WARN(
-        "Gaussian splat %s: %s has %zu values, %zu expected, using the default.",
+        "Gaussian splat %s: %s has %zu values, %zu expected: drawn as a bounding box.",
         id.GetText(),
         name.GetText(),
         size,
         expected);
 }
 
-/*! \brief  Read the SH degree of the splats: the authored one, or the schema fallback when it is
-            not authored or has an unsupported type.
+/*! \brief  Read the SH degree of the splats, the schema fallback when it is not authored.
 
-    \return -1 when the degree is out of range.
+    The schema declares an int, but nothing enforces it on the authored value, so the type and the
+    range are checked here.
+
+    \return kInvalidSHDegree, with a warning, when the authored degree has an unsupported type or
+            is not in [0, kMaxSHDegree].
 */
 short _ReadSHDegree(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::SdfPath& id)
 {
     const PXR_NS::TfToken& name = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsDegree;
     const PXR_NS::VtValue  value = sceneDelegate->Get(id, name);
-
-    int degree = kDefaultSHDegree;
-    if (value.IsHolding<int>()) {
-        degree = value.UncheckedGet<int>();
-    } else if (!value.IsEmpty()) {
-        _WarnUnsupportedType(id, name);
+    if (value.IsEmpty()) {
+        return kDefaultSHDegree;
     }
-
+    if (!value.IsHolding<int>()) {
+        _WarnUnsupportedType(id, name);
+        return kInvalidSHDegree;
+    }
+    const int degree = value.UncheckedGet<int>();
     if (degree < 0 || degree > kMaxSHDegree) {
         TF_WARN(
-            "Gaussian splat %s: %s is %d, it must be in [0, %d].",
+            "Gaussian splat %s: %s is %d, it must be in [0, %d]: drawn as a bounding box.",
             id.GetText(),
             name.GetText(),
             degree,
             kMaxSHDegree);
-        return -1;
+        return kInvalidSHDegree;
     }
     return static_cast<short>(degree);
 }
 
-/*! \brief  Read the SH coefficients of the splats, shStride per splat.
+/*! \brief  Check an attribute that holds one value per splat, in either precision.
 
-    \return an empty value when the coefficients are not usable: too few values or an unsupported
-            type, which are warned about.
+    \return false, with a warning, when it has an unsupported type or fewer values than expected.
+            A missing attribute is valid.
 */
-PXR_NS::VtValue _ReadSHCoefficients(
-    PXR_NS::HdSceneDelegate* sceneDelegate,
-    const PXR_NS::SdfPath&   id,
-    size_t                   numSplats,
-    size_t                   shStride)
+template <class FloatArray, class HalfArray>
+bool _CheckSplatAttribute(
+    const PXR_NS::VtValue& value,
+    const PXR_NS::SdfPath& id,
+    const PXR_NS::TfToken& name,
+    size_t                 expected)
 {
-    const PXR_NS::TfToken& name = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients;
-    PXR_NS::VtValue        coeffs = sceneDelegate->Get(id, name);
-    if (coeffs.IsEmpty()) {
-        return coeffs;
+    if (value.IsEmpty()) {
+        return true;
     }
-    if (coeffs.GetArraySize() < numSplats * shStride) {
-        _WarnTooFewValues(id, name, coeffs.GetArraySize(), numSplats * shStride);
-        return PXR_NS::VtValue();
-    }
-    if (!coeffs.IsHolding<PXR_NS::VtVec3fArray>() && !coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
+    if (!value.IsHolding<FloatArray>() && !value.IsHolding<HalfArray>()) {
         _WarnUnsupportedType(id, name);
-        return PXR_NS::VtValue();
+        return false;
     }
-    return coeffs;
+    if (value.GetArraySize() < expected) {
+        _WarnTooFewValues(id, name, value.GetArraySize(), expected);
+        return false;
+    }
+    return true;
+}
+
+/*! \brief  Check that the splats can be drawn, warning about every problem found.
+
+    The SH degree must be an int in [0, 3], or not authored. The SH coefficients must be authored,
+    with (degree + 1)^2 values per splat. The opacities, scales and orientations may be missing,
+    their defaults then apply, but when authored they must have a value per splat. Extra values
+    are ignored.
+
+    \return true when the data is valid, or when there are no splats.
+*/
+bool _ValidateSplatData(const HdVP2GaussianSplatUpdateData& data, const PXR_NS::SdfPath& id)
+{
+    const size_t numSplats = data.NumSplats();
+    if (numSplats == 0) {
+        return true;
+    }
+
+    // _ReadSHDegree already warned about an invalid degree.
+    bool valid = data._shDegree != kInvalidSHDegree;
+
+    const PXR_NS::TfToken& coeffsName
+        = PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients;
+    if (data._coeffs.IsEmpty()) {
+        TF_WARN(
+            "Gaussian splat %s: %s is missing: drawn as a bounding box.",
+            id.GetText(),
+            coeffsName.GetText());
+        valid = false;
+    } else if (!_CheckSplatAttribute<PXR_NS::VtVec3fArray, PXR_NS::VtVec3hArray>(
+                   data._coeffs, id, coeffsName, numSplats * data._shStride)) {
+        valid = false;
+    }
+
+    if (!_CheckSplatAttribute<PXR_NS::VtFloatArray, PXR_NS::VtHalfArray>(
+            data._opacities, id, PXR_NS::UsdVolTokens->opacities, numSplats)) {
+        valid = false;
+    }
+    if (!_CheckSplatAttribute<PXR_NS::VtVec3fArray, PXR_NS::VtVec3hArray>(
+            data._scales, id, PXR_NS::UsdVolTokens->scales, numSplats)) {
+        valid = false;
+    }
+    if (!_CheckSplatAttribute<PXR_NS::VtQuatfArray, PXR_NS::VtQuathArray>(
+            data._orientations, id, PXR_NS::UsdVolTokens->orientations, numSplats)) {
+        valid = false;
+    }
+    return valid;
+}
+
+/*! \brief  Enqueue the commit of a buffer filled with data.
+
+    The commit owns the buffer: resetting it before the commit runs is safe.
+*/
+void _CommitFloatStream(
+    PXR_NS::HdVP2RenderDelegate*                     delegate,
+    const std::shared_ptr<MHWRender::MVertexBuffer>& buffer,
+    float*                                           data)
+{
+    delegate->GetVP2ResourceRegistry().EnqueueCommit([buffer, data]() { buffer->commit(data); });
+}
+
+/*! \brief  Write the rgb color of each splat, from its first SH coefficient, in either
+            precision.
+
+    Each rgb starts 4 floats after the previous one.
+*/
+void _WriteSH0Colors(const HdVP2GaussianSplatUpdateData& data, float* out)
+{
+    const size_t numSplats = data.NumSplats();
+
+    if (data._coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
+        const auto& shCoeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3hArray>();
+        for (size_t i = 0; i < numSplats; ++i) {
+            const auto& coeff = shCoeffs[i * data._shStride];
+            out[0] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[0]), 0.0f, 1.0f);
+            out[1] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[1]), 0.0f, 1.0f);
+            out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
+            out += 4;
+        }
+    } else if (data._coeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
+        const auto& shCoeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3fArray>();
+        for (size_t i = 0; i < numSplats; ++i) {
+            const auto& coeff = shCoeffs[i * data._shStride];
+            out[0] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[0]), 0.0f, 1.0f);
+            out[1] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[1]), 0.0f, 1.0f);
+            out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
+            out += 4;
+        }
+    }
 }
 
 /*! \brief  SH coefficients packed into the texels of a RGBA32F texture.
@@ -197,14 +365,13 @@ struct _SHTexels
     \return false when the texture would be larger than maxWidth x maxHeight texels.
 */
 bool _PackSHTexels(
-    const PXR_NS::VtValue& shCoeffs,
-    size_t                 numSplats,
-    size_t                 shStride,
-    size_t                 degree,
-    unsigned int           maxWidth,
-    unsigned int           maxHeight,
-    _SHTexels&             texels)
+    const HdVP2GaussianSplatUpdateData& data,
+    size_t                              degree,
+    unsigned int                        maxWidth,
+    unsigned int                        maxHeight,
+    _SHTexels&                          texels)
 {
+    const size_t numSplats = data.NumSplats();
     const size_t numCoeffs = (degree + 1) * (degree + 1);
     const size_t texelsPerSplat = (3 * numCoeffs + 3) / 4;
     const size_t numTexels = numSplats * texelsPerSplat;
@@ -219,25 +386,25 @@ bool _PackSHTexels(
     texels._texelsPerSplat = static_cast<unsigned int>(texelsPerSplat);
     texels._data.assign(4 * width * height, 0.0f);
 
-    if (shCoeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
-        const auto& coeffs = shCoeffs.UncheckedGet<PXR_NS::VtVec3hArray>();
+    if (data._coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
+        const auto& coeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3hArray>();
 
         for (size_t i = 0; i < numSplats; ++i) {
             float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
             for (size_t c = 0; c < numCoeffs; ++c) {
-                const auto& coeff = coeffs[i * shStride + c];
+                const auto& coeff = coeffs[i * data._shStride + c];
                 out[3 * c] = float(coeff[0]);
                 out[3 * c + 1] = float(coeff[1]);
                 out[3 * c + 2] = float(coeff[2]);
             }
         }
-    } else if (shCoeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
-        const auto& coeffs = shCoeffs.UncheckedGet<PXR_NS::VtVec3fArray>();
+    } else if (data._coeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
+        const auto& coeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3fArray>();
 
         for (size_t i = 0; i < numSplats; ++i) {
             float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
             for (size_t c = 0; c < numCoeffs; ++c) {
-                const auto& coeff = coeffs[i * shStride + c];
+                const auto& coeff = coeffs[i * data._shStride + c];
                 out[3 * c] = float(coeff[0]);
                 out[3 * c + 1] = float(coeff[1]);
                 out[3 * c + 2] = float(coeff[2]);
@@ -263,18 +430,6 @@ _ComputeCovarianceMat(const PXR_NS::GfQuatf& orientation, const PXR_NS::GfVec3f&
     const PXR_NS::GfMatrix3f scaledRotation
         = PXR_NS::GfMatrix3f(scale) * PXR_NS::GfMatrix3f(rotation);
     return scaledRotation.GetTranspose() * scaledRotation;
-}
-
-/*! \brief  Enqueue the commit of a buffer filled with data.
-
-    The commit owns the buffer: resetting it before the commit runs is safe.
-*/
-void _CommitFloatStream(
-    PXR_NS::HdVP2RenderDelegate*                     delegate,
-    const std::shared_ptr<MHWRender::MVertexBuffer>& buffer,
-    float*                                           data)
-{
-    delegate->GetVP2ResourceRegistry().EnqueueCommit([buffer, data]() { buffer->commit(data); });
 }
 
 } // anonymous namespace
@@ -304,32 +459,23 @@ void HdVP2GaussianSplat::Sync(
         "HdVP2GaussianSplat::Sync");
 
     if (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) {
-        const size_t numSplats = _UpdatePositionsShaderBuffer(delegate);
-        const bool   validCovariance = _UpdateCovarianceShaderBuffers(delegate, numSplats);
+        // A draw mode change arrives as DirtyPrimvar, marked by the proxy's stage listener. The
+        // draw mode is not a Hydra primvar, so it is read from the stage.
+        auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
+        _splatSharedData._drawMode = _ReadDrawMode(param->GetDrawScene().GetUsdPrim(GetId()));
 
-        // The SH degree is the authored one, which the file must set to match its coefficients. It
-        // is never inferred from the number of coefficients.
-        const int shDegree = numSplats > 0 ? _ReadSHDegree(delegate, GetId()) : -1;
+        // Fetch each array once, for all the buffers. The bundle is local: nothing keeps it after
+        // Sync returns.
+        const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate);
 
-        // An attribute with too few values or an unsupported type is not used, and is not coherent.
-        size_t          shStride = 0;
-        PXR_NS::VtValue shCoeffs;
-        if (shDegree >= 0) {
-            shStride = static_cast<size_t>(shDegree + 1) * static_cast<size_t>(shDegree + 1);
-            shCoeffs = _ReadSHCoefficients(delegate, GetId(), numSplats, shStride);
-        }
+        // The selection highlight is drawn even when the data is invalid.
+        _splatSharedData._numSplats = data.NumSplats();
 
-        const bool validColorOpacity
-            = _UpdateColorOpacityShaderBuffer(delegate, numSplats, shCoeffs, shStride);
-
-        _splatSharedData._numSplats = numSplats;
-        _splatSharedData._hasSplatColors = validCovariance && validColorOpacity;
-
-        // The SH texture is only read by the per-splat color shader, above degree 0.
-        if (_splatSharedData._hasSplatColors && shDegree > 0) {
-            _UpdateSHTexture(shCoeffs, shStride, static_cast<size_t>(shDegree));
-        } else {
-            _ReleaseSHTexture();
+        // Without splats, the items are off and keep their buffers.
+        if (data.NumSplats() > 0 && !_UpdateSplatBuffers(data)) {
+            // Invalid data, or a buffer that cannot be acquired: only the bounding box is drawn.
+            _splatSharedData._drawMode = HdVP2GaussianSplatDrawMode::kBoundingBox;
+            _ResetSplatShaderBuffers();
         }
     }
 
@@ -349,115 +495,139 @@ PXR_NS::HdReprSharedPtr HdVP2GaussianSplat::_GetOwningRepr() const
     return nullptr;
 }
 
-/*! \brief  Fill the positions buffer. It is reset when it cannot be acquired.
+/*! \brief  Fetch the arrays of the splats.
 
-    \return the number of splats, zero when there are no usable positions.
+    The positions are left empty when they are not usable, so that the count is zero.
 */
-size_t HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate)
+HdVP2GaussianSplatUpdateData
+HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
 {
-    const PXR_NS::SdfPath& id = GetId();
+    const PXR_NS::SdfPath&       id = GetId();
+    HdVP2GaussianSplatUpdateData data;
 
     // The positions buffer holds floats: cast half precision positions.
-    const PXR_NS::VtValue positions = PXR_NS::VtValue::Cast<PXR_NS::VtVec3fArray>(
+    data._positions = PXR_NS::VtValue::Cast<PXR_NS::VtVec3fArray>(
         sceneDelegate->Get(id, PXR_NS::UsdVolTokens->positions));
-    const size_t numSplats = positions.GetArraySize();
+    const size_t numSplats = data._positions.GetArraySize();
 
-    if (positions.IsEmpty() || numSplats == 0) {
+    if (data._positions.IsEmpty() || numSplats == 0) {
         TF_WARN("Gaussian splat %s has no usable positions.", id.GetText());
-        return 0;
+        data._positions = PXR_NS::VtValue();
+        return data;
     }
 
+    // The arrays are not checked here: _ValidateSplatData does it.
+    data._shDegree = _ReadSHDegree(sceneDelegate, id);
+    if (data._shDegree != kInvalidSHDegree) {
+        const size_t degree = static_cast<size_t>(data._shDegree);
+        data._shStride = (degree + 1) * (degree + 1);
+    }
+    data._coeffs
+        = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->radianceSphericalHarmonicsCoefficients);
+    data._opacities = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->opacities);
+    data._scales = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->scales);
+    data._orientations = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->orientations);
+
+    return data;
+}
+
+/*! \brief  Validate the splats, then fill their buffers, the SH texture and the points stream.
+
+    \return false when the data is invalid, or when a buffer cannot be acquired.
+*/
+bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data)
+{
+    if (!_ValidateSplatData(data, GetId())) {
+        return false;
+    }
+    if (!_UpdatePositionsShaderBuffer(data)) {
+        return false;
+    }
+    if (!_UpdateCovarianceShaderBuffers(data)) {
+        return false;
+    }
+    if (!_UpdateColorOpacityShaderBuffer(data)) {
+        return false;
+    }
+    if (!_UpdatePointsShaderBuffers(data)) {
+        return false;
+    }
+
+    // The SH texture is only read by the per-splat color shader, above degree 0. The splats are
+    // drawn with the authored SH degree, which the file must set to match its coefficients. It is
+    // never inferred from the number of coefficients.
+    const size_t shDegree = static_cast<size_t>(data._shDegree);
+    if (shDegree > 0) {
+        _UpdateSHTexture(data, shDegree);
+    } else {
+        _ReleaseSHTexture();
+    }
+    return true;
+}
+
+//! Reset the splat and points streams, and release the SH texture: the splats are not drawn.
+void HdVP2GaussianSplat::_ResetSplatShaderBuffers()
+{
+    // The commits own the buffers they upload, so they can be reset before the commits run.
+    _splatSharedData._positionsBuffer.reset();
+    _splatSharedData._covarianceDiagonalBuffer.reset();
+    _splatSharedData._covarianceBottomLeftBuffer.reset();
+    _splatSharedData._colorOpacityBuffer.reset();
+    _splatSharedData._pointsColorBuffer.reset();
+    _ReleaseSHTexture();
+}
+
+/*! \brief  Fill the positions buffer.
+
+    \return false when the buffer cannot be acquired.
+*/
+bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
+{
+    const size_t numSplats = data.NumSplats();
     float* const out = _AcquireFloatStream(
         _splatSharedData._positionsBuffer, numSplats, 3, MHWRender::MGeometry::kPosition);
     if (!out) {
-        _splatSharedData._positionsBuffer.reset();
-        return numSplats;
+        return false;
     }
 
-    const auto& points = positions.UncheckedGet<PXR_NS::VtVec3fArray>();
+    const auto& positions = data._positions.UncheckedGet<PXR_NS::VtVec3fArray>();
     for (size_t i = 0; i < numSplats; ++i) {
-        out[3 * i] = points[i][0];
-        out[3 * i + 1] = points[i][1];
-        out[3 * i + 2] = points[i][2];
+        const PXR_NS::GfVec3f& position = positions[i];
+        out[3 * i] = position[0];
+        out[3 * i + 1] = position[1];
+        out[3 * i + 2] = position[2];
     }
     _CommitFloatStream(_delegate, _splatSharedData._positionsBuffer, out);
-    return numSplats;
+    return true;
 }
 
 /*! \brief  Fill the color and opacity buffer: rgb from the SH0 coefficient, alpha from the opacity.
 
-    Without usable coefficients the splats are drawn with a constant color and the opacity
-    defaults to 1. The buffer is reset when it cannot be acquired. The geometry stage reads it
-    with every splat shader, as a float4 stream of the kTexture semantic.
+    The opacity defaults to 1 when it is not authored. The geometry stage reads the buffer with
+    every splat shader, as a float4 stream of the kTexture semantic.
 
     The SH0 color is also the fallback of the splats drawn with a higher SH degree, when their SH
     texture cannot be created.
 
-    \param coeffs the usable SH coefficients, empty when there are none.
-    \return true when the buffer was filled from usable coefficients and coherent opacities.
+    \return false when the buffer cannot be acquired.
 */
-bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
-    PXR_NS::HdSceneDelegate* sceneDelegate,
-    size_t                   numSplats,
-    const PXR_NS::VtValue&   coeffs,
-    size_t                   shStride)
+bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
 {
-    if (numSplats == 0) {
-        return false;
-    }
-
-    const PXR_NS::SdfPath& id = GetId();
-
-    bool                   coherentOpacities = true;
-    const PXR_NS::TfToken& opacitiesName = PXR_NS::UsdVolTokens->opacities;
-    PXR_NS::VtValue        opacities = sceneDelegate->Get(id, opacitiesName);
-    if (!opacities.IsEmpty() && opacities.GetArraySize() < numSplats) {
-        _WarnTooFewValues(id, opacitiesName, opacities.GetArraySize(), numSplats);
-        opacities = PXR_NS::VtValue();
-        coherentOpacities = false;
-    } else if (
-        !opacities.IsEmpty() && !opacities.IsHolding<PXR_NS::VtFloatArray>()
-        && !opacities.IsHolding<PXR_NS::VtHalfArray>()) {
-        _WarnUnsupportedType(id, opacitiesName);
-        opacities = PXR_NS::VtValue();
-        coherentOpacities = false;
-    }
-
-    // The buffer is filled whenever the colors and opacities are valid, even if another attribute
-    // prevents the per-splat color shader from being used.
-    const bool valid = !coeffs.IsEmpty() && coherentOpacities;
-
+    const size_t                               numSplats = data.NumSplats();
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
     float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4);
     if (!bufferData) {
-        buffer.reset();
         return false;
     }
 
-    const auto writeColors = [&](const auto& shCoeffs) {
-        float* out = bufferData;
-        for (size_t i = 0; i < numSplats; ++i, out += 4) {
-            const auto& coeff = shCoeffs[i * shStride];
-            out[0] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[0]), 0.0f, 1.0f);
-            out[1] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[1]), 0.0f, 1.0f);
-            out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
-        }
-    };
-    if (!valid) {
-        for (size_t i = 0; i < numSplats; ++i) {
-            bufferData[4 * i] = bufferData[4 * i + 1] = bufferData[4 * i + 2] = 0.0f;
-        }
-    } else if (coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
-        writeColors(coeffs.UncheckedGet<PXR_NS::VtVec3hArray>());
-    } else if (coeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
-        writeColors(coeffs.UncheckedGet<PXR_NS::VtVec3fArray>());
-    }
+    _WriteSH0Colors(data, bufferData);
 
     const auto writeOpacities = [&](const auto& values) {
         for (size_t i = 0; i < numSplats; ++i) {
             bufferData[4 * i + 3] = PXR_NS::GfClamp(float(values[i]), 0.0f, 1.0f);
         }
     };
+    const PXR_NS::VtValue& opacities = data._opacities;
     if (opacities.IsHolding<PXR_NS::VtHalfArray>()) {
         writeOpacities(opacities.UncheckedGet<PXR_NS::VtHalfArray>());
     } else if (opacities.IsHolding<PXR_NS::VtFloatArray>()) {
@@ -469,11 +639,10 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
     }
 
     _CommitFloatStream(_delegate, buffer, bufferData);
-    return valid;
+    return true;
 }
 
-/*! \brief  Update the SH texture of the splats from their usable SH coefficients, for a SH degree
-            above 0.
+/*! \brief  Update the SH texture of the splats from their SH coefficients, for a SH degree above 0.
 
     The coefficients up to the degree are packed here, and a commit acquires a new texture, binds
     it to the Rprim's shader with the SH parameters, then releases the old one. When the texture
@@ -481,16 +650,9 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
 
     The geometry stage reads the texels of a splat at its primitive ID.
     This assumes that the primitive ID is the splat index of the texture.
-
-    \param coeffs the usable SH coefficients.
 */
-void HdVP2GaussianSplat::_UpdateSHTexture(
-    const PXR_NS::VtValue& coeffs,
-    size_t                 shStride,
-    size_t                 degree)
+void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree)
 {
-    const size_t numSplats = _splatSharedData._numSplats;
-
     const PXR_NS::SdfPath& id = GetId();
     if (!_shShader) {
         MHWRender::MShaderInstance* const shader = _delegate->GetSplatFallbackCPVShader();
@@ -516,12 +678,12 @@ void HdVP2GaussianSplat::_UpdateSHTexture(
     }
 
     auto texels = std::make_shared<_SHTexels>();
-    if (!_PackSHTexels(coeffs, numSplats, shStride, degree, maxWidth, maxHeight, *texels)) {
+    if (!_PackSHTexels(data, degree, maxWidth, maxHeight, *texels)) {
         TF_RUNTIME_ERROR(
             "Gaussian splat %s: the SH data (%zu splats, degree %zu) does not fit the GPU "
             "texture limit (%u x %u), using the SH0 color.",
             id.GetText(),
-            numSplats,
+            data.NumSplats(),
             degree,
             maxWidth,
             maxHeight);
@@ -606,63 +768,56 @@ void HdVP2GaussianSplat::_ReleaseSHTexture()
     _shTexture.reset();
 }
 
-/*! \brief  Compute the covariance buffers from the orientations and scales.
+/*! \brief  Build the points color stream when the draw mode shows points, else release it.
 
-    Missing orientations or scales default to the identity and a unit scale. A buffer that cannot
-    be acquired is reset.
+    The points reuse the positions buffer of the splats, one vertex per splat. When following the
+    viewport, the points are drawn in wireframe only, in the 18% gray of untextured meshes, so
+    there is no color stream. The stream is opaque: the points do not follow the opacity of the
+    splats.
 
-    \return true when both buffers were filled from coherent scales and orientations.
+    \return false when the stream is needed but cannot be acquired.
 */
-bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(
-    PXR_NS::HdSceneDelegate* sceneDelegate,
-    size_t                   numSplats)
+bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpdateData& data)
 {
-    if (numSplats == 0) {
+    HdVP2GaussianSplatSharedData& shared = _splatSharedData;
+    shared._pointsColorBuffer.reset();
+    if (!_ShouldShowPoints(shared._drawMode)
+        || shared._drawMode == HdVP2GaussianSplatDrawMode::kFollowViewport) {
+        return true;
+    }
+
+    const size_t                              numSplats = data.NumSplats();
+    std::shared_ptr<MHWRender::MVertexBuffer> buffer;
+    float* const out = _AcquireFloatStream(buffer, numSplats, 4, MHWRender::MGeometry::kColor);
+    if (!out) {
         return false;
     }
 
-    const PXR_NS::SdfPath& id = GetId();
+    _WriteSH0Colors(data, out);
+    for (size_t i = 0; i < numSplats; ++i) {
+        out[4 * i + 3] = 1.0f;
+    }
+    _CommitFloatStream(_delegate, buffer, out);
+    shared._pointsColorBuffer = buffer;
+    return true;
+}
 
+/*! \brief  Compute the covariance buffers from the orientations and scales.
+
+    Missing orientations or scales default to the identity and a unit scale.
+
+    \return false when a buffer cannot be acquired.
+*/
+bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(const HdVP2GaussianSplatUpdateData& data)
+{
+    const size_t numSplats = data.NumSplats();
     float* const diagonalData
         = _AcquireFloatStream(_splatSharedData._covarianceDiagonalBuffer, numSplats, 3);
     float* const bottomLeftData
         = _AcquireFloatStream(_splatSharedData._covarianceBottomLeftBuffer, numSplats, 3);
-    // Commit an acquired buffer even if the other failed, to release it. It was not filled: zero it
-    // rather than upload whatever it held. Reset the buffer that failed.
+    // The caller resets both buffers, which releases the one that was acquired.
     if (!diagonalData || !bottomLeftData) {
-        if (diagonalData) {
-            std::fill_n(diagonalData, 3 * numSplats, 0.0f);
-            _CommitFloatStream(_delegate, _splatSharedData._covarianceDiagonalBuffer, diagonalData);
-        } else {
-            _splatSharedData._covarianceDiagonalBuffer.reset();
-        }
-        if (bottomLeftData) {
-            std::fill_n(bottomLeftData, 3 * numSplats, 0.0f);
-            _CommitFloatStream(
-                _delegate, _splatSharedData._covarianceBottomLeftBuffer, bottomLeftData);
-        } else {
-            _splatSharedData._covarianceBottomLeftBuffer.reset();
-        }
         return false;
-    }
-
-    bool                   coherentScales = true;
-    bool                   coherentOrientations = true;
-    const PXR_NS::TfToken& scalesName = PXR_NS::UsdVolTokens->scales;
-    const PXR_NS::TfToken& orientationsName = PXR_NS::UsdVolTokens->orientations;
-    PXR_NS::VtValue        scales = sceneDelegate->Get(id, scalesName);
-    PXR_NS::VtValue        orientations = sceneDelegate->Get(id, orientationsName);
-
-    // An attribute with too few values or an unsupported type is not used, and is not coherent.
-    if (!scales.IsEmpty() && scales.GetArraySize() < numSplats) {
-        _WarnTooFewValues(id, scalesName, scales.GetArraySize(), numSplats);
-        scales = PXR_NS::VtValue();
-        coherentScales = false;
-    }
-    if (!orientations.IsEmpty() && orientations.GetArraySize() < numSplats) {
-        _WarnTooFewValues(id, orientationsName, orientations.GetArraySize(), numSplats);
-        orientations = PXR_NS::VtValue();
-        coherentOrientations = false;
     }
 
     // Compute the covariance of each splat and split it into its diagonal (xx, yy, zz) and
@@ -683,6 +838,8 @@ bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(
     };
 
     // The array of the held precision, else null.
+    const PXR_NS::VtValue&      orientations = data._orientations;
+    const PXR_NS::VtValue&      scales = data._scales;
     const PXR_NS::VtQuathArray* orientationsH = orientations.IsHolding<PXR_NS::VtQuathArray>()
         ? &orientations.UncheckedGet<PXR_NS::VtQuathArray>()
         : nullptr;
@@ -696,24 +853,16 @@ bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(
         ? &scales.UncheckedGet<PXR_NS::VtVec3fArray>()
         : nullptr;
 
-    if (!orientations.IsEmpty() && !orientationsH && !orientationsF) {
-        _WarnUnsupportedType(id, orientationsName);
-        coherentOrientations = false;
-    }
-    if (!scales.IsEmpty() && !scalesH && !scalesF) {
-        _WarnUnsupportedType(id, scalesName);
-        coherentScales = false;
-    }
-
-    // Missing or unusable attributes default to the identity and a unit scale.
+    // Missing attributes default to the identity and a unit scale.
     PXR_NS::VtQuatfArray defaultOrientations;
     PXR_NS::VtVec3fArray defaultScales;
     if (!orientationsH && !orientationsF) {
-        defaultOrientations = PXR_NS::VtQuatfArray(numSplats, PXR_NS::GfQuatf::GetIdentity());
+        defaultOrientations
+            = PXR_NS::VtQuatfArray(data.NumSplats(), PXR_NS::GfQuatf::GetIdentity());
         orientationsF = &defaultOrientations;
     }
     if (!scalesH && !scalesF) {
-        defaultScales = PXR_NS::VtVec3fArray(numSplats, PXR_NS::GfVec3f(1.0f));
+        defaultScales = PXR_NS::VtVec3fArray(data.NumSplats(), PXR_NS::GfVec3f(1.0f));
         scalesF = &defaultScales;
     }
 
@@ -729,7 +878,7 @@ bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(
 
     _CommitFloatStream(_delegate, _splatSharedData._covarianceDiagonalBuffer, diagonalData);
     _CommitFloatStream(_delegate, _splatSharedData._covarianceBottomLeftBuffer, bottomLeftData);
-    return coherentScales && coherentOrientations;
+    return true;
 }
 
 /*! \brief  Returns the names of built-in primvars, i.e. primvars that are part of the core
@@ -808,7 +957,8 @@ void HdVP2GaussianSplat::_InitRepr(const PXR_NS::TfToken& reprToken, PXR_NS::HdD
 /*! \brief  Create the render item used to draw the bounding box.
 
     The draw mode set here is replaced by _GetItemDrawMode on the first commit: the box is drawn in
-    the bounding box display style only, unless the bounding box override is on.
+    every display style, except when following the viewport, where it only follows the bounding box
+    display style, unless the bounding box override is on.
 */
 MHWRender::MRenderItem*
 HdVP2GaussianSplat::_CreateSplatBoundingBoxRenderItem(const MString& name) const
@@ -850,7 +1000,7 @@ HdVP2GaussianSplat::_CreateSelectionBBoxRenderItem(const MString& name) const
 /*! \brief  Create the render item used to draw the points: a fat point per splat.
 
     The item is opaque and drawn with a stock fat point shader. It is created for every display
-    style, which _GetItemDrawMode narrows.
+    style, which _GetItemDrawMode narrows when following the viewport.
 */
 MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatPointsRenderItem(const MString& name) const
 {
@@ -862,12 +1012,12 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatPointsRenderItem(const M
 
     The item is opaque, non-indexed (the primitive ID is the splat number) and never consolidated,
     as consolidation would offset the primitive ID. It is created for every display style, which
-    _GetItemDrawMode narrows.
+    _GetItemDrawMode narrows when following the viewport.
 */
 MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatRenderItem(const MString& name) const
 {
     return _CreateMaterialRenderItem(
-        name, MHWRender::MGeometry::kPoints, _delegate->GetSplatFallbackShader(MColor()));
+        name, MHWRender::MGeometry::kPoints, _delegate->GetSplatFallbackCPVShader());
 }
 
 /*! \brief  Create a render item with the setup shared by the splat and points items.
@@ -929,12 +1079,12 @@ void HdVP2GaussianSplat::_UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate)
 
 /*! \brief  The shader of a draw item, null when the item keeps the one it was created with.
 
-    The splat item uses the per-splat color shader when the prim has colors, else the constant
-    color shader. When drawn with a SH degree above 0, it uses the Rprim's own clone of the
-    per-splat color shader, which holds its SH texture. The points item always uses the constant
-    color fat point shader. The bounding box item keeps the solid shader it was created with. The
-    selection bounding box item uses the solid shader of the selection highlight color, and keeps
-    its shader while the Rprim is not selected.
+    The splat item uses the per-splat color shader, or, when drawn with a SH degree above 0, the
+    Rprim's own clone of it, which holds its SH texture. The points item uses the CPV fat point
+    shader when it has its color stream, else the constant color one in the 18% gray of untextured
+    meshes. The bounding box item keeps the solid shader it was created with. The selection
+    bounding box item uses the solid shader of the selection highlight color, and keeps its shader
+    while the Rprim is not selected.
 */
 MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex itemIndex)
 {
@@ -946,19 +1096,12 @@ MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex ite
                                                : _delegate->Get3dSolidShader(_GetHighlightColor(
                                                    PXR_NS::HdPrimTypeTokens->particleField));
     }
-
-    const bool isPointsItem = itemIndex == kPointsItem;
-    if (!isPointsItem && _splatSharedData._hasSplatColors) {
-        return _splatSharedData._shDegree > 0 ? _shShader.get()
-                                              : _delegate->GetSplatFallbackCPVShader();
+    if (itemIndex == kPointsItem) {
+        return _splatSharedData._pointsColorBuffer ? _delegate->GetSplatCPVFatPointShader()
+                                                   : _delegate->GetSplatFatPointShader(kOpaqueGray);
     }
-
-    auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
-    const PXR_NS::GfVec3f defaultColor
-        = param->GetDrawScene().GetDefaultColor(PXR_NS::HdPrimTypeTokens->particleField);
-    const MColor color(defaultColor[0], defaultColor[1], defaultColor[2], 1.0f);
-    return isPointsItem ? _delegate->GetSplatFatPointShader(color)
-                        : _delegate->GetSplatFallbackShader(color);
+    return _splatSharedData._shDegree > 0 ? _shShader.get()
+                                          : _delegate->GetSplatFallbackCPVShader();
 }
 
 /*! \brief  Whether a draw item is drawn: its visibility, the render tag, the display overrides and
@@ -975,8 +1118,9 @@ bool HdVP2GaussianSplat::_ShouldEnableItem(
     }
 
     if (itemIndex == kSelectionBBoxItem) {
-        // The highlight is drawn in every display style, whatever the display layer override. A
-        // prim with no extent gets none: the unit box of the bounding box item would mislead.
+        // The highlight is drawn in every display style and draw mode, whatever the display layer
+        // override. A prim with no extent gets none: the unit box of the bounding box item would
+        // mislead.
         const bool inTemplateMode
             = _displayLayerModes._displayType == PXR_NS::MayaUsdRPrim::kTemplate;
         const bool inReferenceMode
@@ -984,33 +1128,48 @@ bool HdVP2GaussianSplat::_ShouldEnableItem(
         return _selectionStatus != kUnselected && _splatSharedData._numSplats > 0
             && !_sharedData.bounds.GetRange().IsEmpty() && !inTemplateMode && !inReferenceMode;
     }
+
+    const HdVP2GaussianSplatDrawMode mode = _splatSharedData._drawMode;
+    const bool followsViewport = mode == HdVP2GaussianSplatDrawMode::kFollowViewport;
+    if (_reprOverride == kWire && !followsViewport) {
+        // The wireframe override draws nothing, not even the box, unless following the viewport.
+        return false;
+    }
     if (_reprOverride == kBBox) {
-        // The bounding box override draws only the box.
+        // The bounding box override wins over the draw mode.
         return itemIndex == kBoundingBoxItem;
     }
     if (itemIndex == kBoundingBoxItem) {
-        return true;
+        return followsViewport || mode == HdVP2GaussianSplatDrawMode::kBoundingBox;
     }
     if (itemIndex == kPointsItem) {
-        return _splatSharedData._numSplats > 0;
+        return _splatSharedData._numSplats > 0 && _ShouldShowPoints(mode);
     }
-    // The wireframe override draws the points, not the splats.
-    return _splatSharedData._numSplats > 0 && _reprOverride != kWire;
+    // The wireframe override draws the points of the followed viewport, not the splats.
+    return _splatSharedData._numSplats > 0 && _reprOverride != kWire
+        && (followsViewport || mode == HdVP2GaussianSplatDrawMode::kSplats
+            || mode == HdVP2GaussianSplatDrawMode::kSplatsAndPoints);
 }
 
 /*! \brief  The VP2 draw mode of a draw item: the display styles it is drawn in.
 
-    Each item is drawn in the display style it stands for: the splats in the shaded and textured
+    The draw modes that do not follow the viewport ignore the display style: every item is drawn in
+    every style, and _ShouldEnableItem decides which ones are drawn. When following the viewport,
+    each item is drawn in the display style it stands for: the splats in the shaded and textured
     styles, the points in wireframe, which the wireframe override extends to every style but the
     bounding box, and the bounding box in the bounding box style. The bounding box override draws
     the box in every style. The selection bounding box is drawn in every style, whatever the
-    override: the overrides reset its draw mode, this one sets it back.
+    draw mode and the override: the overrides reset its draw mode, this one sets it back.
 */
 MHWRender::MGeometry::DrawMode HdVP2GaussianSplat::_GetItemDrawMode(DrawItemIndex itemIndex) const
 {
     if (itemIndex == kSelectionBBoxItem) {
         return kDrawModeSelectionHighlight;
     }
+    if (_splatSharedData._drawMode != HdVP2GaussianSplatDrawMode::kFollowViewport) {
+        return MHWRender::MGeometry::kAll;
+    }
+
     if (itemIndex == kBoundingBoxItem) {
         return _reprOverride == kBBox ? MHWRender::MGeometry::kAll
                                       : MHWRender::MGeometry::kBoundingBox;
@@ -1131,6 +1290,11 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         = _splatSharedData._covarianceBottomLeftBuffer;
     MHWRender::MIndexBuffer* indexBuffer = drawItemData._indexBuffer.get();
 
+    // The points item draws the positions of the splats with its own color stream, which exists
+    // only while the points are shown.
+    const std::shared_ptr<MHWRender::MVertexBuffer> pointsColorBuffer
+        = itemIndex == kPointsItem ? _splatSharedData._pointsColorBuffer : nullptr;
+
     // The bounding box item draws the shared unit cube, scaled by its matrix.
     MHWRender::MVertexBuffer* bboxPositionsBuffer = nullptr;
     MHWRender::MIndexBuffer*  bboxIndexBuffer = nullptr;
@@ -1148,6 +1312,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                                                        colorOpacityBuffer,
                                                        covarianceDiagonalBuffer,
                                                        covarianceBottomLeftBuffer,
+                                                       pointsColorBuffer,
                                                        itemIndex,
                                                        indexBuffer,
                                                        bboxPositionsBuffer,
@@ -1199,6 +1364,9 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                 return;
             }
             vertexBuffers.addBuffer(kPositionsStr, positionsBuffer.get());
+            if (pointsColorBuffer) {
+                vertexBuffers.addBuffer(kDiffuseColorStr, pointsColorBuffer.get());
+            }
             param->GetDrawScene().setGeometryForRenderItem(
                 *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
             return;

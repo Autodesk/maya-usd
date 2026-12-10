@@ -12,8 +12,7 @@ otherwise accompanies this software in either electronic or hard copy form.
   and the opacity times the Gaussian falloff exp(-d^2 / 2) is above a noise value. Kept fragments
   are opaque, so the draw needs no sorting and no blending.
 
-  The color is an input of the graph: a varying color for SplatFallbackCPVShader, a constant for
-  SplatFallbackShader. The rest are varyings of the GaussianSplatGeometry stage, matched by semantic:
+  The color is the varying color of SplatFallbackCPVShader. The rest are varyings of the GaussianSplatGeometry stage, matched by semantic:
     color                 rgb = splat color
     splatGaussianPosition position of the pixel in the 2D Gaussian of the splat, in standard
                           deviations along the two axes of the projected ellipse (the squared

@@ -72,7 +72,6 @@ list(APPEND SHADERFRAGMENTS_XMLS
     UsdUVTexture.xml
     # Gaussian splat fragments. They do not depend on USD, so they are built for every USD version
     SplatFallbackCPVShader.xml
-    SplatFallbackShader.xml
     GaussianSplatGeometry_GLSL.xml
     GaussianSplatGeometry_HLSL.xml
     SplatPixel_GLSL.xml

@@ -87,6 +87,13 @@ __mayaUsdLibStringResources = {
     'kOutlinerColorAnn': 'The color of the text displayed in the Outliner.',
     'kTransforms': 'Transforms',
     'kLabelGaussianSplat': 'Gaussian splat',
+    'kLabelSplatDrawMode': 'Draw mode',
+    'kSplatDrawModeAnn': 'How the Gaussian splats are drawn in the viewport. The choice is saved with the Maya scene on the session layer, not in the USD files.',
+    'kLabelSplatDrawModeFollowViewport': 'Follow viewport',
+    'kLabelSplatDrawModeGaussians': 'Gaussians',
+    'kLabelSplatDrawModePoints': 'Points',
+    'kLabelSplatDrawModeGaussiansAndPoints': 'Gaussians and points',
+    'kLabelSplatDrawModeBoundingBox': 'Bounding box',
 
     # mayaUsdAddMayaReference.py
     'kErrorGroupPrimExists': 'Group prim "^1s" already exists under "^2s". Choose prim name other than "^1s" to proceed.',

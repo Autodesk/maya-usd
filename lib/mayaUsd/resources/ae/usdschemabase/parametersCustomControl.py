@@ -13,7 +13,7 @@
 # limitations under the License.
 #
 
-from .parameterTable import STORAGE_CUSTOM_DATA
+from .parameterTable import STORAGE_CUSTOM_DATA, WIDGET_DROP_DOWN
 
 from mayaUsdLibRegisterStrings import getMayaUsdLibString
 import mayaUsd.lib as mayaUsdLib
@@ -43,7 +43,7 @@ def setCustomDataParameter(prim, row, value):
 class ParametersCustomControl(object):
     '''
     Custom control that shows the rows of a parameter table. It only reads and
-    writes USD data. Rows stored as customData are supported.
+    writes USD data. Drop-down rows stored as customData are supported.
     '''
 
     def __init__(self, prim, rows):
@@ -53,6 +53,15 @@ class ParametersCustomControl(object):
         self._widgets = {}
 
     def onCreate(self, *args):
+        for row in self.rows:
+            if row.widget == WIDGET_DROP_DOWN:
+                widget = cmds.optionMenuGrp(
+                    label=getMayaUsdLibString(row.labelKey),
+                    ann=getMayaUsdLibString(row.annKey),
+                    cc=lambda label, row=row: self._onMenuChanged(row))
+                for _, labelKey in row.choices:
+                    cmds.menuItem(label=getMayaUsdLibString(labelKey))
+                self._widgets[row.name] = widget
         self.refresh()
 
     def onReplace(self, *args):
@@ -65,23 +74,27 @@ class ParametersCustomControl(object):
         raise KeyError(name)
 
     def readValue(self, row):
-        '''The authored value of the row, or its default when it is missing.'''
+        '''The authored value of the row, or its default when it is missing or not a valid choice.'''
         value = None
         if row.storage == STORAGE_CUSTOM_DATA:
             value = self.prim.GetCustomDataByKey(row.name)
+        if row.widget == WIDGET_DROP_DOWN and value not in [v for v, _ in row.choices]:
+            return row.default
         return value if value is not None else row.default
 
     def refresh(self):
-        '''Show the current value of every row. The widgets are added with the rows that need them.'''
+        '''Show the current value of every row.'''
         for row in self.rows:
             widget = self._widgets.get(row.name)
-            if widget is None:
+            if widget is None or not cmds.optionMenuGrp(widget, exists=True):
                 continue
+            values = [v for v, _ in row.choices]
+            cmds.optionMenuGrp(widget, edit=True, select=values.index(self.readValue(row)) + 1)
 
     def onParameterChanged(self, name, value):
         '''
         Handler of a change in the UI: writes the value of the named row. The
-        value is the value to store, not its label.
+        value is the choice value (for example 'points'), not its label.
         '''
         row = self._rowByName(name)
         try:
@@ -91,3 +104,10 @@ class ParametersCustomControl(object):
             # A write that failed leaves the UI showing what is in the stage.
             self.refresh()
             cmds.error(str(ex))
+
+    def _onMenuChanged(self, row):
+        # The selected item gives the choice: labels are localized and need not be unique.
+        index = cmds.optionMenuGrp(self._widgets[row.name], query=True, select=True) - 1
+        value = row.choices[index][0]
+        if value != self.readValue(row):
+            self.onParameterChanged(row.name, value)

@@ -26,10 +26,12 @@ import collections
 STORAGE_CUSTOM_DATA = 'customData'
 STORAGE_PRIMVAR = 'primvar'
 
+WIDGET_DROP_DOWN = 'dropDown'
+
 # name:     the customData key, or the primvar name, depending on the storage.
 # usdType:  the USD value type name, for example 'string'.
-# widget:   the kind of widget that shows the parameter.
-# choices:  the allowed values, or the (min, max) tuple of a range.
+# widget:   one of the WIDGET_* constants.
+# choices:  for a drop-down, a tuple of (value, label string key).
 # default:  the value shown when the parameter is not authored.
 # storage:  STORAGE_CUSTOM_DATA or STORAGE_PRIMVAR.
 # labelKey: the key, in the strings file, of the label of the parameter.
@@ -38,5 +40,21 @@ ParameterRow = collections.namedtuple(
     'ParameterRow',
     ['name', 'usdType', 'widget', 'choices', 'default', 'storage', 'labelKey', 'annKey'])
 
+GAUSSIAN_SPLAT_DRAW_MODE = ParameterRow(
+    name='AdskMayaGSplats:drawMode',
+    usdType='string',
+    widget=WIDGET_DROP_DOWN,
+    choices=(
+        ('followViewport', 'kLabelSplatDrawModeFollowViewport'),
+        ('splats', 'kLabelSplatDrawModeGaussians'),
+        ('points', 'kLabelSplatDrawModePoints'),
+        ('splatsAndPoints', 'kLabelSplatDrawModeGaussiansAndPoints'),
+        ('boundingBox', 'kLabelSplatDrawModeBoundingBox'),
+    ),
+    default='followViewport',
+    storage=STORAGE_CUSTOM_DATA,
+    labelKey='kLabelSplatDrawMode',
+    annKey='kSplatDrawModeAnn')
+
 # The rows of the Gaussian splat section, in display order.
-GAUSSIAN_SPLAT_PARAMETERS = ()
+GAUSSIAN_SPLAT_PARAMETERS = (GAUSSIAN_SPLAT_DRAW_MODE,)

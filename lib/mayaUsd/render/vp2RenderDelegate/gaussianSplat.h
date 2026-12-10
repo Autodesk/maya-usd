@@ -21,7 +21,6 @@
 #include "renderDelegate.h"
 #include "shader.h"
 
-#include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/enums.h>
 #include <pxr/imaging/hd/rprim.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
@@ -33,6 +32,19 @@
 #include <memory>
 
 namespace MAYAUSD_NS_DEF {
+
+//! The arrays fetched by one Sync. Defined in the source file.
+struct HdVP2GaussianSplatUpdateData;
+
+//! What a splat prim draws, from its draw mode customData.
+enum class HdVP2GaussianSplatDrawMode
+{
+    kFollowViewport,
+    kSplats,
+    kPoints,
+    kSplatsAndPoints,
+    kBoundingBox
+};
 
 //! SH texture of a splat prim, bound to its shader. Shared with the commits, and only touched in
 //! commits, on the main thread.
@@ -63,11 +75,14 @@ struct HdVP2GaussianSplatSharedData
     //! cannot be acquired.
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
 
-    //! Whether the splats are drawn with their colors: they have usable SH coefficients and their
-    //! opacities, scales and orientations are coherent, else they are drawn with the default color.
-    //! An attribute is coherent when it is usable, or not authored (the default then applies). An
-    //! authored attribute that has too few values or an unsupported type is not coherent.
-    bool _hasSplatColors { false };
+    //! Points color stream, built only while the draw mode shows points, other than following the
+    //! viewport: the opaque SH0 color (float4) of each splat. The points use the positions buffer,
+    //! and the constant color shader when this stream is missing.
+    std::shared_ptr<MHWRender::MVertexBuffer> _pointsColorBuffer = nullptr;
+
+    //! Effective draw mode: the authored one, or the bounding box when the data is invalid. Set in
+    //! Sync, and kept here because later reprs see cleared dirty bits.
+    HdVP2GaussianSplatDrawMode _drawMode { HdVP2GaussianSplatDrawMode::kFollowViewport };
 
     //! SH degree the splats are drawn with, the authored one. Above 0 the splat item uses the
     //! Rprim's own shader, which evaluates the SH texture, else the SH0 color stream.
@@ -83,10 +98,14 @@ struct HdVP2GaussianSplatSharedData
     Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
 
     One repr owns the draw items: the splat item (0), the bounding box item (1), the points item
-    (2) and the selection bounding box item (3). The first three items are enabled and each one has
-    the VP2 draw mode of the display style it stands for: the splats are drawn when shaded or
-    textured, the points when in wireframe, and the bounding box when in bounding box style. VP2
-    then chooses the items of each viewport.
+    (2) and the selection bounding box item (3). Which of the first three are enabled depends on the
+    draw mode customData of the prim.
+
+    When the draw mode follows the viewport, the three items are enabled and each one has the VP2
+    draw mode of the display style it stands for: the splats are drawn when shaded or textured, the
+    points when in wireframe, and the bounding box when in bounding box style. VP2 then chooses the
+    items of each viewport. The other draw modes ignore the display style: the enabled items are
+    drawn in every style.
 
     The selection bounding box item draws the box in the selection highlight color, in every
     display style. It is enabled only while the Rprim is selected, and it cannot be picked.
@@ -147,19 +166,23 @@ private:
 
     MHWRender::MGeometry::DrawMode _GetItemDrawMode(DrawItemIndex itemIndex) const;
 
-    size_t _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+    HdVP2GaussianSplatUpdateData _FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate);
 
-    bool _UpdateColorOpacityShaderBuffer(
-        PXR_NS::HdSceneDelegate* sceneDelegate,
-        size_t                   numSplats,
-        const PXR_NS::VtValue&   shCoeffs,
-        size_t                   shStride);
+    bool _UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data);
 
-    void _UpdateSHTexture(const PXR_NS::VtValue& shCoeffs, size_t shStride, size_t degree);
+    void _ResetSplatShaderBuffers();
+
+    bool _UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    void _UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree);
 
     void _ReleaseSHTexture();
 
-    bool _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate, size_t numSplats);
+    bool _UpdateCovarianceShaderBuffers(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpdateData& data);
 
     MHWRender::MRenderItem* _CreateSplatRenderItem(const MString& name) const;
 

@@ -40,6 +40,7 @@ except ImportError:
     UsdVol = None
 
 SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
+DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
 
 class AttributeEditorTemplateTestCase(unittest.TestCase):
 
@@ -814,6 +815,129 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
 
         cmds.undo()
         self.assertIsNone(prim.GetCustomDataByKey(row.name))
+
+    def _findSplatSectionControl(self, startLayout):
+        '''Return the Draw mode drop-down in the Gaussian splat section, or None.'''
+        sectionName = getMayaUsdLibString('kLabelGaussianSplat')
+        # The section is open by default, so the AE is not rebuilt here.
+        frameLayout = self.searchForMayaControl(startLayout, cmds.frameLayout, sectionName)
+        if not frameLayout:
+            return None
+        return self.searchForMayaControl(
+            frameLayout, cmds.optionMenuGrp, getMayaUsdLibString('kLabelSplatDrawMode'))
+
+    def _createSplatInAE(self):
+        '''Create a stage with a splat prim shown in the AE. Return the proxy, the stage, the prim and its draw mode drop-down.'''
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        prim = stage.DefinePrim('/Splat', SPLAT_SCHEMA_NAME)
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        dropDown = self._findSplatSectionControl(startLayout)
+        # Let the AE delete the controls of its previous build, so their listeners are gone.
+        cmds.flushIdleQueue()
+        return proxyShape, stage, prim, dropDown
+
+    def _findParametersControl(self, prim):
+        '''Return the live parameters control that was created for the prim by the AE.'''
+        import gc
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import ParametersCustomControl
+        found = [o for o in gc.get_objects()
+                 if isinstance(o, ParametersCustomControl) and o.prim == prim
+                 and any(cmds.optionMenuGrp(w, exists=True) for w in o._widgets.values())]
+        self.assertTrue(found, 'Could not find the parameters control of the prim')
+        return found[-1]
+
+    def _shownDrawMode(self, dropDown):
+        return cmds.optionMenuGrp(dropDown, query=True, value=True)
+
+    def _label(self, choiceValue):
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DRAW_MODE
+        for value, labelKey in GAUSSIAN_SPLAT_DRAW_MODE.choices:
+            if value == choiceValue:
+                return getMayaUsdLibString(labelKey)
+
+    def test_TP_01_draw_mode_control_shown_for_splat_prim(self):
+        '''The draw mode drop-down is shown for a splat prim, with the default selected.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown, 'Could not find the Draw mode control of the splat prim')
+        self.assertEqual(self._label('followViewport'), self._shownDrawMode(dropDown))
+
+        # Follow viewport is the first item of the menu.
+        items = cmds.optionMenuGrp(dropDown, query=True, itemListLong=True)
+        labels = [cmds.menuItem(item, query=True, label=True) for item in items]
+        self.assertEqual(
+            ['Follow viewport', 'Gaussians', 'Points', 'Gaussians and points', 'Bounding box'],
+            labels)
+
+    def test_TP_03_pick_is_written_to_session_layer(self):
+        '''A pick is saved in the session layer only, and a second pick updates the value.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        control = self._findParametersControl(prim)
+        control.onParameterChanged(DRAW_MODE_KEY, 'points')
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('points', sessionSpec.customData['AdskMayaGSplats']['drawMode'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Splat')
+        self.assertNotIn('AdskMayaGSplats', rootSpec.customData)
+        self.assertEqual(self._label('points'), self._shownDrawMode(dropDown))
+
+        control.onParameterChanged(DRAW_MODE_KEY, 'boundingBox')
+        self.assertEqual('boundingBox', stage.GetSessionLayer().GetPrimAtPath('/Splat').customData['AdskMayaGSplats']['drawMode'])
+        self.assertNotIn('AdskMayaGSplats', stage.GetRootLayer().GetPrimAtPath('/Splat').customData)
+        self.assertEqual(self._label('boundingBox'), self._shownDrawMode(dropDown))
+
+    def test_TP_04_undo_restores_drop_down_and_custom_data(self):
+        '''Undo of the first pick restores the drop-down and the customData.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+
+        self._findParametersControl(prim).onParameterChanged(DRAW_MODE_KEY, 'points')
+        self.assertEqual('points', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        self.assertEqual(self._label('followViewport'), self._shownDrawMode(dropDown))
+
+    def test_TP_36_redo_shows_mode_again(self):
+        '''Redo of the first pick shows the mode again in the drop-down and the customData.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+
+        self._findParametersControl(prim).onParameterChanged(DRAW_MODE_KEY, 'splatsAndPoints')
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        cmds.redo()
+        self.assertEqual('splatsAndPoints', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        self.assertEqual(self._label('splatsAndPoints'), self._shownDrawMode(dropDown))
+
+    def testDrawModeMenuPickWritesTheSelectedChoice(self):
+        '''A menu pick writes the choice of the selected item; picking the shown one writes nothing.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        control = self._findParametersControl(prim)
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DRAW_MODE
+
+        # Points is the third item of the menu.
+        cmds.optionMenuGrp(dropDown, edit=True, select=3)
+        control._onMenuChanged(GAUSSIAN_SPLAT_DRAW_MODE)
+        self.assertEqual('points', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        # Picking the default again on a prim with no opinion writes no session-layer opinion.
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        cmds.optionMenuGrp(dropDown, edit=True, select=1)
+        control._onMenuChanged(GAUSSIAN_SPLAT_DRAW_MODE)
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertTrue(sessionSpec is None or 'AdskMayaGSplats' not in sessionSpec.customData)
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

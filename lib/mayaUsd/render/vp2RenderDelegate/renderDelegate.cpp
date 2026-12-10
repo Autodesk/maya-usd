@@ -209,7 +209,8 @@ public:
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("PointsFallbackShader");
-        _fallbackShaderNames.append("SplatFallbackShader");
+        // The splats have no constant-color shader: invalid splats draw their bounding box.
+        _fallbackShaderNames.append("");
 
         _cpvFallbackShaderNames.append(
             _useStandardSurface ? "FallbackCPVShaderStandardSurface" : "FallbackCPVShader");
@@ -244,6 +245,13 @@ public:
 
             constexpr float size[] = { 5.0, 5.0 };
             _3dCPVFatPointShader->setParameter(kPointSizeParameterName, size);
+        }
+
+        _splatCPVFatPointShader
+            = shaderMgr->getStockShader(MHWRender::MShaderManager::k3dCPVFatPointShader);
+        if (TF_VERIFY(_splatCPVFatPointShader)) {
+            _splatCPVFatPointShader->setParameter(kDiffuseParameterName, 1.0f);
+            _splatCPVFatPointShader->setParameter(kPointSizeParameterName, kSplatPointSize);
         }
 
         for (size_t i = 0; i < FallbackShaderTypeCount; i++) {
@@ -308,6 +316,13 @@ public:
         return GetFatPointShader(_splatFatPointShaders, color, kSplatPointSize);
     }
 
+    /*! \brief  Returns a 3d CPV fat point shader instance with the Gaussian splat point size.
+     */
+    MHWRender::MShaderInstance* GetSplatCPVFatPointShader() const
+    {
+        return _splatCPVFatPointShader;
+    }
+
     /*! \brief  Returns a 3d CPV solid-color shader instance.
      */
     MHWRender::MShaderInstance* Get3dCPVSolidShader() const { return _3dCPVSolidShader; }
@@ -369,7 +384,7 @@ public:
     */
     MHWRender::MShaderInstance* GetFallbackShader(const MColor& color, FallbackShaderType type)
     {
-        if (type >= FallbackShaderType::kCount) {
+        if (type >= FallbackShaderType::kCount || type == FallbackShaderType::kGaussianSplat) {
             return nullptr;
         }
 
@@ -417,15 +432,7 @@ public:
                     if (type == FallbackShaderType::kPoints) {
                         shader->addInputFragment("PointsGeometry", "GPUStage", "GPUStage");
                     }
-                    if (!(type == FallbackShaderType::kGaussianSplat)) {
-                        // The splat shaders output their color as is, they have no diffuse
-                        // parameter.
-                        shader->setParameter(kDiffuseParameterName, 1.0f);
-                    }
-
-                    if (type == FallbackShaderType::kGaussianSplat) {
-                        shader->addInputFragment("GaussianSplatGeometry", "GPUStage", "GPUStage");
-                    }
+                    shader->setParameter(kDiffuseParameterName, 1.0f);
                 }
             }
         }
@@ -542,6 +549,7 @@ public:
             _3dDefaultMaterialShader = nullptr;
             _3dCPVSolidShader = nullptr;
             _3dCPVFatPointShader = nullptr;
+            _splatCPVFatPointShader = nullptr;
         }
         _isInitialized = false;
     }
@@ -616,6 +624,8 @@ private:
 
     MHWRender::MShaderInstance* _3dCPVSolidShader { nullptr };    //!< 3d CPV solid-color shader
     MHWRender::MShaderInstance* _3dCPVFatPointShader { nullptr }; //!< 3d CPV fat point shader
+    //! 3d CPV fat point shader with the Gaussian splat point size
+    MHWRender::MShaderInstance* _splatCPVFatPointShader { nullptr };
 
     HdVP2ShaderCache _userCache; //!< A thread-safe cache of user generated shaders.
 };
@@ -1209,19 +1219,6 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetPointsFallbackCPVShader() co
     return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kPoints);
 }
 
-/*! \brief  Returns a constant-color Gaussian splat shader instance, for splats that have no
-            color of their own.
-
-    \param color    Color to set on given shader instance
-
-    \return A new or existing copy of shader instance with given color parameter set, or null when
-            the splat fragments failed to register
-*/
-MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackShader(const MColor& color) const
-{
-    return sShaderCache.GetFallbackShader(color, FallbackShaderType::kGaussianSplat);
-}
-
 /*! \brief  Returns the Gaussian splat shader, which colors each splat from a per-splat stream.
 
     \return The shader instance, or null when the splat fragments failed to register
@@ -1240,6 +1237,14 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackCPVShader() con
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFatPointShader(const MColor& color) const
 {
     return sShaderCache.GetSplatFatPointShader(color);
+}
+
+/*! \brief  Returns the fat point shader for the points of a Gaussian splat, which colors each point
+            from a per-vertex stream.
+ */
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatCPVFatPointShader() const
+{
+    return sShaderCache.GetSplatCPVFatPointShader();
 }
 
 /*! \brief  Returns a 3d solid-color shader.
