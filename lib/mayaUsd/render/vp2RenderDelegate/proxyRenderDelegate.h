@@ -50,6 +50,12 @@
 #define OPENMAYA_MPXSUBSCENEOVERRIDE_LATEST_NAMESPACE OPENMAYA_MAJOR_NAMESPACE
 #endif
 
+#if PXR_VERSION >= 2605
+namespace MAYAUSD_NS_DEF {
+class GaussianSplatCustomDataListener;
+} // namespace MAYAUSD_NS_DEF
+#endif
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 class HdRenderDelegate;
@@ -414,6 +420,10 @@ private:
     bool _isPopulated {
         false
     }; //!< If false, the producer wasn't populated yet within render index
+#if PXR_VERSION >= 2605
+    //! Re-syncs the Gaussian splat rprims whose customData changed. Lives while populated.
+    std::unique_ptr<MAYAUSD_NS::GaussianSplatCustomDataListener> _splatCustomDataListener;
+#endif
     bool _selectionChanged { true };   //!< Whether there is any selection change or not
     bool _colorPrefsChanged { false }; //!< Whether there is any color preferences change or not
     bool _refreshRequested { false };  //!< True when a refresh has been requested.

@@ -34,6 +34,13 @@ import mayaUsd.ufe
 
 import ufe
 
+try:
+    from pxr import UsdVol
+except ImportError:
+    UsdVol = None
+
+SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
+
 class AttributeEditorTemplateTestCase(unittest.TestCase):
 
     @classmethod
@@ -745,6 +752,68 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
         # check for the proxyPrim relationship property in the Extra attributes section
         proxyPrimControl = self.searchForMayaControl(frameLayout, cmds.text, 'Proxy Prim')
         self.assertIsNotNone(proxyPrimControl, 'Could not find Proxy Prim relationship property in Extra attributes section')
+
+    # Gaussian splat section
+
+    def _requireSplatSchema(self):
+        if UsdVol is None or not hasattr(UsdVol, SPLAT_SCHEMA_NAME):
+            self.skipTest('Test only available if USD has the %s schema.' % SPLAT_SCHEMA_NAME)
+
+    def _showPrimInAE(self, proxyShape, primPath, typeName):
+        '''Select the prim, show the AE, and return the start layout of the prim type.'''
+        cmds.select(proxyShape + ',' + primPath, r=True)
+        mel.eval('openAEWindow')
+        formLayout = self.attrEdFormLayoutName(typeName)
+        self.assertTrue(cmds.formLayout(formLayout, exists=True))
+        return cmds.formLayout(formLayout, query=True, fullPathName=True)
+
+    def _findSplatSection(self, startLayout):
+        '''Return the Gaussian splat section frame layout, or None.'''
+        sectionName = getMayaUsdLibString('kLabelGaussianSplat')
+        return self.searchForMayaControl(startLayout, cmds.frameLayout, sectionName)
+
+    def testGaussianSplatSectionShownForSplatPrim(self):
+        '''The Gaussian splat section is shown for a splat prim.'''
+        self._requireSplatSchema()
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        stage.DefinePrim('/Splat', SPLAT_SCHEMA_NAME)
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        self.assertIsNotNone(self._findSplatSection(startLayout))
+
+    def testGaussianSplatSectionNotShownForMesh(self):
+        '''The Gaussian splat section is not shown for a prim that is not a splat.'''
+        self._requireSplatSchema()
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        stage.DefinePrim('/Mesh', 'Mesh')
+        startLayout = self._showPrimInAE(proxyShape, '/Mesh', 'Mesh')
+        self.assertIsNone(self._findSplatSection(startLayout))
+
+    def testSetCustomDataParameterWritesToSessionLayerAndUndoes(self):
+        '''A customData row is written to the session layer only, and one undo removes it.'''
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import ParameterRow, STORAGE_CUSTOM_DATA
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import setCustomDataParameter
+
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        prim = stage.DefinePrim('/Prim', 'Xform')
+        row = ParameterRow(
+            name='Test:value', usdType='string', widget=None, choices=(), default='a',
+            storage=STORAGE_CUSTOM_DATA, labelKey='', annKey='')
+        self.assertIsNone(prim.GetCustomDataByKey(row.name))
+
+        setCustomDataParameter(prim, row, 'b')
+
+        self.assertEqual('b', prim.GetCustomDataByKey(row.name))
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Prim')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('b', sessionSpec.customData['Test']['value'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Prim')
+        self.assertNotIn('Test', rootSpec.customData)
+
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(row.name))
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

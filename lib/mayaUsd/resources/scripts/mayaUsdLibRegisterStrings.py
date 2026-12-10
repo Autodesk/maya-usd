@@ -86,6 +86,7 @@ __mayaUsdLibStringResources = {
     'kUseOutlinerColorAnn': 'Apply the Outliner color to the display of the prim name in the Outliner.',
     'kOutlinerColorAnn': 'The color of the text displayed in the Outliner.',
     'kTransforms': 'Transforms',
+    'kLabelGaussianSplat': 'Gaussian splat',
 
     # mayaUsdAddMayaReference.py
     'kErrorGroupPrimExists': 'Group prim "^1s" already exists under "^2s". Choose prim name other than "^1s" to proceed.',

@@ -1509,6 +1509,67 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             with self.subTest(displayType=name):
                 self._assertNoHighlightBox(box)
 
+    # Visibility, empty prims and other prims
+
+    def _assertSameBlobs(self, expected, actual):
+        """Assert that two snapshots have the same pixels (within a small noise)."""
+        for name in expected:
+            self.assertAlmostEqual(
+                actual[name].count, expected[name].count,
+                delta=0.005 * expected['all'].count + 16, msg=name)
+
+    def _recordErrors(self):
+        """Return the list that receives the Maya errors logged from now on."""
+        mayaUsdLib.DiagnosticDelegate.Flush()
+        messages = []
+
+        def onOutput(message, messageType, clientData):
+            if messageType == OpenMaya.MCommandMessage.kError:
+                messages.append(message)
+
+        callbackId = OpenMaya.MCommandMessage.addCommandOutputCallback(onOutput)
+        self.addCleanup(OpenMaya.MMessage.removeCallback, callbackId)
+        return messages
+
+    def testCustomDataEditOnMeshChangesNothing(self):
+        """A customData edit on a mesh re-syncs the mesh: its pixels are the same, with no error."""
+        stage = self._createStage()
+        cube = UsdGeom.Cube.Define(stage, '/Cube')
+        cube.GetSizeAttr().Set(2.0)
+
+        expected = self._snapshotBlobs()
+        self.assertGreater(expected['all'].count, 10000)
+
+        errors = self._recordErrors()
+        for value in (1, 2):
+            cube.GetPrim().SetCustomDataByKey('test:unrelated', value)
+            self._assertSameBlobs(expected, self._snapshotBlobs())
+        mayaUsdLib.DiagnosticDelegate.Flush()
+        self.assertEqual(errors, [])
+
+    def testUnrelatedCustomDataEditOnSplatPrimChangesNoPixels(self):
+        """
+        An edit of another customData key re-syncs the mesh and the splat prims (any prim with an
+        rprim is marked), and their pixels do not change.
+        """
+        stage = self._createStage()
+        cube = UsdGeom.Cube.Define(stage, '/Cube')
+        cube.GetSizeAttr().Set(1.0)
+        UsdGeom.XformCommonAPI(cube).SetTranslate(Gf.Vec3d(0.0, 1.5, 0.0))
+        splat = self._defineRgbRow(stage)
+        UsdGeom.XformCommonAPI(splat).SetTranslate(Gf.Vec3d(0.0, -1.2, 0.0))
+
+        expected = self._snapshotBlobs()
+        self.assertGreater(expected['all'].count, 10000)
+
+        errors = self._recordErrors()
+        for value in (1, 2):
+            for prim in (cube.GetPrim(), splat):
+                prim.SetCustomDataByKey('test:unrelated', value)
+            self._assertSameBlobs(expected, self._snapshotBlobs())
+        mayaUsdLib.DiagnosticDelegate.Flush()
+        self.assertEqual(errors, [])
+
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

@@ -1,0 +1,42 @@
+# Copyright 2026 Autodesk
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+'''
+Table of the parameters shown by a parameters section of the Attribute Editor.
+
+Each row describes one parameter: its name, USD type, widget, choices or range,
+default and where it is stored. The table holds data only. The code that shows
+and writes the rows lives in parametersCustomControl.py.
+'''
+
+import collections
+
+STORAGE_CUSTOM_DATA = 'customData'
+STORAGE_PRIMVAR = 'primvar'
+
+# name:     the customData key, or the primvar name, depending on the storage.
+# usdType:  the USD value type name, for example 'string'.
+# widget:   the kind of widget that shows the parameter.
+# choices:  the allowed values, or the (min, max) tuple of a range.
+# default:  the value shown when the parameter is not authored.
+# storage:  STORAGE_CUSTOM_DATA or STORAGE_PRIMVAR.
+# labelKey: the key, in the strings file, of the label of the parameter.
+# annKey:   the key, in the strings file, of the tooltip of the parameter.
+ParameterRow = collections.namedtuple(
+    'ParameterRow',
+    ['name', 'usdType', 'widget', 'choices', 'default', 'storage', 'labelKey', 'annKey'])
+
+# The rows of the Gaussian splat section, in display order.
+GAUSSIAN_SPLAT_PARAMETERS = ()

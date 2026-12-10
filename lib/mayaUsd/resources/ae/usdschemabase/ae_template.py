@@ -23,6 +23,8 @@ from .materialCustomControl import MaterialCustomControl, CollectionMaterialCust
 from .metadataCustomControl import MetadataCustomControl
 from .assetInfoCustomControl import AssetInfoCustomControl
 from .relationshipCustomControl import RelationshipCustomControl
+from .parametersCustomControl import ParametersCustomControl
+from .parameterTable import GAUSSIAN_SPLAT_PARAMETERS
 from .observers import UfeAttributesObserver, UfeConnectionChangedObserver, UsdNoticeListener
 from .layouts.shaderLayout import AEShaderLayout
 from .layouts.renderSettingsLayout import AERenderSettingsLayout
@@ -147,6 +149,7 @@ class AETemplate(object):
             'shader',
             'transforms',
             'display',
+            'gaussianSplat',
             'extraAttributes',
             'assetInfo',
             '.*AccessibilityAPI',
@@ -359,6 +362,13 @@ class AETemplate(object):
             customDataControl = DisplayCustomControl(self.item, self.prim)
             usdNoticeControl = UsdNoticeListener(self.prim, [customDataControl])
             self.defineCustom(customDataControl)
+            self.defineCustom(usdNoticeControl)
+
+    def createGaussianSplatSection(self, sectionName, attrs, schemasAttributes, collapse):
+        with ufeAeTemplate.Layout(self, getMayaUsdLibString('kLabelGaussianSplat'), collapse=False):
+            parametersControl = ParametersCustomControl(self.prim, GAUSSIAN_SPLAT_PARAMETERS)
+            usdNoticeControl = UsdNoticeListener(self.prim, [parametersControl])
+            self.defineCustom(parametersControl)
             self.defineCustom(usdNoticeControl)
 
     def createAssetInfoSection(self, sectionName, attrs, schemasAttributes, collapse):
@@ -642,6 +652,9 @@ class AETemplate(object):
                 schemasAttributes['transforms'] = attrsToAdd
             elif schemaTypeName == 'UsdGeomImageable':
                 schemasAttributes['display'] = attrsToAdd
+            elif schemaTypeName == 'UsdVolParticleField3DGaussianSplat':
+                # Only exists when the USD version has the splat schema.
+                schemasAttributes['gaussianSplat'] = []
 
         return schemasAttributes
 
@@ -680,6 +693,7 @@ class AETemplate(object):
             'shader': self.createShaderAttributesSection,
             'transforms': self.createTransformAttributesSection,
             'display': self.createDisplaySection,
+            'gaussianSplat': self.createGaussianSplatSection,
             'extraAttributes': self.createCustomExtraAttrs,
             'assetInfo': self.createAssetInfoSection,
             'metadata': self.createMetadataSection,
