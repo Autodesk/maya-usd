@@ -33,7 +33,7 @@
 
 namespace MAYAUSD_NS_DEF {
 
-//! The arrays fetched by one Sync. Defined in the source file.
+//! The arrays fetched by one Sync, and the splats kept for drawing. Defined in the source file.
 struct HdVP2GaussianSplatUpdateData;
 
 //! What a splat prim draws, from its draw mode customData.
@@ -58,7 +58,8 @@ struct HdVP2GaussianSplatSHTexture
 */
 struct HdVP2GaussianSplatSharedData
 {
-    //! Number of splats. Zero when there are no usable positions.
+    //! Number of drawn splats (K, not the prim's N when a density reduces them).
+    //! Zero when there are no usable positions.
     size_t _numSplats { 0 };
 
     //! Position buffer. Null until the first splats, or when it cannot be acquired.

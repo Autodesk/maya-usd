@@ -27,18 +27,20 @@ STORAGE_CUSTOM_DATA = 'customData'
 STORAGE_PRIMVAR = 'primvar'
 
 WIDGET_DROP_DOWN = 'dropDown'
+WIDGET_SLIDER = 'slider'
 
 # name:     the customData key, or the primvar name, depending on the storage.
 # usdType:  the USD value type name, for example 'string'.
 # widget:   one of the WIDGET_* constants.
 # choices:  for a drop-down, a tuple of (value, label string key).
+# range:    for a slider, the (minimum, maximum) pair.
 # default:  the value shown when the parameter is not authored.
 # storage:  STORAGE_CUSTOM_DATA or STORAGE_PRIMVAR.
 # labelKey: the key, in the strings file, of the label of the parameter.
 # annKey:   the key, in the strings file, of the tooltip of the parameter.
 ParameterRow = collections.namedtuple(
     'ParameterRow',
-    ['name', 'usdType', 'widget', 'choices', 'default', 'storage', 'labelKey', 'annKey'])
+    ['name', 'usdType', 'widget', 'choices', 'range', 'default', 'storage', 'labelKey', 'annKey'])
 
 GAUSSIAN_SPLAT_DRAW_MODE = ParameterRow(
     name='AdskMayaGSplats:drawMode',
@@ -51,10 +53,23 @@ GAUSSIAN_SPLAT_DRAW_MODE = ParameterRow(
         ('splatsAndPoints', 'kLabelSplatDrawModeGaussiansAndPoints'),
         ('boundingBox', 'kLabelSplatDrawModeBoundingBox'),
     ),
+    range=None,
     default='followViewport',
     storage=STORAGE_CUSTOM_DATA,
     labelKey='kLabelSplatDrawMode',
     annKey='kSplatDrawModeAnn')
 
+# The percentage of the splats to draw, keeping the most important ones. 100 draws every splat.
+GAUSSIAN_SPLAT_DENSITY = ParameterRow(
+    name='AdskMayaGSplats:density',
+    usdType='float',
+    widget=WIDGET_SLIDER,
+    choices=None,
+    range=(0.0, 100.0),
+    default=100.0,
+    storage=STORAGE_CUSTOM_DATA,
+    labelKey='kLabelSplatDensity',
+    annKey='kSplatDensityAnn')
+
 # The rows of the Gaussian splat section, in display order.
-GAUSSIAN_SPLAT_PARAMETERS = (GAUSSIAN_SPLAT_DRAW_MODE,)
+GAUSSIAN_SPLAT_PARAMETERS = (GAUSSIAN_SPLAT_DRAW_MODE, GAUSSIAN_SPLAT_DENSITY)

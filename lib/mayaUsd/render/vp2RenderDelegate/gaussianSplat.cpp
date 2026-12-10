@@ -44,6 +44,9 @@
 #include <maya/MViewport2Renderer.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -58,7 +61,7 @@ constexpr short kInvalidSHDegree = -1;
 
 } // namespace
 
-/*! \brief  The arrays fetched by one Sync.
+/*! \brief  The arrays fetched by one Sync, and the splats kept for drawing.
 
     It lives on the stack of Sync: nothing may keep it, or any of its arrays, after Sync returns.
 */
@@ -79,8 +82,18 @@ struct HdVP2GaussianSplatUpdateData
     //! range or has an unsupported type.
     size_t _shStride { 0 };
 
-    //! Number of splats, from the positions. Zero when there are no usable positions.
+    //! Source index of each drawn splat, in no particular order. Empty when every splat is drawn.
+    std::vector<uint32_t> _kept;
+
+    //! Number of splats of the prim (N), from the positions. Coherence is judged against it. Zero
+    //! when there are no usable positions.
     size_t NumSplats() const { return _positions.GetArraySize(); }
+
+    //! Number of splats to draw, K <= N.
+    size_t NumDrawn() const { return _kept.empty() ? NumSplats() : _kept.size(); }
+
+    //! The source index of the i-th drawn splat.
+    size_t Source(size_t i) const { return _kept.empty() ? i : _kept[i]; }
 };
 
 namespace {
@@ -103,6 +116,7 @@ const MString kSplatCovarianceDiagonalStr("splatCovarianceDiagonal");
 
 //! customData keys of the splat prims.
 const PXR_NS::TfToken kDrawModeKey("AdskMayaGSplats:drawMode");
+const PXR_NS::TfToken kDensityKey("AdskMayaGSplats:density");
 
 //! Every display style but the bounding box, same as the one of the wireframe display layer
 //! override in mayaPrimCommon.cpp.
@@ -153,6 +167,82 @@ HdVP2GaussianSplatDrawMode _ReadDrawMode(const PXR_NS::UsdPrim& prim)
         return HdVP2GaussianSplatDrawMode::kBoundingBox;
     }
     return HdVP2GaussianSplatDrawMode::kFollowViewport;
+}
+
+/*! \brief  Read the density of a prim from its customData, a percentage in [0, 100].
+
+    \return zero when the key is missing, not a number, or negative. Zero or at least 100 draws
+            every splat.
+ */
+double _ReadDensity(const PXR_NS::UsdPrim& prim)
+{
+    if (!prim) {
+        return 0.0;
+    }
+
+    const PXR_NS::VtValue value = prim.GetCustomDataByKey(kDensityKey);
+    double                percentage = 0.0;
+    if (value.IsHolding<double>()) {
+        percentage = value.UncheckedGet<double>();
+    } else if (value.IsHolding<float>()) {
+        percentage = value.UncheckedGet<float>();
+    } else if (value.IsHolding<int>()) {
+        percentage = value.UncheckedGet<int>();
+    }
+    return (std::isnan(percentage) || percentage < 0.0) ? 0.0 : percentage;
+}
+
+/*! \brief  Select the numKept most important splats of numSplats (numKept < numSplats).
+
+    The importance is the opacity (in [0,1]) times the product of the scale. A missing opacity, or
+    one that has fewer than numSplats values, counts as 1, as do missing or unusable scales. A
+    not-a-number score ranks last. Ties are kept in no particular order.
+
+    \return the kept indices, in no particular order.
+*/
+std::vector<uint32_t> _SelectSplats(
+    const PXR_NS::VtValue& opacities,
+    const PXR_NS::VtValue& scales,
+    size_t                 numSplats,
+    size_t                 numKept)
+{
+    // Half precision values are cast to float. A value that cannot be cast is empty.
+    const PXR_NS::VtValue opacityValues = opacities.GetArraySize() >= numSplats
+        ? PXR_NS::VtValue::Cast<PXR_NS::VtFloatArray>(opacities)
+        : PXR_NS::VtValue();
+    const PXR_NS::VtValue scaleValues = scales.GetArraySize() >= numSplats
+        ? PXR_NS::VtValue::Cast<PXR_NS::VtVec3fArray>(scales)
+        : PXR_NS::VtValue();
+    const PXR_NS::VtFloatArray* const opacityArray = opacityValues.IsHolding<PXR_NS::VtFloatArray>()
+        ? &opacityValues.UncheckedGet<PXR_NS::VtFloatArray>()
+        : nullptr;
+    const PXR_NS::VtVec3fArray* const scaleArray = scaleValues.IsHolding<PXR_NS::VtVec3fArray>()
+        ? &scaleValues.UncheckedGet<PXR_NS::VtVec3fArray>()
+        : nullptr;
+
+    std::vector<std::pair<float, uint32_t>> scoreIndexPairs(numSplats);
+    for (size_t i = 0; i < numSplats; ++i) {
+        const float opacity = opacityArray ? PXR_NS::GfClamp((*opacityArray)[i], 0.0f, 1.0f) : 1.0f;
+        const PXR_NS::GfVec3f scale = scaleArray ? (*scaleArray)[i] : PXR_NS::GfVec3f(1.0f);
+        const float           score = opacity * (scale[0] * scale[1] * scale[2]);
+        // A not-a-number score ranks last, so that the scores have a strict order.
+        scoreIndexPairs[i] = { std::isnan(score) ? -std::numeric_limits<float>::infinity() : score,
+                               static_cast<uint32_t>(i) };
+    }
+
+    std::nth_element(
+        scoreIndexPairs.begin(),
+        scoreIndexPairs.begin() + numKept,
+        scoreIndexPairs.end(),
+        [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
+            return a.first > b.first;
+        });
+
+    std::vector<uint32_t> kept(numKept);
+    for (size_t i = 0; i < numKept; ++i) {
+        kept[i] = scoreIndexPairs[i].second;
+    }
+    return kept;
 }
 
 /*! \brief  Acquire numSplats values of a buffer for writing, creating it if needed.
@@ -312,19 +402,19 @@ void _CommitFloatStream(
     delegate->GetVP2ResourceRegistry().EnqueueCommit([buffer, data]() { buffer->commit(data); });
 }
 
-/*! \brief  Write the rgb color of each splat, from its first SH coefficient, in either
+/*! \brief  Write the rgb color of each drawn splat, from its first SH coefficient, in either
             precision.
 
     Each rgb starts 4 floats after the previous one.
 */
 void _WriteSH0Colors(const HdVP2GaussianSplatUpdateData& data, float* out)
 {
-    const size_t numSplats = data.NumSplats();
+    const size_t numSplats = data.NumDrawn();
 
     if (data._coeffs.IsHolding<PXR_NS::VtVec3hArray>()) {
         const auto& shCoeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3hArray>();
         for (size_t i = 0; i < numSplats; ++i) {
-            const auto& coeff = shCoeffs[i * data._shStride];
+            const auto& coeff = shCoeffs[data.Source(i) * data._shStride];
             out[0] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[0]), 0.0f, 1.0f);
             out[1] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[1]), 0.0f, 1.0f);
             out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
@@ -333,7 +423,7 @@ void _WriteSH0Colors(const HdVP2GaussianSplatUpdateData& data, float* out)
     } else if (data._coeffs.IsHolding<PXR_NS::VtVec3fArray>()) {
         const auto& shCoeffs = data._coeffs.UncheckedGet<PXR_NS::VtVec3fArray>();
         for (size_t i = 0; i < numSplats; ++i) {
-            const auto& coeff = shCoeffs[i * data._shStride];
+            const auto& coeff = shCoeffs[data.Source(i) * data._shStride];
             out[0] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[0]), 0.0f, 1.0f);
             out[1] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[1]), 0.0f, 1.0f);
             out[2] = PXR_NS::GfClamp(0.5f + kSH_C0 * float(coeff[2]), 0.0f, 1.0f);
@@ -371,7 +461,7 @@ bool _PackSHTexels(
     unsigned int                        maxHeight,
     _SHTexels&                          texels)
 {
-    const size_t numSplats = data.NumSplats();
+    const size_t numSplats = data.NumDrawn();
     const size_t numCoeffs = (degree + 1) * (degree + 1);
     const size_t texelsPerSplat = (3 * numCoeffs + 3) / 4;
     const size_t numTexels = numSplats * texelsPerSplat;
@@ -392,7 +482,7 @@ bool _PackSHTexels(
         for (size_t i = 0; i < numSplats; ++i) {
             float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
             for (size_t c = 0; c < numCoeffs; ++c) {
-                const auto& coeff = coeffs[i * data._shStride + c];
+                const auto& coeff = coeffs[data.Source(i) * data._shStride + c];
                 out[3 * c] = float(coeff[0]);
                 out[3 * c + 1] = float(coeff[1]);
                 out[3 * c + 2] = float(coeff[2]);
@@ -404,7 +494,7 @@ bool _PackSHTexels(
         for (size_t i = 0; i < numSplats; ++i) {
             float* const out = texels._data.data() + i * 4 * texels._texelsPerSplat;
             for (size_t c = 0; c < numCoeffs; ++c) {
-                const auto& coeff = coeffs[i * data._shStride + c];
+                const auto& coeff = coeffs[data.Source(i) * data._shStride + c];
                 out[3 * c] = float(coeff[0]);
                 out[3 * c + 1] = float(coeff[1]);
                 out[3 * c + 2] = float(coeff[2]);
@@ -464,12 +554,12 @@ void HdVP2GaussianSplat::Sync(
         auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
         _splatSharedData._drawMode = _ReadDrawMode(param->GetDrawScene().GetUsdPrim(GetId()));
 
-        // Fetch each array once, for all the buffers. The bundle is local: nothing keeps it after
-        // Sync returns.
+        // Fetch each array once and rank the splats once, for all the buffers. The bundle is local:
+        // nothing keeps it after Sync returns.
         const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate);
 
         // The selection highlight is drawn even when the data is invalid.
-        _splatSharedData._numSplats = data.NumSplats();
+        _splatSharedData._numSplats = data.NumDrawn();
 
         // Without splats, the items are off and keep their buffers.
         if (data.NumSplats() > 0 && !_UpdateSplatBuffers(data)) {
@@ -495,9 +585,10 @@ PXR_NS::HdReprSharedPtr HdVP2GaussianSplat::_GetOwningRepr() const
     return nullptr;
 }
 
-/*! \brief  Fetch the arrays of the splats.
+/*! \brief  Fetch the arrays of the splats, and select the ones to draw from the density.
 
-    The positions are left empty when they are not usable, so that the count is zero.
+    The positions are left empty when they are not usable, so that the counts are zero. The splats
+    are ranked only when the density draws a fraction of them.
 */
 HdVP2GaussianSplatUpdateData
 HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
@@ -528,6 +619,21 @@ HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
     data._scales = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->scales);
     data._orientations = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->orientations);
 
+    // Zero or at least 100 draws every splat.
+    auto* const  param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
+    const double density = _ReadDensity(param->GetDrawScene().GetUsdPrim(id));
+    if (density <= 0.0 || density >= 100.0) {
+        return data;
+    }
+
+    // Draw at least one splat. Divide last, so that a whole percentage of a multiple of 100 splats
+    // is exact.
+    const double count = std::floor(static_cast<double>(numSplats) * density / 100.0);
+    const size_t numDrawn
+        = static_cast<size_t>(std::clamp(count, 1.0, static_cast<double>(numSplats)));
+    if (numDrawn < numSplats) {
+        data._kept = _SelectSplats(data._opacities, data._scales, numSplats, numDrawn);
+    }
     return data;
 }
 
@@ -577,13 +683,13 @@ void HdVP2GaussianSplat::_ResetSplatShaderBuffers()
     _ReleaseSHTexture();
 }
 
-/*! \brief  Fill the positions buffer.
+/*! \brief  Fill the positions buffer with the drawn splats.
 
     \return false when the buffer cannot be acquired.
 */
 bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
 {
-    const size_t numSplats = data.NumSplats();
+    const size_t numSplats = data.NumDrawn();
     float* const out = _AcquireFloatStream(
         _splatSharedData._positionsBuffer, numSplats, 3, MHWRender::MGeometry::kPosition);
     if (!out) {
@@ -592,7 +698,7 @@ bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUp
 
     const auto& positions = data._positions.UncheckedGet<PXR_NS::VtVec3fArray>();
     for (size_t i = 0; i < numSplats; ++i) {
-        const PXR_NS::GfVec3f& position = positions[i];
+        const PXR_NS::GfVec3f& position = positions[data.Source(i)];
         out[3 * i] = position[0];
         out[3 * i + 1] = position[1];
         out[3 * i + 2] = position[2];
@@ -613,7 +719,7 @@ bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUp
 */
 bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
 {
-    const size_t                               numSplats = data.NumSplats();
+    const size_t                               numSplats = data.NumDrawn();
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
     float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4);
     if (!bufferData) {
@@ -624,7 +730,7 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSpla
 
     const auto writeOpacities = [&](const auto& values) {
         for (size_t i = 0; i < numSplats; ++i) {
-            bufferData[4 * i + 3] = PXR_NS::GfClamp(float(values[i]), 0.0f, 1.0f);
+            bufferData[4 * i + 3] = PXR_NS::GfClamp(float(values[data.Source(i)]), 0.0f, 1.0f);
         }
     };
     const PXR_NS::VtValue& opacities = data._opacities;
@@ -649,7 +755,8 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSpla
     does not fit the device, it is released and the splats use the SH0 color stream.
 
     The geometry stage reads the texels of a splat at its primitive ID.
-    This assumes that the primitive ID is the splat index of the texture.
+    This assumes that the primitive ID is the splat index of the texture: the rows follow the drawn
+    splats, in the order of the vertex streams.
 */
 void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree)
 {
@@ -683,7 +790,7 @@ void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& da
             "Gaussian splat %s: the SH data (%zu splats, degree %zu) does not fit the GPU "
             "texture limit (%u x %u), using the SH0 color.",
             id.GetText(),
-            data.NumSplats(),
+            data.NumDrawn(),
             degree,
             maxWidth,
             maxHeight);
@@ -775,6 +882,8 @@ void HdVP2GaussianSplat::_ReleaseSHTexture()
     there is no color stream. The stream is opaque: the points do not follow the opacity of the
     splats.
 
+    The points are the drawn splats: the colors follow the kept order, as the positions do.
+
     \return false when the stream is needed but cannot be acquired.
 */
 bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpdateData& data)
@@ -786,7 +895,7 @@ bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpda
         return true;
     }
 
-    const size_t                              numSplats = data.NumSplats();
+    const size_t                              numSplats = data.NumDrawn();
     std::shared_ptr<MHWRender::MVertexBuffer> buffer;
     float* const out = _AcquireFloatStream(buffer, numSplats, 4, MHWRender::MGeometry::kColor);
     if (!out) {
@@ -804,13 +913,14 @@ bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpda
 
 /*! \brief  Compute the covariance buffers from the orientations and scales.
 
-    Missing orientations or scales default to the identity and a unit scale.
+    Missing orientations or scales default to the identity and a unit scale. The i-th drawn splat
+    takes the values of its source splat.
 
     \return false when a buffer cannot be acquired.
 */
 bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(const HdVP2GaussianSplatUpdateData& data)
 {
-    const size_t numSplats = data.NumSplats();
+    const size_t numSplats = data.NumDrawn();
     float* const diagonalData
         = _AcquireFloatStream(_splatSharedData._covarianceDiagonalBuffer, numSplats, 3);
     float* const bottomLeftData
@@ -824,8 +934,9 @@ bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(const HdVP2GaussianSplat
     // bottom left triangle (yx, zx, zy).
     const auto fillCovariances = [&](const auto& orientationsArray, const auto& scalesArray) {
         for (size_t i = 0; i < numSplats; ++i) {
+            const size_t             source = data.Source(i);
             const PXR_NS::GfMatrix3f m = _ComputeCovarianceMat(
-                PXR_NS::GfQuatf(orientationsArray[i]), PXR_NS::GfVec3f(scalesArray[i]));
+                PXR_NS::GfQuatf(orientationsArray[source]), PXR_NS::GfVec3f(scalesArray[source]));
             float* const diagonal = diagonalData + 3 * i;
             float* const bottomLeft = bottomLeftData + 3 * i;
             diagonal[0] = m[0][0];

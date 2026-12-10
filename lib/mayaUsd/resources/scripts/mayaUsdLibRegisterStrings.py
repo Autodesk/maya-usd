@@ -94,6 +94,8 @@ __mayaUsdLibStringResources = {
     'kLabelSplatDrawModePoints': 'Points',
     'kLabelSplatDrawModeGaussiansAndPoints': 'Gaussians and points',
     'kLabelSplatDrawModeBoundingBox': 'Bounding box',
+    'kLabelSplatDensity': 'Density',
+    'kSplatDensityAnn': 'Percentage of the splats to draw, keeping the most important ones. 100 draws every splat. The value is saved with the Maya scene on the session layer, not in the USD files.',
 
     # mayaUsdAddMayaReference.py
     'kErrorGroupPrimExists': 'Group prim "^1s" already exists under "^2s". Choose prim name other than "^1s" to proceed.',

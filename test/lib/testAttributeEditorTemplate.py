@@ -41,6 +41,7 @@ except ImportError:
 
 SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
 DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
+DENSITY_KEY = 'AdskMayaGSplats:density'
 
 class AttributeEditorTemplateTestCase(unittest.TestCase):
 
@@ -800,7 +801,7 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
         proxyShape, stage = mayaUtils.createProxyAndStage()
         prim = stage.DefinePrim('/Prim', 'Xform')
         row = ParameterRow(
-            name='Test:value', usdType='string', widget=None, choices=(), default='a',
+            name='Test:value', usdType='string', widget=None, choices=(), range=None, default='a',
             storage=STORAGE_CUSTOM_DATA, labelKey='', annKey='')
         self.assertIsNone(prim.GetCustomDataByKey(row.name))
 
@@ -938,6 +939,114 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
         control._onMenuChanged(GAUSSIAN_SPLAT_DRAW_MODE)
         sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
         self.assertTrue(sessionSpec is None or 'AdskMayaGSplats' not in sessionSpec.customData)
+
+    def _densitySlider(self, prim):
+        '''Return the density slider of the live parameters control of the prim, and its row.'''
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DENSITY
+        control = self._findParametersControl(prim)
+        return control, control._widgets[GAUSSIAN_SPLAT_DENSITY.name], GAUSSIAN_SPLAT_DENSITY
+
+    def testDensitySliderShownWithDefaultAndRange(self):
+        '''The density slider is shown in the splat section with the default 100 and a 0 to 100 range.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        control, slider, row = self._densitySlider(prim)
+
+        self.assertTrue(cmds.floatSliderGrp(slider, exists=True))
+        self.assertEqual(getMayaUsdLibString('kLabelSplatDensity'), cmds.floatSliderGrp(slider, query=True, label=True))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+        self.assertAlmostEqual(0.0, cmds.floatSliderGrp(slider, query=True, minValue=True))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, maxValue=True))
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+
+    def testDensitySliderValueIsWrittenToSessionLayer(self):
+        '''A value set on the slider is written, in 0 to 100, to the session layer only.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        cmds.floatSliderGrp(slider, edit=True, value=25.0)
+        control._onChanged(row, 25.0)
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertAlmostEqual(25.0, sessionSpec.customData['AdskMayaGSplats']['density'])
+        self.assertNotIn('AdskMayaGSplats', stage.GetRootLayer().GetPrimAtPath('/Splat').customData)
+        self.assertAlmostEqual(25.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # A value out of the range is clamped.
+        control._onChanged(row, 250.0)
+        self.assertAlmostEqual(100.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+        cmds.undo()
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+    def testDensitySliderDragIsOneUndoStep(self):
+        '''Several preview values then a final one leave exactly one undo step.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        # Start from an authored value, so that the undo has something to go back to.
+        control._onChanged(row, 80.0)
+        self.assertAlmostEqual(80.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+        for value in (70.0, 50.0, 30.0):
+            control._onDrag(row, value)
+            self.assertAlmostEqual(value, prim.GetCustomDataByKey(DENSITY_KEY))
+        control._onChanged(row, 20.0)
+        self.assertAlmostEqual(20.0, prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(20.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # One undo returns to the value from before the drag, not to a preview.
+        cmds.undo()
+        self.assertAlmostEqual(80.0, prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(80.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # The next undo is the first edit: the drag added nothing else.
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+
+        cmds.redo()
+        cmds.redo()
+        self.assertAlmostEqual(20.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+    def testDensitySliderReadValueValidatesTheCustomData(self):
+        '''A value that is not a number shows the default, and one out of range is clamped.'''
+        from pxr import Usd
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.SetCustomDataByKey(DENSITY_KEY, 'half')
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, float('nan'))
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, -5.0)
+            self.assertAlmostEqual(0.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, 400)
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, 40)
+            self.assertAlmostEqual(40.0, control.readValue(row))
+
+    def testDensitySliderFollowsOutsideChanges(self):
+        '''A script edit of the density, then clearing it, updates the slider.'''
+        from pxr import Usd
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.SetCustomDataByKey(DENSITY_KEY, 75.0)
+        self.assertAlmostEqual(75.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.ClearCustomDataByKey(DENSITY_KEY)
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

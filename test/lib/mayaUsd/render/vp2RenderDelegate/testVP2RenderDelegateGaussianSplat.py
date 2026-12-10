@@ -45,6 +45,9 @@ SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
 # The customData key of the draw mode of a splat prim.
 DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
 
+# The customData key of the density of a splat prim: the percentage of its splats to draw.
+DENSITY_KEY = 'AdskMayaGSplats:density'
+
 # An extent that contains the splats of _defineRgbRow, and is not much taller than they are: the top
 # and bottom edges of its box are clear of the splats (see _boxEdgePixels).
 BOX_EXTENT = ((-2.2, -1.2, -1.0), (2.2, 1.2, 1.0))
@@ -2353,6 +2356,374 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self._setSplatInput(prim, 'sh', shCoefficients([RED]))
         self.assertTrue(prim.GetAttribute('radiance:sphericalHarmonicsDegree').Set(0))
         self.assertGreater(self._snapshotBlobs()['red'].count, 2000)
+
+
+    # Density tests
+
+    def _setDensity(self, prim, value):
+        """
+        Author the density, a percentage, in the session layer as a script does, or clear it when
+        the value is None.
+        """
+        stage = prim.GetStage()
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            if value is None:
+                prim.ClearCustomDataByKey(DENSITY_KEY)
+            else:
+                prim.SetCustomDataByKey(DENSITY_KEY, value)
+
+    def _defineRow(self, stage, count=3, colors=(RED, GREEN, BLUE), path='/Splat', y=0.0,
+                   scales=None, opacities=None, orientations=None, shDegree=0):
+        """
+        Define a row of splats of scale 0.25 (unless scales are given), spaced by 1.5 units and
+        centered on X. The colors cycle through the given colors. The opacities default to 1.
+        """
+        positions = [(1.5 * (i - (count - 1) / 2.0), y, 0.0) for i in range(count)]
+        inputs = dict(
+            positions=positions,
+            scales=scales or [(0.25, 0.25, 0.25)] * count,
+            opacities=opacities or [1.0] * count,
+            sh=shCoefficients([colors[i % len(colors)] for i in range(count)], shDegree))
+        if orientations:
+            inputs['orientations'] = orientations
+        return self._defineSplats(stage, path=path, shDegree=shDegree, **inputs)
+
+    def _assertDrawn(self, blobs, drawn, dropped=()):
+        """Assert that the splats of the named colors are drawn, and those of the others not."""
+        for name in drawn:
+            self.assertGreater(blobs[name].count, 1500, '%s pixels' % name)
+        for name in dropped:
+            self.assertEqual(blobs[name].count, 0, '%s pixels %d' % (name, blobs[name].count))
+
+    def _snapshotWithoutUndoItems(self):
+        """
+        Snapshot while the undo queue is not recorded: the snapshot sets attributes of Maya (the
+        image format, the background), and their undo items would be on top of the edit.
+        """
+        cmds.undoInfo(stateWithoutFlush=False)
+        try:
+            return self._snapshotBlobs()
+        finally:
+            cmds.undoInfo(stateWithoutFlush=True)
+
+    def testDensityTwoPrimsHaveIndependentDensities(self):
+        """Each splat prim keeps the splats of its own density: A is above B in the view."""
+        stage = self._createStage()
+        primA = self._defineRow(stage, path='/SplatA', y=1.2)
+        primB = self._defineRow(stage, path='/SplatB', y=-1.2)
+        top = (SIDE_MARGIN, 0, SNAPSHOT_WIDTH - SIDE_MARGIN, SNAPSHOT_HEIGHT // 2)
+        bottom = (SIDE_MARGIN, SNAPSHOT_HEIGHT // 2, SNAPSHOT_WIDTH - SIDE_MARGIN, SNAPSHOT_HEIGHT)
+
+        # A keeps one splat (the first of the ties), B has no density: all its splats are drawn.
+        self._setDensity(primA, 34)
+        self._assertDrawn(self._snapshotBlobs(box=top), ('red',), ('green', 'blue'))
+        self._assertDrawn(self._snapshotBlobs(box=bottom), ('red', 'green', 'blue'))
+
+        # The densities are swapped: B keeps two splats, A draws all of them.
+        self._setDensity(primA, None)
+        self._setDensity(primB, 67)
+        self._assertDrawn(self._snapshotBlobs(box=top), ('red', 'green', 'blue'))
+        self._assertDrawn(self._snapshotBlobs(box=bottom), ('red', 'green'), ('blue',))
+
+    def testDensityMissingKeyAndZeroDrawEverySplat(self):
+        """A prim without the key, then with a density of 0, draws every splat."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+
+        self._assertRgbRow(self._snapshotBlobs())
+
+        self._setDensity(prim, 0)
+        self._assertRgbRow(self._snapshotBlobs())
+
+    def testDensityHalfKeepsHalfOfTheSplats(self):
+        """A density of 50 keeps half of the splats: the first two of four of equal score."""
+        stage = self._createStage()
+        prim = self._defineRow(stage, count=4, colors=(RED, GREEN, BLUE, RED))
+        full = self._snapshotBlobs()
+        self._assertDrawn(full, ('red', 'green', 'blue'))
+
+        self._setDensity(prim, 50)
+        half = self._snapshotBlobs()
+
+        self._assertDrawn(half, ('red', 'green'), ('blue',))
+        # One of the two red splats is gone, the one at the right.
+        self.assertLess(half['red'].centerX, self._center[0] - 100)
+        ratio = half['all'].count / float(full['all'].count)
+        self.assertGreater(ratio, 0.4, 'kept area ratio %f' % ratio)
+        self.assertLess(ratio, 0.6, 'kept area ratio %f' % ratio)
+
+    def testDensityVerySmallKeepsOneSplat(self):
+        """A density that rounds to no splat still keeps one: the first of the ties."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+
+        for density in (0.1, 1e-7):
+            self._setDensity(prim, density)
+            blobs = self._snapshotBlobs()
+            self._assertDrawn(blobs, ('red',), ('green', 'blue'))
+            self.assertLess(blobs['red'].centerX, self._center[0] - 100)
+
+    def testDensityInvalidValuesDrawEverySplat(self):
+        """A density of 100 or more, a negative one, NaN, a string and a bool draw every splat."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+
+        for density in (100, 150, -50.0, float('nan'), 'abc', True):
+            with self.subTest(density=density):
+                self._setDensity(prim, density)
+                self._assertRgbRow(self._snapshotBlobs())
+
+    def testDensityHighestScoreWins(self):
+        """The splats with the highest opacity (equal scales) are the ones that are kept."""
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[0.6, 1.0, 0.8])
+
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('green',), ('red', 'blue'))
+
+        self._setDensity(prim, 67)
+        self._assertDrawn(self._snapshotBlobs(), ('green', 'blue'), ('red',))
+
+    def testDensityLargerScalesRankHigher(self):
+        """With equal opacities, the splats with the largest scale product are kept."""
+        stage = self._createStage()
+        prim = self._defineRow(
+            stage, scales=[(0.15, 0.15, 0.15), (0.3, 0.3, 0.3), (0.2, 0.2, 0.2)])
+
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('green',), ('red', 'blue'))
+
+        self._setDensity(prim, 67)
+        self._assertDrawn(self._snapshotBlobs(), ('green', 'blue'), ('red',))
+
+    def testDensityTiesGoToTheLowerIndex(self):
+        """Splats of equal score: the ones with the lower index are kept."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('red',), ('green', 'blue'))
+
+        self._setDensity(prim, 67)
+        self._assertDrawn(self._snapshotBlobs(), ('red', 'green'), ('blue',))
+
+    def testDensityNanOpacityRanksLast(self):
+        """
+        A splat of opacity NaN is dropped first, even with the lowest index (which wins the ties).
+        """
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[float('nan'), 1.0, 1.0])
+
+        self._setDensity(prim, 67)
+        self._assertDrawn(self._snapshotBlobs(), ('green', 'blue'), ('red',))
+
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('green',), ('red', 'blue'))
+
+    def testDensityKeptSplatsKeepTheirOwnData(self):
+        """
+        The kept splats keep their own position, color, opacity and orientation: green is a wide
+        ellipse at the center, blue a tall one at the right, and red (the lowest score) is gone.
+        """
+        stage = self._createStage()
+        # Each splat has its own scale. The scores (opacity times volume) keep green and blue:
+        # red is the smallest. Green is a long wide ellipse, blue a shorter tall one.
+        prim = self._defineRow(
+            stage,
+            opacities=[1.0, 1.0, 1.0],
+            scales=[(0.1, 0.05, 0.05), (0.5, 0.06, 0.06), (0.3, 0.05, 0.05)],
+            orientations=[ROTATE_90_Z, (1.0, 0.0, 0.0, 0.0), ROTATE_90_Z])
+
+        self._setDensity(prim, 67)
+        blobs = self._snapshotBlobs()
+
+        self._assertDrawn(blobs, (), ('red',))
+        green, blue = blobs['green'], blobs['blue']
+        self.assertGreater(green.count, 500, 'green pixels')
+        self.assertGreater(blue.count, 500, 'blue pixels')
+        self.assertAlmostEqual(green.centerX, self._center[0], delta=20)
+        self.assertGreater(green.width, 2 * green.height)
+        self.assertGreater(blue.centerX, self._center[0] + 100)
+        self.assertGreater(blue.height, 2 * blue.width)
+        # The kept splats keep their own scale: green (0.5) is longer than blue (0.3).
+        self.assertGreater(green.width, 1.3 * blue.height)
+
+    def testDensitySphericalHarmonicsKeepTheirStride(self):
+        """
+        With 16 coefficients per splat (degree 3), the kept splats read their own first
+        coefficient: a wrong stride would give other colors (the other coefficients are white).
+        """
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[0.5, 1.0, 1.0], shDegree=3)
+
+        self._setDensity(prim, 67)
+        blobs = self._snapshotBlobs()
+
+        self._assertDrawn(blobs, ('green', 'blue'), ('red',))
+        self.assertAlmostEqual(blobs['green'].centerX, self._center[0], delta=20)
+        self.assertGreater(blobs['blue'].centerX, self._center[0] + 100)
+        self.assertLess(blobs['other'].count, 0.1 * blobs['all'].count)
+
+    def testDensityAppliesWithViewDependentColors(self):
+        """
+        With a SH degree of 1 the colors come from the SH texture, whose rows follow the kept
+        splats: each kept splat keeps its own color, and a new density packs the rows again.
+        """
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[0.5, 1.0, 1.0], shDegree=1)
+        self._assertDrawn(self._snapshotBlobs(), ('red', 'green', 'blue'))
+
+        self._setDensity(prim, 67)
+        blobs = self._snapshotBlobs()
+        self._assertDrawn(blobs, ('green', 'blue'), ('red',))
+        self.assertAlmostEqual(blobs['green'].centerX, self._center[0], delta=20)
+        self.assertGreater(blobs['blue'].centerX, self._center[0] + 100)
+        self.assertLess(blobs['other'].count, 0.1 * blobs['all'].count)
+
+        # Only the best splat is kept now: its texture row is the first one.
+        self._setDensity(prim, 34)
+        blobs = self._snapshotBlobs()
+        self._assertDrawn(blobs, ('green',), ('red', 'blue'))
+        self.assertLess(blobs['other'].count, 0.1 * blobs['all'].count)
+
+        # The same count of other splats is a different kept set: the texture changes with it.
+        self._setSplatInput(prim, 'opacities', [1.0, 1.0, 0.5])
+        blobs = self._snapshotBlobs()
+        self._assertDrawn(blobs, ('red',), ('green', 'blue'))
+        self.assertLess(blobs['other'].count, 0.1 * blobs['all'].count)
+
+        self._setDensity(prim, None)
+        self._assertDrawn(self._snapshotBlobs(), ('red', 'green', 'blue'))
+
+    def testDensityAppliesInPointsMode(self):
+        """In points mode only the kept splats are drawn, each with its own color."""
+        stage = self._createStage()
+        prim = self._definePoints(
+            stage,
+            positions=[(-1.5, 0.0, 0.0), (0.0, 0.0, 0.0), (1.5, 0.0, 0.0)],
+            opacities=[0.6, 1.0, 0.8],
+            sh=shCoefficients([RED, GREEN, BLUE]))
+        self._assertDiscs(self._snapshotDiscs(), 3)
+
+        self._setDensity(prim, 67)
+        discs = self._snapshotDiscs()
+
+        self._assertDiscs(discs, 2)
+        self._assertDiscsAt(discs, [(0, 0), (1.5, 0)])
+        for disc, color in zip(discs, ('green', 'blue')):
+            self.assertEqual(dominantColor(*disc.color), color, disc.color)
+
+    def testDensityShortArrayIsStillUnusable(self):
+        """
+        The opacities are for two splats of three. A density that keeps two splats must not make
+        them look valid: the bounding box is drawn, as without the density, and the warning is
+        reported both times.
+        """
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[1.0, 1.0])
+        warnings = self._recordWarnings()
+
+        self._assertFallbackBox()
+        self._assertWarned(warnings, 'opacities has 2 values, 3 expected')
+
+        del warnings[:]
+        self._setDensity(prim, 67)
+        self._assertFallbackBox()
+        self._assertWarned(warnings, 'opacities has 2 values, 3 expected')
+
+
+    def testDensityOfOneHundredDoesNotChangeTheDraw(self):
+        """The snapshot at a density of 100 is the one without the key."""
+        stage = self._createStage()
+        prim = self._defineRow(stage, opacities=[0.7] * 3)
+
+        expected = self._snapshotBlobs()
+        self._assertDrawn(expected, ('red', 'green', 'blue'))
+
+        self._setDensity(prim, 100)
+        self._assertSameBlobs(expected, self._snapshotBlobs())
+
+    def testDensityChangeRedraws(self):
+        """A new value of an existing density shows on the next frame."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setDensity(prim, 67)
+        self._assertDrawn(self._snapshotBlobs(), ('red', 'green'), ('blue',))
+
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('red',), ('green', 'blue'))
+
+        self._setDensity(prim, 100)
+        self._assertRgbRow(self._snapshotBlobs())
+
+    def testDensityFirstEditCreatesTheKey(self):
+        """The first authoring of the density, which had no key, shows on the next frame."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._assertRgbRow(self._snapshotBlobs())
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+
+        self._setDensity(prim, 34)
+
+        self.assertIsNotNone(prim.GetCustomDataByKey(DENSITY_KEY))
+        self._assertDrawn(self._snapshotBlobs(), ('red',), ('green', 'blue'))
+
+    def testDensityUndoRestoresThePreviousDraw(self):
+        """An undo of the edit (as the Attribute Editor makes it) restores the full draw."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._assertRgbRow(self._snapshotBlobs())
+
+        # The write function of the Attribute Editor, which makes the edit undoable.
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DENSITY
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import setCustomDataParameter
+        setCustomDataParameter(prim, GAUSSIAN_SPLAT_DENSITY, 34.0)
+        self._assertDrawn(self._snapshotWithoutUndoItems(), ('red',), ('green', 'blue'))
+
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+        self._assertRgbRow(self._snapshotWithoutUndoItems())
+
+        cmds.redo()
+        self._assertDrawn(self._snapshotWithoutUndoItems(), ('red',), ('green', 'blue'))
+
+    def testDensityClearingTheKeyRestoresTheFullDraw(self):
+        """Clearing the key brings back every splat."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setDensity(prim, 34)
+        self._assertDrawn(self._snapshotBlobs(), ('red',), ('green', 'blue'))
+
+        self._setDensity(prim, None)
+
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+        self._assertRgbRow(self._snapshotBlobs())
+
+    def testDensityOnMeshIsUnaffected(self):
+        """The density does nothing to a prim that is not a splat prim."""
+        stage = self._createStage()
+        cube = UsdGeom.Cube.Define(stage, '/Cube')
+        cube.GetSizeAttr().Set(2.0)
+
+        expected = self._snapshotBlobs()
+        self.assertGreater(expected['all'].count, 10000)
+
+        self._setDensity(cube.GetPrim(), 10)
+
+        self.assertIsNotNone(cube.GetPrim().GetCustomDataByKey(DENSITY_KEY))
+        self._assertSameBlobs(expected, self._snapshotBlobs())
+
+    def testDensityDoesNotChangeTheBoundingBox(self):
+        """The bounding box spans the whole extent, whatever the density."""
+        stage = self._createStage()
+        prim = self._defineRgbRow(stage)
+        self._setExtent(prim, BOX_EXTENT)
+        self._setDrawMode(prim, 'boundingBox')
+        full = self._snapshotBlobs()
+        self.assertGreater(full['all'].count, 100)
+
+        self._setDensity(prim, 34)
+        self._assertSameBlobs(full, self._snapshotBlobs())
 
 
 if __name__ == '__main__':
