@@ -18,17 +18,17 @@
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
-#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
-#include <pxr/base/vt/dictionary.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/pathExpression.h>
@@ -142,10 +142,7 @@ HdContainerDataSourceHandle meshDataSource(bool instanced = false)
             .Build());
 }
 
-HdContainerDataSourceHandle emptyDataSource()
-{
-    return HdRetainedContainerDataSource::New();
-}
+HdContainerDataSourceHandle emptyDataSource() { return HdRetainedContainerDataSource::New(); }
 
 // /World/{A,B,C}/Mesh, the scene the collections are applied to, under a prefix
 // as the prims of a UsdImagingDelegate are.
@@ -190,10 +187,10 @@ bool hasMaterial(const HdSceneIndexBaseRefPtr& scene, const SdfPath& path)
 
 GfVec3f displayColor(const HdSceneIndexBaseRefPtr& scene, const SdfPath& path)
 {
-    const HdSceneIndexPrim         prim = scene->GetPrim(path);
+    const HdSceneIndexPrim          prim = scene->GetPrim(path);
     const HdSampledDataSourceHandle value = HdPrimvarsSchema::GetFromParent(prim.dataSource)
-                                               .GetPrimvar(HdTokens->displayColor)
-                                               .GetPrimvarValue();
+                                                .GetPrimvar(HdTokens->displayColor)
+                                                .GetPrimvarValue();
     const VtValue colors = value ? value->GetValue(0.0f) : VtValue();
     if (colors.IsHolding<VtArray<GfVec3f>>() && !colors.UncheckedGet<VtArray<GfVec3f>>().empty()) {
         return colors.UncheckedGet<VtArray<GfVec3f>>()[0];
@@ -458,7 +455,9 @@ HdRetainedSceneIndexRefPtr makeInstancedScene(bool withInstanceLocations = true)
                 withInstanceLocations ? VtArray<SdfPath> { kInstanceA, kInstanceB, kInstanceC }
                                       : VtArray<SdfPath>()) },
           { kNativePrototype, HdPrimTypeTokens->mesh, prototypeDataSource(kNativeInstancer) },
-          { kPointInstancer, HdPrimTypeTokens->instancer, instancerDataSource(kPointPrototype, {}) },
+          { kPointInstancer,
+            HdPrimTypeTokens->instancer,
+            instancerDataSource(kPointPrototype, {}) },
           { kPointPrototype, HdPrimTypeTokens->mesh, prototypeDataSource(kPointInstancer) } });
     return scene;
 }
@@ -722,9 +721,9 @@ TEST(HdVP2RenderPassResolver, notARenderPass)
 
     EXPECT_FALSE(HdVP2RenderPassResolver::ComputeCollections(UsdPrim()).active);
     EXPECT_FALSE(HdVP2RenderPassResolver::ComputeCollections(stage->GetPrimAtPath(kPass)).active);
-    EXPECT_FALSE(
-        HdVP2RenderPassResolver::ComputeCollections(stage->GetPrimAtPath(SdfPath("/Render/Settings")))
-            .active);
+    EXPECT_FALSE(HdVP2RenderPassResolver::ComputeCollections(
+                     stage->GetPrimAtPath(SdfPath("/Render/Settings")))
+                     .active);
 }
 
 TEST(HdVP2RenderPassResolver, defaultPassShowsEverything)
@@ -835,8 +834,7 @@ TEST(HdVP2RenderPassResolver, rebaseOnPrefix)
     // Unrebased, the expressions miss the prims of a scene under a prefix:
     // nothing is pruned, and nothing is in the render visibility.
     {
-        HdVP2RenderPassSceneIndexRefPtr filter
-            = HdVP2RenderPassSceneIndex::New(makeScene(kPrefix));
+        HdVP2RenderPassSceneIndexRefPtr filter = HdVP2RenderPassSceneIndex::New(makeScene(kPrefix));
         filter->SetCollections(collections);
         EXPECT_TRUE(exists(filter, at(kMeshB)));
     }
@@ -955,7 +953,8 @@ TEST(HdVP2RenderPassResolver, includedCollections)
     EXPECT_TRUE(resolver.IsDirty());
     resolver.Resolve();
 
-    UsdCollectionAPI third = UsdCollectionAPI::Apply(stage->GetPrimAtPath(kGroupA), TfToken("third"));
+    UsdCollectionAPI third
+        = UsdCollectionAPI::Apply(stage->GetPrimAtPath(kGroupA), TfToken("third"));
     third.CreateIncludesRel().AddTarget(kMeshA);
     EXPECT_TRUE(resolver.IsDirty());
     resolver.Resolve();

@@ -111,10 +111,8 @@ private:
     //! the first thing to mask instances after the scene delegate numbered
     //! them. GetScenePrimPath(s) and PopulateSelection, where a number goes
     //! from one side to the other, translate it.
-    bool _GetMaskedInstanceIndices(
-        const SdfPath& rprimId,
-        VtIntArray*    drawn,
-        VtIntArray*    given) const;
+    bool
+    _GetMaskedInstanceIndices(const SdfPath& rprimId, VtIntArray* drawn, VtIntArray* given) const;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

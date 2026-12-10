@@ -891,7 +891,7 @@ VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(
         const VtIntArray selectedPositions = indicesSource->GetTypedValue(0.0f);
         const std::unordered_map<int, int>& drawIdByInstanceIndex
             = _InstanceIds(instancer, prototypes[prototype]);
-        const int  idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
+        const int idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
 
         // The instance indices selected: position -> instance index (unmasked).
         VtIntArray selectedInstanceIndices;
@@ -1048,7 +1048,8 @@ void HdVP2SceneIndexProducer::PopulateSelection(
             const HdSelectionsSchema selections = HdSelectionsSchema::GetFromParent(
                 _selectionSceneIndex->GetPrim(chainPath).dataSource);
             for (size_t i = 0; i < selections.GetNumElements(); ++i) {
-                const VtIntArray instanceIds = _SelectedInstanceIds(selections.GetElement(i), usdPath);
+                const VtIntArray instanceIds
+                    = _SelectedInstanceIds(selections.GetElement(i), usdPath);
                 // An empty array would select every instance.
                 if (!instanceIds.empty()) {
                     result->AddInstance(HdSelection::HighlightModeSelect, indexPath, instanceIds);

@@ -194,8 +194,10 @@ HdVP2RenderPassCollections HdVP2RenderPassResolver::Resolve(bool* changed)
         collections = ComputeCollections(_stage->GetPrimAtPath(_passPath));
 
         // Even of a pass that does not exist yet, or has not authored them.
-        for (const TfToken& name :
-             { _tokens->prune, _tokens->renderVisibility, _tokens->cameraVisibility, _tokens->matte }) {
+        for (const TfToken& name : { _tokens->prune,
+                                     _tokens->renderVisibility,
+                                     _tokens->cameraVisibility,
+                                     _tokens->matte }) {
             _AddDependencies(_stage, _CollectionPath(_passPath, name.GetString()), &_dependencies);
         }
     }
@@ -238,8 +240,9 @@ HdVP2RenderPassCollections HdVP2RenderPassResolver::ComputeCollections(const Usd
 }
 
 /* static */
-HdVP2RenderPassCollections
-HdVP2RenderPassResolver::Rebase(const HdVP2RenderPassCollections& collections, const SdfPath& prefix)
+HdVP2RenderPassCollections HdVP2RenderPassResolver::Rebase(
+    const HdVP2RenderPassCollections& collections,
+    const SdfPath&                    prefix)
 {
     if (!collections.active || prefix.IsEmpty() || prefix.IsAbsoluteRootPath()) {
         return collections;

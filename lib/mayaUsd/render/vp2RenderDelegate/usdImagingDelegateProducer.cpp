@@ -126,40 +126,39 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
             return prim && (prim.IsInstance() || prim.IsInstanceProxy());
         };
 
-        auto instancePaths = [this, isNativeInstance, weakStage, producerId](
-                                 const SdfPath& instancerPath,
-                                 const SdfPath& prototypePath,
-                                 size_t         count) {
-            SdfPathVector        paths;
-            const UsdStageRefPtr usdStage = weakStage;
-            // A point instancer has no path for its instances.
-            if (!_delegate || !usdStage || !isNativeInstance(instancerPath)) {
-                return paths;
-            }
-            std::vector<int> indices(count);
-            for (size_t i = 0; i < count; ++i) {
-                indices[i] = int(i);
-            }
-            // Asked of the scene delegate itself: GetScenePrimPaths asks the filter.
-            paths = _delegate->GetScenePrimPaths(prototypePath, indices);
-            for (SdfPath& path : paths) {
-                if (path.IsEmpty()) {
-                    continue;
-                }
-                // What it gives is the path of the geometry inside the
-                // instance. The instance is the outermost one it is in: it is
-                // filtered as one thing, as it is where instances are prims.
-                for (const SdfPath& prefix : path.GetPrefixes()) {
-                    const UsdPrim prim = usdStage->GetPrimAtPath(prefix);
-                    if (prim && prim.IsInstance()) {
-                        path = prefix;
-                        break;
-                    }
-                }
-                path = path.ReplacePrefix(SdfPath::AbsoluteRootPath(), producerId);
-            }
-            return paths;
-        };
+        auto instancePaths
+            = [this, isNativeInstance, weakStage, producerId](
+                  const SdfPath& instancerPath, const SdfPath& prototypePath, size_t count) {
+                  SdfPathVector        paths;
+                  const UsdStageRefPtr usdStage = weakStage;
+                  // A point instancer has no path for its instances.
+                  if (!_delegate || !usdStage || !isNativeInstance(instancerPath)) {
+                      return paths;
+                  }
+                  std::vector<int> indices(count);
+                  for (size_t i = 0; i < count; ++i) {
+                      indices[i] = int(i);
+                  }
+                  // Asked of the scene delegate itself: GetScenePrimPaths asks the filter.
+                  paths = _delegate->GetScenePrimPaths(prototypePath, indices);
+                  for (SdfPath& path : paths) {
+                      if (path.IsEmpty()) {
+                          continue;
+                      }
+                      // What it gives is the path of the geometry inside the
+                      // instance. The instance is the outermost one it is in: it is
+                      // filtered as one thing, as it is where instances are prims.
+                      for (const SdfPath& prefix : path.GetPrefixes()) {
+                          const UsdPrim prim = usdStage->GetPrimAtPath(prefix);
+                          if (prim && prim.IsInstance()) {
+                              path = prefix;
+                              break;
+                          }
+                      }
+                      path = path.ReplacePrefix(SdfPath::AbsoluteRootPath(), producerId);
+                  }
+                  return paths;
+              };
 
         _renderPassFilter->SetNativeInstanceFns(isNativeInstance, instancePaths);
     }

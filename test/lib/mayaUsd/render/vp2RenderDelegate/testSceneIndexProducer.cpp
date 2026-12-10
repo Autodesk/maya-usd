@@ -348,7 +348,7 @@ bool bindsMaterial(Fixture& fixture, const SdfPath& usdPath)
     if (!bindings) {
         return false;
     }
-    HdMaterialBindingSchema binding = bindings.GetMaterialBinding();
+    HdMaterialBindingSchema      binding = bindings.GetMaterialBinding();
     const HdPathDataSourceHandle path = binding ? binding.GetPath() : nullptr;
     return path && !path->GetTypedValue(0.0f).IsEmpty();
 }
@@ -358,10 +358,12 @@ GfVec3f displayColor(Fixture& fixture, const SdfPath& usdPath)
 {
     HdPrimvarsSchema primvars
         = HdPrimvarsSchema::GetFromParent(terminalPrim(fixture, usdPath).dataSource);
-    HdPrimvarSchema primvar = primvars ? primvars.GetPrimvar(HdTokens->displayColor) : HdPrimvarSchema(nullptr);
+    HdPrimvarSchema primvar
+        = primvars ? primvars.GetPrimvar(HdTokens->displayColor) : HdPrimvarSchema(nullptr);
     const HdSampledDataSourceHandle value = primvar ? primvar.GetPrimvarValue() : nullptr;
     const VtValue                   colors = value ? value->GetValue(0.0f) : VtValue();
-    if (colors.IsHolding<VtArray<GfVec3f>>() && colors.UncheckedGet<VtArray<GfVec3f>>().size() == 1) {
+    if (colors.IsHolding<VtArray<GfVec3f>>()
+        && colors.UncheckedGet<VtArray<GfVec3f>>().size() == 1) {
         return colors.UncheckedGet<VtArray<GfVec3f>>()[0];
     }
     return GfVec3f(0.0f);
@@ -455,10 +457,9 @@ TEST_P(RestoredMaterial, isNotPrunedAfterRenderPass)
 // The same when what was pruned is the only prim that binds the material.
 TEST(HdVP2SceneIndexProducer, renderPassRestoredGprimKeepsItsMaterial)
 {
-    const std::pair<Binding, const char*> cases[]
-        = { { Binding::OnGprim, "/Geo/Cube" },
-            { Binding::OnParent, "/Geo" },
-            { Binding::InNativeInstance, "/Instance" } };
+    const std::pair<Binding, const char*> cases[] = { { Binding::OnGprim, "/Geo/Cube" },
+                                                      { Binding::OnParent, "/Geo" },
+                                                      { Binding::InNativeInstance, "/Instance" } };
     for (const auto& entry : cases) {
         SCOPED_TRACE(name(entry.first));
         Fixture fixture(entry.first);
