@@ -18,6 +18,7 @@
 #include "drawItem.h"
 #include "material.h"
 #include "mayaPrimCommon.h"
+#include "pickPassCache.h"
 #include "renderDelegate.h"
 #include "tokens.h"
 #include "usdProducer.h"
@@ -594,6 +595,7 @@ ProxyRenderDelegate::ProxyRenderDelegate(const MObject& obj)
     const MFnDependencyNode fnDepNode(obj);
     _proxyShapeData.reset(new ProxyShapeData(
         static_cast<MayaUsdProxyShapeBase*>(fnDepNode.userNode()), proxyDagPath));
+    _pickPassCache = std::make_unique<HdVP2PickPassCache>();
 }
 
 //! \brief  Destructor
@@ -1188,6 +1190,7 @@ void ProxyRenderDelegate::_Execute(const MHWRender::MFrameContext& frameContext)
         _pointInstancesPickMode = GetPointInstancesPickMode();
         // The getInstancedSelectionPath caches below are only valid within a
         // single selection pass, so reset them at the start of each pass.
+        _pickPassCache->clear();
         _instancePathBatchCache.clear();
         _fullyBatchedRprims.clear();
         _perHitResolvedRprims.clear();
@@ -1508,7 +1511,7 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
         return false;
     }
 
-    const SdfPath rprimId = HdVP2DrawItem::RenderItemToPrimPath(renderItem);
+    const SdfPath rprimId = _pickPassCache->rprimIdOf(renderItem);
 
     // If drawInstID is positive, it means the selection hit comes from one instanced render item,
     // in this case its instance transform matrices have been sorted w.r.t. USD instance index, thus
