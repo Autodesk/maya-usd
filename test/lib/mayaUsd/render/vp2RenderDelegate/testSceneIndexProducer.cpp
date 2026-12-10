@@ -241,6 +241,45 @@ TEST(HdVP2SceneIndexProducer, restoredUnboundMaterialStaysPruned)
     EXPECT_FALSE(fixture.hasMaterial());
 }
 
+// A stage edit that removes a bound material and brings it back, as an undo does, names the
+// material in its removal notice whether it was removed itself or with the scope above it.
+// Deactivating and activating the prim resyncs it the same way.
+void expectMaterialSurvivesStageEdit(Binding binding, const SdfPath& editedPath)
+{
+    UsdStageRefPtr stage = makeStage(binding);
+    Fixture        fixture(stage);
+    ASSERT_EQ(fixture.hasMaterial(), binding != Binding::None);
+
+    const UsdPrim edited = stage->GetPrimAtPath(editedPath);
+    edited.SetActive(false);
+    fixture.producer->ApplyPendingUpdates();
+    EXPECT_FALSE(fixture.hasMaterial());
+
+    edited.SetActive(true);
+    fixture.producer->ApplyPendingUpdates();
+    EXPECT_EQ(fixture.hasMaterial(), binding != Binding::None);
+}
+
+class RestoredByStageEdit : public testing::TestWithParam<std::tuple<Binding, SdfPath>>
+{
+};
+
+TEST_P(RestoredByStageEdit, isNotPruned)
+{
+    expectMaterialSurvivesStageEdit(std::get<0>(GetParam()), std::get<1>(GetParam()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    HdVP2SceneIndexProducer,
+    RestoredByStageEdit,
+    testing::Combine(
+        testing::Values(Binding::None, Binding::OnGprim),
+        testing::Values(kLooks, kMaterial)),
+    [](const testing::TestParamInfo<RestoredByStageEdit::ParamType>& info) {
+        return std::string(name(std::get<0>(info.param)))
+            + (std::get<1>(info.param) == kMaterial ? "EditedItself" : "EditedWithScope");
+    });
+
 // Selecting a gprim highlights it alone, as with UsdImagingDelegate, even with a gprim below it.
 TEST(HdVP2SceneIndexProducer, selectedGprimDoesNotSelectGprimBelowIt)
 {

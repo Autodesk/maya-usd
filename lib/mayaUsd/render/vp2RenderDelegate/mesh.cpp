@@ -2647,6 +2647,22 @@ void HdVP2Mesh::_UpdatePrimvarSources(
     _UpdatePrimvarSourcesGeneric(
         sceneDelegate, dirtyBits, requiredPrimvars, *this, updatePrimvarInfo, erasePrimvarInfo);
 
+    // The generic update only visits published primvars, so normals the scene delegate stopped
+    // publishing (a mesh turned subdivided) would stay and block the computed smooth normals.
+    PrimvarInfo* normalsInfo = _getInfo(_meshSharedData->_primvarInfo, HdTokens->normals);
+    if (normalsInfo && normalsInfo->_source.dataSource == PrimvarSource::Primvar) {
+        bool published = false;
+        for (size_t i = 0; i < HdInterpolationCount && !published; i++) {
+            for (const HdPrimvarDescriptor& pv :
+                 GetPrimvarDescriptors(sceneDelegate, static_cast<HdInterpolation>(i))) {
+                published = published || pv.name == HdTokens->normals;
+            }
+        }
+        if (!published) {
+            erasePrimvarInfo(HdTokens->normals);
+        }
+    }
+
     // At this point we've searched the primvars for the required primvars.
     // check to see if there are any HdExtComputation which should replace
     // primvar data or fill in for a missing primvar.
