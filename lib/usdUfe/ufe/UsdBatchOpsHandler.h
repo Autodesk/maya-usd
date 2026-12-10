@@ -51,6 +51,13 @@ public:
     Ufe::SelectionUndoableCommand::Ptr duplicateSelectionCmd_(
         const Ufe::Selection&       selection,
         const Ufe::ValueDictionary& duplicateOptions) override;
+
+#ifdef UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT
+protected:
+    // Ufe::CodeWrapperHandler overrides.
+    Ufe::CodeWrapper::Ptr
+    createCodeWrapper(const Ufe::Selection& selection, const std::string& operationName) override;
+#endif
 }; // UsdBatchOpsHandler
 
 } // namespace USDUFE_NS_DEF

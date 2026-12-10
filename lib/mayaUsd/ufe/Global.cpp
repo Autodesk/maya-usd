@@ -66,10 +66,6 @@
 #include <usdUfe/ufe/trf/UsdTransform3dRead.h>
 #endif
 
-#ifdef UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT
-#include <mayaUsd/ufe/UsdCodeWrapperHandler.h>
-#endif
-
 #if UFE_SCENE_SEGMENT_SUPPORT
 #include <mayaUsd/ufe/ProxyShapeSceneSegmentHandler.h>
 #endif
@@ -350,10 +346,6 @@ MStatus initialize()
 
 #if UFE_LIGHTS_SUPPORT
     handlers.lightHandler = UsdLightHandler::create();
-#endif
-
-#ifdef UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT
-    handlers.batchOpsHandler = UsdCodeWrapperHandler::create();
 #endif
 
 #endif /* UFE_V4_FEATURES_AVAILABLE */

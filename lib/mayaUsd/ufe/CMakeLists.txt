@@ -98,20 +98,6 @@ if (v4_BatchOps IN_LIST UFE_PREVIEW_FEATURES)
     )
 endif()
 
-if(CodeWrapperHandler IN_LIST UFE_PREVIEW_FEATURES)
-    message(STATUS "UFE_PREVIEW has composite command handler support")
-    target_sources(${PROJECT_NAME}
-        PRIVATE
-        UsdCodeWrapperHandler.cpp
-    )
-
-    target_compile_definitions(${PROJECT_NAME}
-        PRIVATE
-        UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT=1
-    )
-endif()
-
-
 if (UFE_SCENE_SEGMENT_HANDLER_ROOT_PATH)
     target_compile_definitions(${PROJECT_NAME}
     PRIVATE
@@ -229,12 +215,6 @@ endif()
 if (UFE_SCENE_SEGMENT_SUPPORT)
     list(APPEND HEADERS
         ProxyShapeSceneSegmentHandler.h
-    )
-endif()
-
-if(CodeWrapperHandler IN_LIST UFE_PREVIEW_FEATURES)
-    list(APPEND HEADERS
-        UsdCodeWrapperHandler.h
     )
 endif()
 
