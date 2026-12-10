@@ -16,6 +16,7 @@
 #ifndef HDVP2_GAUSSIAN_SPLAT_H
 #define HDVP2_GAUSSIAN_SPLAT_H
 
+#include "gaussianSplatInstancing.h"
 #include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
@@ -112,6 +113,12 @@ struct HdVP2GaussianSplatSharedData
     One repr owns the draw items: the splat item, the bounding box item, the points item and the
     selection bounding box item. The draw mode customData decides which of the first three are
     enabled. When it follows the viewport, each item is drawn in the display style it stands for.
+
+    An instanced Rprim keeps the same items, hardware instanced: each item draws with the identity
+    matrix and one instance matrix per instance, and the splat item uses the instanced version of
+    the splat shader. The splat data is shared by all the instances, and the customData (draw mode,
+    density, radiance quality) is the one of the prototype. The selection bounding box item has one
+    box per selected instance.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
@@ -159,9 +166,21 @@ private:
 
     MHWRender::MShaderInstance* _GetItemShader(DrawItemIndex itemIndex);
 
-    bool _ShouldEnableItem(const PXR_NS::HdVP2DrawItem* drawItem, DrawItemIndex itemIndex) const;
+    bool _ShouldEnableItem(
+        const PXR_NS::HdVP2DrawItem* drawItem,
+        DrawItemIndex                itemIndex,
+        bool                         instancerWithNoInstances) const;
 
     MHWRender::MGeometry::DrawMode _GetItemDrawMode(DrawItemIndex itemIndex) const;
+
+    PXR_NS::UsdPrim _GetCustomDataPrim(PXR_NS::HdSceneDelegate* sceneDelegate) const;
+
+    HdVP2GaussianSplatInstancing _UpdateInstancing(
+        PXR_NS::HdSceneDelegate*    sceneDelegate,
+        PXR_NS::MayaUsdCommitState& stateToCommit,
+        DrawItemIndex               itemIndex) const;
+
+    bool _HasInstancer() const;
 
     HdVP2GaussianSplatUpdateData
     _FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, double density);
@@ -209,6 +228,10 @@ private:
 
     //! Whether the missing extent was already warned about.
     bool _warnedNoExtent { false };
+
+    //! Whether the customData could not be read because the instancer of the Rprim had no instance,
+    //! so that it is read again, with the splat inputs, when the instances come.
+    bool _customDataPending { false };
 
     //! Clone of the per-splat color shader, which holds the SH texture.
     PXR_NS::HdVP2ShaderUniquePtr _shShader;

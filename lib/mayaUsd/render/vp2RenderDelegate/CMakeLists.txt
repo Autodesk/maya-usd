@@ -32,6 +32,7 @@ if(PXR_VERSION GREATER_EQUAL 2605)
         PRIVATE
             gaussianSplat.cpp
             gaussianSplatCustomDataListener.cpp
+            gaussianSplatInstancing.cpp
     )
 endif()
 

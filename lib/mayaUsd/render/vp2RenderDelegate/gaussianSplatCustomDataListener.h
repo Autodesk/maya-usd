@@ -32,11 +32,17 @@
 PXR_NAMESPACE_OPEN_SCOPE
 class HdRenderIndex;
 class HdVP2UsdProducer;
+class ProxyRenderDelegate;
 PXR_NAMESPACE_CLOSE_SCOPE
 
 namespace MAYAUSD_NS_DEF {
 
 /*! \brief  Marks dirty the Gaussian splat rprim of every prim whose customData changed.
+
+    The splats read their display settings from customData, which the producers ignore: a
+    customData edit is a built-in field change, and the prim adapters leave it clean. This listener
+    marks those rprims dirty instead. The instanced rprims that have the changed prim as their
+    prototype read its customData, so they are marked too.
 
     Destroy it before the producer and the render index, which it references.
 */
@@ -44,10 +50,11 @@ class GaussianSplatCustomDataListener
 {
 public:
     GaussianSplatCustomDataListener(
-        const PXR_NS::UsdStageWeakPtr& stage,
-        PXR_NS::HdVP2UsdProducer&      producer,
-        const PXR_NS::HdRenderIndex&   renderIndex,
-        std::function<void()>          requestRefresh);
+        const PXR_NS::UsdStageWeakPtr&     stage,
+        const PXR_NS::ProxyRenderDelegate& delegate,
+        PXR_NS::HdVP2UsdProducer&          producer,
+        PXR_NS::HdRenderIndex&             renderIndex,
+        std::function<void()>              requestRefresh);
 
     GaussianSplatCustomDataListener(const GaussianSplatCustomDataListener&) = delete;
     GaussianSplatCustomDataListener& operator=(const GaussianSplatCustomDataListener&) = delete;
@@ -55,8 +62,9 @@ public:
 private:
     void _OnObjectsChanged(const PXR_NS::UsdNotice::ObjectsChanged& notice);
 
+    const PXR_NS::ProxyRenderDelegate& _delegate;
     PXR_NS::HdVP2UsdProducer&          _producer;
-    const PXR_NS::HdRenderIndex&       _renderIndex;
+    PXR_NS::HdRenderIndex&             _renderIndex;
     std::function<void()>              _requestRefresh;
     PXR_NS::UsdMayaStageNoticeListener _stageListener;
 

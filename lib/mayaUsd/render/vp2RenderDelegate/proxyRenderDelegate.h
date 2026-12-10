@@ -292,6 +292,12 @@ public:
     MAYAUSD_CORE_PUBLIC
     UsdPrim GetUsdPrim(const SdfPath& rprimId) const;
 
+    //! Returns the USD prim of the given instance of the rprim (invalid if none): the prototype
+    //! prim of a point instancer, the instance proxy of a native instance. Every instancer of the
+    //! rprim must have instances.
+    MAYAUSD_CORE_PUBLIC
+    UsdPrim GetUsdPrim(const SdfPath& rprimId, int instanceIndex) const;
+
     MAYAUSD_CORE_PUBLIC
     MDagPath GetProxyShapeDagPath() const;
 

@@ -25,6 +25,7 @@ list(APPEND TEST_SCRIPT_FILES_LAMBERT
 if (PXR_VERSION GREATER_EQUAL 2605)
     list(APPEND TEST_SCRIPT_FILES_LAMBERT
         testVP2RenderDelegateGaussianSplat.py
+        testVP2RenderDelegateGaussianSplatInstancing.py
     )
 endif()
 

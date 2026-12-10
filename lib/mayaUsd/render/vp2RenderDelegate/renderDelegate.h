@@ -134,6 +134,7 @@ public:
     MHWRender::MShaderInstance* GetPointsFallbackShader(const MColor& color) const;
     MHWRender::MShaderInstance* GetPointsFallbackCPVShader() const;
     MHWRender::MShaderInstance* GetSplatFallbackCPVShader() const;
+    MHWRender::MShaderInstance* GetSplatInstancedFallbackCPVShader() const;
     MHWRender::MShaderInstance* GetSplatFatPointShader(const MColor& color) const;
     MHWRender::MShaderInstance* GetSplatCPVFatPointShader() const;
     MHWRender::MShaderInstance* Get3dSolidShader(const MColor& color) const;

@@ -122,6 +122,7 @@ TF_DEFINE_PRIVATE_TOKENS(
 
     (SplatFallbackCPVShader)
     (GaussianSplatGeometry)
+    (GaussianSplatGeometryInstanced)
     (SplatPixel)
 );
 // clang-format on
@@ -194,7 +195,9 @@ static const TfTokenVector _FragmentGraphNames = { _tokens->BasisCurvesCubicCPVS
 // The Gaussian splat fragments and graph are registered apart from the others, see
 // _RegisterGaussianSplatFragments.
 static const TfTokenVector _GaussianSplatLanguageSpecificFragmentNames
-    = { _gaussianSplatTokens->GaussianSplatGeometry, _gaussianSplatTokens->SplatPixel };
+    = { _gaussianSplatTokens->GaussianSplatGeometry,
+        _gaussianSplatTokens->GaussianSplatGeometryInstanced,
+        _gaussianSplatTokens->SplatPixel };
 
 static const TfTokenVector _GaussianSplatFragmentGraphNames
     = { _gaussianSplatTokens->SplatFallbackCPVShader };

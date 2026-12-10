@@ -506,6 +506,25 @@ _ComputeCovarianceMat(const PXR_NS::GfQuatf& orientation, const PXR_NS::GfVec3f&
     return scaledRotation.GetTranspose() * scaledRotation;
 }
 
+/*! \brief  Whether every instancer enclosing the prototype has instances.
+
+    USD crashes resolving the prim of an instance otherwise. Mirrors the anonymous-namespace
+    HasInstances helper in mayaPrimCommon.cpp.
+*/
+bool _HasInstances(
+    PXR_NS::HdSceneDelegate* sceneDelegate,
+    const PXR_NS::SdfPath&   prototypeId,
+    const PXR_NS::SdfPath&   instancerId)
+{
+    if (instancerId.IsEmpty()
+        || sceneDelegate->GetInstanceIndices(instancerId, prototypeId).empty()) {
+        return false;
+    }
+    const PXR_NS::SdfPath parentInstancerId = sceneDelegate->GetInstancerId(instancerId);
+    return parentInstancerId.IsEmpty()
+        || _HasInstances(sceneDelegate, instancerId, parentInstancerId);
+}
+
 } // anonymous namespace
 
 std::vector<PXR_NS::VtValue> HdVP2GaussianSplatReadCustomData(const PXR_NS::UsdPrim& prim)
@@ -539,12 +558,32 @@ void HdVP2GaussianSplat::Sync(
         _rprimId.asChar(),
         "HdVP2GaussianSplat::Sync");
 
+    // Sync instance topology if necessary.
+    _UpdateInstancer(delegate, dirtyBits);
+
+    // The customData of an instanced Rprim is read through its first instance. It was not read
+    // while the instancer had no instance: read it with the splat inputs when the instances come,
+    // as a customData change does.
+    if (_customDataPending && !(*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar)
+        && _HasInstances(delegate, GetId(), GetInstancerId())) {
+        *dirtyBits |= PXR_NS::HdChangeTracker::DirtyPrimvar;
+        // The items got their dirty bits before the Sync.
+        RenderItemFunc setDirtyPrimvar = [](PXR_NS::HdVP2DrawItem::RenderItemData& data) {
+            data.SetDirtyBits(PXR_NS::HdChangeTracker::DirtyPrimvar);
+        };
+        _ForEachRenderItem(_reprs, setDirtyPrimvar);
+    }
+
     if (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) {
-        // The draw mode and radiance quality are customData, not Hydra primvars.
-        auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
-        const PXR_NS::UsdPrim prim = param->GetDrawScene().GetUsdPrim(GetId());
-        _splatSharedData._drawMode = _ReadDrawMode(prim);
-        _splatSharedData._radianceQuality = _ReadRadianceQuality(prim);
+        // The draw mode, density and radiance quality are customData, not Hydra primvars. They
+        // are left unchanged, and nothing is drawn, while an instanced Rprim has no instance to
+        // read them from.
+        const PXR_NS::UsdPrim prim = _GetCustomDataPrim(delegate);
+        _customDataPending = !GetInstancerId().IsEmpty() && !prim;
+        if (!_customDataPending) {
+            _splatSharedData._drawMode = _ReadDrawMode(prim);
+            _splatSharedData._radianceQuality = _ReadRadianceQuality(prim);
+        }
         const double density = _ReadDensity(prim);
         if (density <= 0.0) {
             // A density of zero or less draws no splat: every buffer is released, nothing is
@@ -595,6 +634,43 @@ void HdVP2GaussianSplat::Sync(
     _SyncEndCommon(*this, delegate, dirtyBits, reprToken, _sharedData, _reprs);
 
     _UpdateRepr(delegate);
+}
+
+/*! \brief  Get the prim that holds the customData of the Rprim: the draw mode, the density and the
+    radiance quality are not Hydra primvars, so they are read from the stage.
+
+    An instanced Rprim stands for its prototype, which has no prim at the path of the Rprim: the
+    customData is read on its first instance, which has the one of the prototype.
+
+    \return an invalid prim when the instancer has no instance, as the prim of an instance cannot
+            be resolved then.
+*/
+PXR_NS::UsdPrim HdVP2GaussianSplat::_GetCustomDataPrim(PXR_NS::HdSceneDelegate* sceneDelegate) const
+{
+    auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
+    PXR_NS::ProxyRenderDelegate& drawScene = param->GetDrawScene();
+    const PXR_NS::SdfPath&       id = GetId();
+    const PXR_NS::SdfPath&       instancerId = GetInstancerId();
+    if (instancerId.IsEmpty()) {
+        return drawScene.GetUsdPrim(id);
+    }
+    return _HasInstances(sceneDelegate, id, instancerId) ? drawScene.GetUsdPrim(id, 0)
+                                                         : PXR_NS::UsdPrim();
+}
+
+/*! \brief  Whether the Rprim has an instancer.
+
+    The render items are created before the first Sync sets the instancer of the Rprim, so the scene
+    delegate is asked until then.
+*/
+bool HdVP2GaussianSplat::_HasInstancer() const
+{
+    if (!GetInstancerId().IsEmpty()) {
+        return true;
+    }
+    auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
+    PXR_NS::HdSceneDelegate* const sceneDelegate = param->GetDrawScene().GetHdSceneDelegate();
+    return sceneDelegate && !sceneDelegate->GetInstancerId(GetId()).IsEmpty();
 }
 
 //! The repr that owns the draw items, null before the first repr is initialized.
@@ -662,9 +738,6 @@ bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData&
     if (!_UpdateCovarianceShaderBuffers(data)) {
         return false;
     }
-    if (!_UpdateColorOpacityShaderBuffer(data)) {
-        return false;
-    }
     if (!_UpdateSplatIndexShaderBuffer(data)) {
         return false;
     }
@@ -678,7 +751,9 @@ bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData&
     } else {
         _ReleaseSHTexture();
     }
-    return true;
+
+    // After the SH texture, which decides what the color stream of an instanced Rprim holds.
+    return _UpdateColorOpacityShaderBuffer(data);
 }
 
 //! Release the buffers only the splats draw with.
@@ -723,8 +798,15 @@ bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUp
     return true;
 }
 
-//! Fill the color and opacity buffer: rgb from the SH0 coefficient, alpha from the opacity (1 when
-//! not authored).
+/*! \brief  Fill the color and opacity buffer: rgb from the SH0 coefficient, alpha from the opacity
+    (1 when not authored).
+
+    When an instanced Rprim is drawn with the SH texture, the red channel holds the number of the
+    splat instead of its color, which the texture gives: the instanced geometry stage has no vertex
+    attribute slot left for the splat index stream, and the primitive ID is not the number of the
+    splat in an instanced draw, as it may keep counting across the instances, and restarts when the
+    driver splits a large draw. The numbers are exact up to 2^24 splats, as floats.
+*/
 bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
 {
     const size_t                               numSplats = data.NumDrawn();
@@ -749,6 +831,12 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSpla
     } else {
         for (size_t i = 0; i < numSplats; ++i) {
             bufferData[4 * i + 3] = 1.0f;
+        }
+    }
+
+    if (_splatSharedData._shDegree > 0 && !GetInstancerId().IsEmpty()) {
+        for (size_t i = 0; i < numSplats; ++i) {
+            bufferData[4 * i] = static_cast<float>(i);
         }
     }
 
@@ -782,7 +870,9 @@ void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& da
 {
     const PXR_NS::SdfPath& id = GetId();
     if (!_shShader) {
-        MHWRender::MShaderInstance* const shader = _delegate->GetSplatFallbackCPVShader();
+        MHWRender::MShaderInstance* const shader = GetInstancerId().IsEmpty()
+            ? _delegate->GetSplatFallbackCPVShader()
+            : _delegate->GetSplatInstancedFallbackCPVShader();
         if (shader) {
             // Maya's shader instance API is not thread safe, and Sync runs in parallel.
             static std::mutex                 cloneMutex;
@@ -824,54 +914,63 @@ void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& da
         _shTexture = std::make_shared<HdVP2GaussianSplatSHTexture>();
     }
     _splatSharedData._shDegree = degree;
-    _delegate->GetVP2ResourceRegistry().EnqueueCommit(
-        [delegate = _delegate, shader = _shShader, shTexture = _shTexture, texels, degree, id]() {
-            PXR_NS::HdVP2TextureUniquePtr     texture;
-            MHWRender::MRenderer* const       renderer = MHWRender::MRenderer::theRenderer();
-            MHWRender::MTextureManager* const textureMgr
-                = renderer ? renderer->getTextureManager() : nullptr;
-            if (textureMgr) {
-                MHWRender::MTextureDescription desc;
-                desc.setToDefault2DTexture();
-                desc.fWidth = texels->_width;
-                desc.fHeight = texels->_height;
-                desc.fMipmaps = 1;
-                desc.fFormat = MHWRender::kR32G32B32A32_FLOAT;
-                desc.fBytesPerRow = 4 * sizeof(float) * texels->_width;
-                desc.fBytesPerSlice = desc.fBytesPerRow * texels->_height;
+    const bool instanced = !GetInstancerId().IsEmpty();
+    _delegate->GetVP2ResourceRegistry().EnqueueCommit([delegate = _delegate,
+                                                       instanced,
+                                                       shader = _shShader,
+                                                       shTexture = _shTexture,
+                                                       texels,
+                                                       degree,
+                                                       id]() {
+        PXR_NS::HdVP2TextureUniquePtr     texture;
+        MHWRender::MRenderer* const       renderer = MHWRender::MRenderer::theRenderer();
+        MHWRender::MTextureManager* const textureMgr
+            = renderer ? renderer->getTextureManager() : nullptr;
+        if (textureMgr) {
+            MHWRender::MTextureDescription desc;
+            desc.setToDefault2DTexture();
+            desc.fWidth = texels->_width;
+            desc.fHeight = texels->_height;
+            desc.fMipmaps = 1;
+            desc.fFormat = MHWRender::kR32G32B32A32_FLOAT;
+            desc.fBytesPerRow = 4 * sizeof(float) * texels->_width;
+            desc.fBytesPerSlice = desc.fBytesPerRow * texels->_height;
 
-                // Unnamed: never served from the texture cache.
-                texture.reset(textureMgr->acquireTexture("", desc, texels->_data.data(), false));
-            }
-            if (!texture) {
-                TF_RUNTIME_ERROR(
-                    "Gaussian splat %s: could not create the SH texture, using the SH0 color.",
-                    id.GetText());
-            }
+            // Unnamed: never served from the texture cache.
+            texture.reset(textureMgr->acquireTexture("", desc, texels->_data.data(), false));
+        }
+        if (!texture) {
+            // An instanced Rprim cannot fall back: the red channel of its color stream holds
+            // the numbers of the splats until the next change of the SH inputs.
+            TF_RUNTIME_ERROR(
+                instanced ? "Gaussian splat %s: could not create the SH texture, the colors "
+                            "are wrong."
+                          : "Gaussian splat %s: could not create the SH texture, using the SH0 "
+                            "color.",
+                id.GetText());
+        }
 
-            MHWRender::MTextureAssignment assignment;
-            assignment.texture = texture.get();
-            shader->setParameter("shTexture", assignment);
-            if (texture) {
-                // Point sampling: neighbouring texels belong to other coefficients or splats.
-                MHWRender::MSamplerStateDesc samplerDesc;
-                samplerDesc.filter = MHWRender::MSamplerState::kMinMagMipPoint;
-                samplerDesc.addressU = samplerDesc.addressV = samplerDesc.addressW
-                    = MHWRender::MSamplerState::kTexClamp;
-                const MHWRender::MSamplerState* const sampler
-                    = delegate->GetSamplerState(samplerDesc);
-                if (sampler) {
-                    shader->setParameter("shTextureSampler", *sampler);
-                }
-                shader->setParameter("shTextureWidth", static_cast<float>(texels->_width));
-                shader->setParameter(
-                    "shTexelsPerSplat", static_cast<float>(texels->_texelsPerSplat));
+        MHWRender::MTextureAssignment assignment;
+        assignment.texture = texture.get();
+        shader->setParameter("shTexture", assignment);
+        if (texture) {
+            // Point sampling: neighbouring texels belong to other coefficients or splats.
+            MHWRender::MSamplerStateDesc samplerDesc;
+            samplerDesc.filter = MHWRender::MSamplerState::kMinMagMipPoint;
+            samplerDesc.addressU = samplerDesc.addressV = samplerDesc.addressW
+                = MHWRender::MSamplerState::kTexClamp;
+            const MHWRender::MSamplerState* const sampler = delegate->GetSamplerState(samplerDesc);
+            if (sampler) {
+                shader->setParameter("shTextureSampler", *sampler);
             }
-            shader->setParameter("shDegree", texture ? static_cast<float>(degree) : 0.0f);
+            shader->setParameter("shTextureWidth", static_cast<float>(texels->_width));
+            shader->setParameter("shTexelsPerSplat", static_cast<float>(texels->_texelsPerSplat));
+        }
+        shader->setParameter("shDegree", texture ? static_cast<float>(degree) : 0.0f);
 
-            // Release the old texture once the new one is bound.
-            shTexture->_texture = std::move(texture);
-        });
+        // Release the old texture once the new one is bound.
+        shTexture->_texture = std::move(texture);
+    });
 }
 
 void HdVP2GaussianSplat::_ReleaseSHTexture()
@@ -1014,6 +1113,7 @@ PXR_NS::HdDirtyBits HdVP2GaussianSplat::GetInitialDirtyBitsMask() const
         | PXR_NS::HdChangeTracker::DirtyDisplayStyle | PXR_NS::HdChangeTracker::DirtyRepr
         | PXR_NS::HdChangeTracker::DirtyMaterialId | PXR_NS::HdChangeTracker::DirtyTransform
         | PXR_NS::HdChangeTracker::DirtyVisibility | PXR_NS::HdChangeTracker::DirtyRenderTag
+        | PXR_NS::HdChangeTracker::DirtyInstancer | PXR_NS::HdChangeTracker::DirtyInstanceIndex
         | DirtySelectionHighlight;
 
     return bits;
@@ -1100,15 +1200,20 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatPointsRenderItem(const M
         name, MHWRender::MGeometry::kPoints, _delegate->GetSplatFatPointShader(MColor()));
 }
 
-//! Create the render item used to draw the splats.
+//! Create the render item used to draw the splats. An instanced Rprim uses the instanced version
+//! of the shader.
 MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatRenderItem(const MString& name) const
 {
     return _CreateMaterialRenderItem(
-        name, MHWRender::MGeometry::kPoints, _delegate->GetSplatFallbackCPVShader());
+        name,
+        MHWRender::MGeometry::kPoints,
+        _HasInstancer() ? _delegate->GetSplatInstancedFallbackCPVShader()
+                        : _delegate->GetSplatFallbackCPVShader());
 }
 
 //! Create a render item with the setup shared by the splat and points items. The shader may be
-//! null.
+//! null. The item of an instanced Rprim is not marked opaque: that crashes Maya once the item is
+//! instanced.
 MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateMaterialRenderItem(
     const MString&                  name,
     MHWRender::MGeometry::Primitive primitive,
@@ -1120,7 +1225,9 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateMaterialRenderItem(
     renderItem->setDrawMode(MHWRender::MGeometry::kAll);
     renderItem->castsShadows(false);
     renderItem->receivesShadows(false);
-    renderItem->setTreatAsTransparent(false);
+    if (!_HasInstancer()) {
+        renderItem->setTreatAsTransparent(false);
+    }
 #if MAYA_API_VERSION >= 20250000
     renderItem->setExcludedFromDefaultMaterialOverride(true);
 #endif
@@ -1174,18 +1281,22 @@ MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex ite
         return _splatSharedData._pointsColorBuffer ? _delegate->GetSplatCPVFatPointShader()
                                                    : _delegate->GetSplatFatPointShader(kOpaqueGray);
     }
-    return _splatSharedData._shDegree > 0 ? _shShader.get()
-                                          : _delegate->GetSplatFallbackCPVShader();
+    if (_splatSharedData._shDegree > 0) {
+        return _shShader.get();
+    }
+    return GetInstancerId().IsEmpty() ? _delegate->GetSplatFallbackCPVShader()
+                                      : _delegate->GetSplatInstancedFallbackCPVShader();
 }
 
 //! Whether a draw item is drawn, from its visibility, the render tag, the display overrides and the
-//! draw mode.
+//! draw mode. Nothing is drawn when the instancer of the Rprim has no instance.
 bool HdVP2GaussianSplat::_ShouldEnableItem(
     const PXR_NS::HdVP2DrawItem* drawItem,
-    DrawItemIndex                itemIndex) const
+    DrawItemIndex                itemIndex,
+    bool                         instancerWithNoInstances) const
 {
     auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
-    if (!drawItem->GetVisible()
+    if (!drawItem->GetVisible() || instancerWithNoInstances
         || !param->GetDrawScene().DrawRenderTag(_splatSharedData._renderTag)) {
         return false;
     }
@@ -1295,11 +1406,18 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         stateToCommit._worldMatrix = &drawItemData._worldMatrix;
     }
 
-    if (itemDirtyBits
-        & (PXR_NS::HdChangeTracker::DirtyVisibility | PXR_NS::HdChangeTracker::DirtyRenderTag
-           | PXR_NS::HdChangeTracker::DirtyPrimvar | PXR_NS::HdChangeTracker::DirtyExtent
-           | DirtySelectionHighlight | DirtyDisplayLayers)) {
-        const bool enable = _ShouldEnableItem(drawItem, itemIndex);
+    // The instance matrices of an instanced Rprim, from the world matrix of the item.
+    const HdVP2GaussianSplatInstancing instancing
+        = _UpdateInstancing(sceneDelegate, stateToCommit, itemIndex);
+
+    // Each item uses its own pending dirty bits, except that the instance count of an instanced
+    // Rprim has no dirty bit.
+    if (instancing._instanced
+        || (itemDirtyBits
+            & (PXR_NS::HdChangeTracker::DirtyVisibility | PXR_NS::HdChangeTracker::DirtyRenderTag
+               | PXR_NS::HdChangeTracker::DirtyPrimvar | PXR_NS::HdChangeTracker::DirtyExtent
+               | DirtySelectionHighlight | DirtyDisplayLayers))) {
+        const bool enable = _ShouldEnableItem(drawItem, itemIndex, instancing._noInstances);
 
         if (drawItemData._enabled != enable) {
             drawItemData._enabled = enable;
@@ -1382,7 +1500,9 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                                                        bboxPositionsBuffer,
                                                        bboxIndexBuffer,
                                                        commitDrawMode,
-                                                       itemDrawMode]() {
+                                                       itemDrawMode,
+                                                       instancing,
+                                                       id = GetId()]() {
         MHWRender::MRenderItem* renderItem = drawItem->GetRenderItem();
         if (ARCH_UNLIKELY(!renderItem)) {
             return;
@@ -1390,7 +1510,10 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
 
         if (stateToCommit._shader != nullptr) {
             renderItem->setShader(stateToCommit._shader);
-            renderItem->setTreatAsTransparent(false);
+            // An instanced item is not marked opaque: that crashes Maya.
+            if (!instancing._instanced) {
+                renderItem->setTreatAsTransparent(false);
+            }
         }
 
         if (commitDrawMode) {
@@ -1401,70 +1524,77 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             renderItem->enable(*stateToCommit._enabled);
         }
 
-        if (stateToCommit._worldMatrix != nullptr) {
-            renderItem->setMatrix(stateToCommit._worldMatrix);
-        }
-
-        if (!stateToCommit._geometryDirty && !stateToCommit._boundingBox) {
-            return;
-        }
-
-        // The index buffer stays null until the item has geometry.
+        // Collect the streams of the item. The geometry index buffer stays null until the item
+        // has geometry.
         MHWRender::MVertexBufferArray vertexBuffers;
+        MHWRender::MIndexBuffer*      geometryIndexBuffer = nullptr;
+        // Whether the item has no stream to draw: the placeholder then makes it let go of its old
+        // buffers.
+        bool placeholder = false;
         switch (itemIndex) {
         case kBoundingBoxItem:
         case kSelectionBBoxItem:
-            if (!bboxPositionsBuffer || !bboxIndexBuffer) {
-                return;
+            if (bboxPositionsBuffer && bboxIndexBuffer) {
+                vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
+                geometryIndexBuffer = bboxIndexBuffer;
             }
-            vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
-            param->GetDrawScene().setGeometryForRenderItem(
-                *renderItem, vertexBuffers, *bboxIndexBuffer, stateToCommit._boundingBox);
-            return;
+            break;
         case kPointsItem:
             if (!indexBuffer) {
-                return;
+                break;
             }
             if (!positionsBuffer) {
-                // No stream to draw: the placeholder makes the item let go of its old buffers.
-                if (stateToCommit._geometryDirty && bboxPositionsBuffer) {
-                    vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
-                    param->GetDrawScene().setGeometryForRenderItem(
-                        *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
-                }
-                return;
+                placeholder = true;
+                break;
             }
             vertexBuffers.addBuffer(kPositionsStr, positionsBuffer.get());
             if (pointsColorBuffer) {
                 vertexBuffers.addBuffer(kDiffuseColorStr, pointsColorBuffer.get());
             }
-            param->GetDrawScene().setGeometryForRenderItem(
-                *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
-            return;
+            geometryIndexBuffer = indexBuffer;
+            break;
         case kSplatItem:
             if (!indexBuffer) {
-                return;
+                break;
             }
             if (!positionsBuffer || !colorOpacityBuffer || !covarianceDiagonalBuffer
                 || !covarianceBottomLeftBuffer || !splatIndexBuffer) {
-                // No stream to draw: the placeholder makes the item let go of its old buffers.
-                if (stateToCommit._geometryDirty && bboxPositionsBuffer) {
-                    vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
-                    param->GetDrawScene().setGeometryForRenderItem(
-                        *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
-                }
-                return;
+                placeholder = true;
+                break;
             }
             vertexBuffers.addBuffer(kPositionsStr, positionsBuffer.get());
             vertexBuffers.addBuffer(kDiffuseColorOpacityStr, colorOpacityBuffer.get());
             vertexBuffers.addBuffer(
                 kSplatCovarianceBottomLeftStr, covarianceBottomLeftBuffer.get());
             vertexBuffers.addBuffer(kSplatCovarianceDiagonalStr, covarianceDiagonalBuffer.get());
+            // The instanced GLSL geometry stage does not require the splat index stream: it has
+            // no vertex attribute slot left, and reads the splat number from the color stream.
             vertexBuffers.addBuffer(kSplatIndexStr, splatIndexBuffer.get());
-            param->GetDrawScene().setGeometryForRenderItem(
-                *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
-            return;
+            geometryIndexBuffer = indexBuffer;
+            break;
         }
+
+        if (stateToCommit._geometryDirty || stateToCommit._boundingBox) {
+            if (geometryIndexBuffer) {
+                param->GetDrawScene().setGeometryForRenderItem(
+                    *renderItem, vertexBuffers, *geometryIndexBuffer, stateToCommit._boundingBox);
+            } else if (placeholder && stateToCommit._geometryDirty && bboxPositionsBuffer) {
+                vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
+                param->GetDrawScene().setGeometryForRenderItem(
+                    *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
+            }
+        }
+
+        // After the geometry: instancing needs the geometry of the item. A plain item gets its
+        // world matrix.
+        HdVP2GaussianSplatCommitInstancing(
+            param->GetDrawScene(),
+            *renderItem,
+            stateToCommit,
+            instancing,
+            geometryIndexBuffer != nullptr,
+            itemIndex == kSplatItem,
+            id);
     });
 }
 

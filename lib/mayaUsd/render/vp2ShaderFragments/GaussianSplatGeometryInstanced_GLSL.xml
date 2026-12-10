@@ -1,0 +1,308 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<!--
+  Geometry stage of the instanced Gaussian splat item. Same as GaussianSplatGeometry, except for
+  the instance placement. On Maya's hardware instanced path Pm is already multiplied by the
+  instance matrix and Pw is not instanced, so the center comes from Pm, and the linear part of the
+  instance matrix, read from the four ZZZZinstancePosMtx varyings, scales and rotates the ellipse.
+  The instance matrix includes the world matrix of the prim, and the item matrix is the identity.
+
+  Spherical harmonics, see GaussianSplatGeometry_GLSL.xml for the SH texture. The direction to the
+  splat is taken to the local space of the prototype with the inverse of the linear part of the
+  instance matrix, so each instance is lit from its own side. The SH texture is the one of the
+  prototype, shared by the instances. The texels of a splat are read at its number in the prototype,
+  which is in the red channel of the color stream above degree 0 (a float holds it exactly up to
+  2^24 splats), not the primitive ID: the primitive ID may keep counting across the instances of a
+  draw, and restarts when the driver splits a large draw (as with OpenGL on macOS, from about 7
+  million splats drawn), so that it is not the splat number of every splat. The vertex attribute
+  slots are all taken, so no stream of its own.
+
+  ZZZZinstancePosMtxN is the row N of the instance matrix (row 3 holds the translation). Taken as
+  the columns of a GLSL matrix, the rows give the matrix that transforms column vectors.
+
+  The instanced and non-instanced items need different shaders: the Pm and ZZZZinstancePosMtx
+  requirements break the non-instanced draw.
+
+  The instances need no seed of their own for the stochastic opacity, although the splat number is
+  the same in every instance: the pixel stage hashes the screen pixel with it, so instances at
+  different places drop different pixels. Instances at the same place cover the same pixels; they
+  still drop different ones where the primitive ID keeps counting across the instances of the draw,
+  as with OpenGL on macOS.
+-->
+<fragment uiName="GaussianSplatGeometryInstanced" name="GaussianSplatGeometryInstanced" type="geometryShader" class="ShadeFragment" version="1.0" feature_level="40">
+  <description><![CDATA[Expand an instanced Gaussian splat to a quad bounding its projected ellipse]]></description>
+  <keyword value="geometryShader" />
+  <properties>
+    <float3 name="Pw" semantic="Pw" flags="isRequirementOnly" />
+    <float3 name="Pm" semantic="Pm" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ZZZZinstancePosMtx0" semantic="ZZZZinstancePosMtx0" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ZZZZinstancePosMtx1" semantic="ZZZZinstancePosMtx1" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ZZZZinstancePosMtx2" semantic="ZZZZinstancePosMtx2" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ZZZZinstancePosMtx3" semantic="ZZZZinstancePosMtx3" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="diffuseColorOpacity" semantic="diffuseColorOpacity" flags="isRequirementOnly,varyingInputParam" />
+    <float3 name="splatCovarianceBottomLeft" semantic="splatCovarianceBottomLeft" flags="isRequirementOnly,varyingInputParam" />
+    <float3 name="splatCovarianceDiagonal" semantic="splatCovarianceDiagonal" flags="isRequirementOnly,varyingInputParam" />
+    <float2 name="splatGaussianPosition" semantic="splatGaussianPosition" flags="isRequirementOnly,varyingInputParam" />
+    <float name="splatOpacity" semantic="splatOpacity" flags="isRequirementOnly,varyingInputParam" />
+    <float4 name="ColorFromGS" semantic="ColorFromGS" flags="isRequirementOnly,varyingInputParam" />
+    <undefined name="GPUStage" semantic="GPUStage" />
+    <struct name="inputs" size="1" struct_name="geometryInS" />
+    <float4x4 name="viewProjection" semantic="viewProjection" />
+    <float4x4 name="world" semantic="world" />
+    <float2 name="viewportPixelSize" semantic="ViewportPixelSize" />
+    <float2 name="quadPositionUV" semantic="quadPositionUVType5" size="4" />
+    <int name="primitiveID" semantic="SV_PrimitiveID" flags="varyingInputParam" />
+    <float3 name="cameraPosition" semantic="worldcameraposition" />
+    <float name="shDegree" />
+    <float name="shTexelsPerSplat" />
+    <float name="shTextureWidth" />
+    <texture2 name="shTexture" />
+    <sampler name="shTextureSampler" />
+  </properties>
+  <values>
+    <float name="shDegree" value="0.0" />
+    <float name="shTexelsPerSplat" value="1.0" />
+    <float name="shTextureWidth" value="1.0" />
+  </values>
+  <outputs>
+    <triStream name="outStream" size="4" struct_name="geometryInS" isInOutParam="true" />
+    <undefined name="GPUStage" semantic="geometryShader" />
+  </outputs>
+  <implementation>
+    <implementation render="OGSRenderer" language="GLSL" lang_version="3.000000">
+      <function_name val="splatGeometry" />
+      <source><![CDATA[
+// Symmetric object-space covariance from its diagonal (xx, yy, zz) and bottom left (yx, zx, zy).
+mat3 splatCovarianceMatrix(vec3 diagonal, vec3 bottomLeft)
+{
+    return mat3(
+        diagonal.x, bottomLeft.x, bottomLeft.y,
+        bottomLeft.x, diagonal.y, bottomLeft.z,
+        bottomLeft.y, bottomLeft.z, diagonal.z);
+}
+
+// 2D covariance (xx, xy, yy) of the splat in NDC: J * covariance * transpose(J), with J the
+// Jacobian of the NDC position at the splat center. A 0.3 pixel low-pass keeps tiny splats visible.
+vec3 splatProjectedCovariance(
+    mat3 covariance, mat4 world, mat4 viewProjection, vec4 clip, vec2 viewportPixelSize)
+{
+    float invW = 1.0 / clip.w;
+    // The position is clamped to a bit outside the view, as the linearization is poor far from it.
+    vec2 ndc = clamp(clip.xy * invW, -1.3, 1.3);
+    vec3 dClipW = vec3(viewProjection[0][3], viewProjection[1][3], viewProjection[2][3]);
+    vec3 jacobianX = vec3(viewProjection[0][0], viewProjection[1][0], viewProjection[2][0]) * invW
+        - dClipW * (ndc.x * invW);
+    vec3 jacobianY = vec3(viewProjection[0][1], viewProjection[1][1], viewProjection[2][1]) * invW
+        - dClipW * (ndc.y * invW);
+    vec3 rowX = jacobianX * mat3(world);
+    vec3 rowY = jacobianY * mat3(world);
+    vec3 covarianceRowX = covariance * rowX;
+    vec3 covarianceRowY = covariance * rowY;
+
+    vec2 lowPass = 0.6 / viewportPixelSize;
+    return vec3(dot(rowX, covarianceRowX) + lowPass.x * lowPass.x,
+                dot(rowX, covarianceRowY),
+                dot(rowY, covarianceRowY) + lowPass.y * lowPass.y);
+}
+
+// Quad extent in sigmas: where opacity * exp(-d^2 / 2) falls under 1/255, at most 3 (as in the
+// pixel stage).
+float splatExtent(float opacity)
+{
+    return min(3.0, sqrt(2.0 * log(max(255.0 * opacity, 1.0))));
+}
+
+// True when the ellipse bounding box is off screen. Also true for NaN.
+bool splatIsOffScreen(vec4 clip, vec3 covariance, float extent)
+{
+    vec2 ndc = clip.xy / clip.w;
+    vec2 halfSize = extent * sqrt(vec2(covariance.x, covariance.z));
+    return !(abs(ndc.x) <= 1.0 + halfSize.x && abs(ndc.y) <= 1.0 + halfSize.y);
+}
+
+// Principal axes of the 2D covariance, as directions scaled by their standard deviation.
+// Returns false for a non-finite or huge covariance.
+bool splatEllipseAxes(vec3 covariance, out vec2 axis1, out vec2 axis2)
+{
+    float covXX = covariance.x, covXY = covariance.y, covYY = covariance.z;
+    float mid = 0.5 * (covXX + covYY);
+    float radius = sqrt(max(0.25 * (covXX - covYY) * (covXX - covYY) + covXY * covXY, 0.0));
+    float lambda1 = mid + radius;
+    float lambda2 = max(mid - radius, 0.0);
+    axis1 = vec2(0.0);
+    axis2 = vec2(0.0);
+    if (!(lambda1 < 1.0e12))
+        return false;
+
+    // Both are eigenvectors of lambda1, take the better conditioned one.
+    vec2 directionA = vec2(lambda1 - covYY, covXY);
+    vec2 directionB = vec2(covXY, lambda1 - covXX);
+    vec2 direction1 = dot(directionA, directionA) >= dot(directionB, directionB) ? directionA : directionB;
+    float directionLength = length(direction1);
+    direction1 = directionLength > 1.0e-30 ? direction1 / directionLength : vec2(1.0, 0.0);
+    vec2 direction2 = vec2(-direction1.y, direction1.x);
+
+    axis1 = direction1 * sqrt(lambda1);
+    axis2 = direction2 * sqrt(lambda2);
+    return true;
+}
+
+// SH color of a splat seen along a unit direction in the local space of the prim, up to the
+// degree (1 to 3), from the texels of the splat in the SH texture.
+vec3 splatSHColor(
+    sampler2D coefficients, int splat, int degree, int texelsPerSplat, int textureWidth, vec3 direction)
+{
+    float values[48];
+    for (int k = 0; k < 12; ++k)
+    {
+        vec4 texel = vec4(0.0);
+        if (k < texelsPerSplat)
+        {
+            int index = splat * texelsPerSplat + k;
+            texel = texelFetch(coefficients, ivec2(index % textureWidth, index / textureWidth), 0);
+        }
+        values[4 * k] = texel.x;
+        values[4 * k + 1] = texel.y;
+        values[4 * k + 2] = texel.z;
+        values[4 * k + 3] = texel.w;
+    }
+    vec3 sh[16];
+    for (int c = 0; c < 16; ++c)
+        sh[c] = vec3(values[3 * c], values[3 * c + 1], values[3 * c + 2]);
+
+    float x = direction.x, y = direction.y, z = direction.z;
+    vec3 result = 0.28209479177387814 * sh[0]
+        - 0.4886025119029199 * y * sh[1]
+        + 0.4886025119029199 * z * sh[2]
+        - 0.4886025119029199 * x * sh[3];
+    if (degree > 1)
+    {
+        float xx = x * x, yy = y * y, zz = z * z;
+        float xy = x * y, yz = y * z, xz = x * z;
+        result += 1.0925484305920792 * xy * sh[4]
+            - 1.0925484305920792 * yz * sh[5]
+            + 0.31539156525252005 * (2.0 * zz - xx - yy) * sh[6]
+            - 1.0925484305920792 * xz * sh[7]
+            + 0.5462742152960396 * (xx - yy) * sh[8];
+        if (degree > 2)
+        {
+            result += -0.5900435899266435 * y * (3.0 * xx - yy) * sh[9]
+                + 2.890611442640554 * xy * z * sh[10]
+                - 0.4570457994644658 * y * (4.0 * zz - xx - yy) * sh[11]
+                + 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * sh[12]
+                - 0.4570457994644658 * x * (4.0 * zz - xx - yy) * sh[13]
+                + 1.445305721320277 * z * (xx - yy) * sh[14]
+                - 0.5900435899266435 * x * (xx - 3.0 * yy) * sh[15];
+        }
+    }
+    return clamp(result + 0.5, 0.0, 1.0);
+}
+
+// The direction in the local space of the prim, of a world space direction: the inverse of the
+// linear part of the object to world matrix, from the cross products of its columns.
+vec3 splatToLocalDirection(mat4 objectToWorld, vec3 direction)
+{
+    vec3 column0 = objectToWorld[0].xyz;
+    vec3 column1 = objectToWorld[1].xyz;
+    vec3 column2 = objectToWorld[2].xyz;
+    vec3 row0 = cross(column1, column2);
+    vec3 row1 = cross(column2, column0);
+    vec3 row2 = cross(column0, column1);
+    float determinant = dot(column0, row0);
+    if (abs(determinant) < 1.0e-30)
+        return direction;
+    return vec3(dot(row0, direction), dot(row1, direction), dot(row2, direction)) / determinant;
+}
+
+void splatGeometry(
+    mat4x4 viewProjection,
+    mat4x4 world,
+    vec2 viewportPixelSize,
+    vec2 quadPosition[4],
+    int primitiveID,
+    vec3 cameraPosition,
+    float shDegree,
+    float shTexelsPerSplat,
+    float shTextureWidth,
+    sampler2D shTextureSampler)
+{
+    GEO_OUT_struct outS = copyFromGEO_IN(0);
+
+    // Skip invisible splats (opacity under 1/255), and NaN.
+    float opacity = outS.diffuseColorOpacity.w;
+    if (!(opacity >= 1.0 / 255.0))
+        return;
+
+    // Pm already holds the instance matrix. The linear part of the instance matrix, then of the item
+    // matrix, takes the covariance to world space.
+    mat4 instanceMatrix = mat4(outS.ZZZZinstancePosMtx0, outS.ZZZZinstancePosMtx1,
+                               outS.ZZZZinstancePosMtx2, outS.ZZZZinstancePosMtx3);
+    mat4 objectToWorld = world * instanceMatrix;
+
+    // Cull the center against near, far and behind the eye (GL clip: -w <= z <= w). The sides are
+    // culled below, with the quad size.
+    vec4 clip = viewProjection * (world * vec4(outS.Pm, 1.0));
+    if (clip.w <= 1.0e-6 || clip.z < -clip.w || clip.z > clip.w)
+        return;
+
+    // Project the splat to an ellipse in NDC.
+    mat3 objectCovariance
+        = splatCovarianceMatrix(outS.splatCovarianceDiagonal, outS.splatCovarianceBottomLeft);
+    vec3 covariance
+        = splatProjectedCovariance(objectCovariance, objectToWorld, viewProjection, clip, viewportPixelSize);
+    float extent = splatExtent(opacity);
+    if (splatIsOffScreen(clip, covariance, extent))
+        return;
+    vec2 ellipseAxis1, ellipseAxis2;
+    if (!splatEllipseAxes(covariance, ellipseAxis1, ellipseAxis2))
+        return;
+
+    // Quad corners are -0.5 to 0.5, so the quad spans twice the extent.
+    float uvScale = 2.0 * extent;
+    vec2 quadAxis1 = ellipseAxis1 * uvScale;
+    vec2 quadAxis2 = ellipseAxis2 * uvScale;
+
+    // Shared by the four vertices.
+    outS.splatOpacity = opacity;
+    // View-dependent color, see GaussianSplatGeometry_GLSL.xml. The direction is from the camera to
+    // the splat of this instance, in the local space of the prototype, so the instance matrix is
+    // undone. At degree 0 the SH0 color of the stream is kept.
+    vec3 rgb = outS.diffuseColorOpacity.rgb;
+    int degree = int(shDegree + 0.5);
+    if (degree > 0)
+    {
+        // The number of the splat in the prototype is in the red channel of the color stream, which
+        // holds it instead of the color above degree 0: the primitive ID is not it, as it may keep
+        // counting across the instances of a draw, or restart when the driver splits a large draw.
+        int splat = int(outS.diffuseColorOpacity.r + 0.5);
+        vec3 worldPosition = (world * vec4(outS.Pm, 1.0)).xyz;
+        vec3 direction = splatToLocalDirection(objectToWorld, worldPosition - cameraPosition);
+        float directionLength = length(direction);
+        direction = directionLength > 1.0e-20 ? direction / directionLength : vec3(0.0, 0.0, -1.0);
+        rgb = splatSHColor(shTextureSampler, splat, degree, int(shTexelsPerSplat + 0.5),
+            int(shTextureWidth + 0.5), direction);
+    }
+    outS.ColorFromGS = vec4(rgb, 1.0);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        vec2 corner = quadPosition[i];
+        outS.Pc = vec4(clip.xy + (quadAxis1 * corner.x + quadAxis2 * corner.y) * clip.w, clip.zw);
+        outS.splatGaussianPosition = corner * uvScale;
+        // The pixel stage reads gl_PrimitiveID as the splat number, it must be written here.
+        gl_PrimitiveID = primitiveID;
+        EmitGeoStruct(outS);
+    }
+    EndPrimitive();
+}
+]]></source>
+    </implementation>
+  </implementation>
+</fragment>

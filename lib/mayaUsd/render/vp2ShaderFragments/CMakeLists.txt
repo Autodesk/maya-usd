@@ -75,6 +75,8 @@ list(APPEND SHADERFRAGMENTS_XMLS
     SplatFallbackCPVShader_HLSL.xml
     GaussianSplatGeometry_GLSL.xml
     GaussianSplatGeometry_HLSL.xml
+    GaussianSplatGeometryInstanced_GLSL.xml
+    GaussianSplatGeometryInstanced_HLSL.xml
     SplatPixel_GLSL.xml
     SplatPixel_HLSL.xml
     # USD plug info

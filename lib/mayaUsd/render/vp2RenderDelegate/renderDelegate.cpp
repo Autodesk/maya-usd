@@ -130,6 +130,7 @@ enum class FallbackShaderType
     kBasisCurvesCubicCatmullRom,
     kPoints,
     kGaussianSplat,
+    kGaussianSplatInstanced,
     kCount
 };
 
@@ -210,7 +211,9 @@ public:
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("PointsFallbackShader");
         // Both name lists are indexed by FallbackShaderType, so they need one entry per type in
-        // the same order. The splats have no constant-color shad so their entry here is empty.
+        // the same order. The splats have no constant-color shader, so their entries here are
+        // empty.
+        _fallbackShaderNames.append("");
         _fallbackShaderNames.append("");
 
         _cpvFallbackShaderNames.append(
@@ -220,6 +223,7 @@ public:
         _cpvFallbackShaderNames.append("BasisCurvesCubicCPVShader");
         _cpvFallbackShaderNames.append("BasisCurvesCubicCPVShader");
         _cpvFallbackShaderNames.append("PointsFallbackCPVShader");
+        _cpvFallbackShaderNames.append("SplatFallbackCPVShader");
         _cpvFallbackShaderNames.append("SplatFallbackCPVShader");
 
         MHWRender::MRenderer*            renderer = MHWRender::MRenderer::theRenderer();
@@ -261,7 +265,9 @@ public:
 
         for (size_t i = 0; i < FallbackShaderTypeCount; i++) {
             const FallbackShaderType type = static_cast<FallbackShaderType>(i);
-            if (type == FallbackShaderType::kGaussianSplat && isLegacyViewport) {
+            const bool               isSplatType = type == FallbackShaderType::kGaussianSplat
+                || type == FallbackShaderType::kGaussianSplatInstanced;
+            if (isSplatType && isLegacyViewport) {
                 _fallbackCPVShaders[i] = nullptr;
                 continue;
             }
@@ -277,13 +283,17 @@ public:
                 if (type == FallbackShaderType::kPoints) {
                     shader->addInputFragment("PointsGeometry", "GPUStage", "GPUStage");
                 }
-                if (!(type == FallbackShaderType::kGaussianSplat)) {
+                if (!isSplatType) {
                     // The splat shaders output their color as is, they have no diffuse parameter.
                     shader->setParameter(kDiffuseParameterName, 1.0f);
                 }
 
                 if (type == FallbackShaderType::kGaussianSplat) {
                     shader->addInputFragment("GaussianSplatGeometry", "GPUStage", "GPUStage");
+                }
+                if (type == FallbackShaderType::kGaussianSplatInstanced) {
+                    shader->addInputFragment(
+                        "GaussianSplatGeometryInstanced", "GPUStage", "GPUStage");
                 }
             }
 
@@ -394,7 +404,8 @@ public:
     */
     MHWRender::MShaderInstance* GetFallbackShader(const MColor& color, FallbackShaderType type)
     {
-        if (type >= FallbackShaderType::kCount || type == FallbackShaderType::kGaussianSplat) {
+        if (type >= FallbackShaderType::kCount || type == FallbackShaderType::kGaussianSplat
+            || type == FallbackShaderType::kGaussianSplatInstanced) {
             return nullptr;
         }
 
@@ -1236,6 +1247,16 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetPointsFallbackCPVShader() co
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackCPVShader() const
 {
     return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kGaussianSplat);
+}
+
+/*! \brief  Returns the instanced version of GetSplatFallbackCPVShader, for instanced splat Rprims:
+            its geometry stage reads the instance matrix.
+
+    \return The shader instance, or null when the splat fragments failed to register
+*/
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatInstancedFallbackCPVShader() const
+{
+    return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kGaussianSplatInstanced);
 }
 
 /*! \brief  Returns a constant-color fat point shader for the points of a Gaussian splat.

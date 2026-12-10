@@ -907,7 +907,7 @@ bool ProxyRenderDelegate::_Populate()
         if (_isPopulated) {
             _splatCustomDataListener
                 = std::make_unique<MAYAUSD_NS::GaussianSplatCustomDataListener>(
-                    _proxyShapeData->UsdStage(), *_producer, *_renderIndex, [this]() {
+                    _proxyShapeData->UsdStage(), *this, *_producer, *_renderIndex, [this]() {
                         _RequestRefresh();
                     });
         }
@@ -2565,11 +2565,16 @@ void ProxyRenderDelegate::MarkSprimDirty(const SdfPath& indexPath, HdDirtyBits b
 
 UsdPrim ProxyRenderDelegate::GetUsdPrim(const SdfPath& rprimId) const
 {
+    return GetUsdPrim(rprimId, UsdImagingDelegate::ALL_INSTANCES);
+}
+
+UsdPrim ProxyRenderDelegate::GetUsdPrim(const SdfPath& rprimId, int instanceIndex) const
+{
     UsdStageRefPtr stage = _proxyShapeData ? _proxyShapeData->UsdStage() : nullptr;
     if (!stage || !GetHdSceneDelegate())
         return UsdPrim();
 
-    return stage->GetPrimAtPath(GetScenePrimPath(rprimId, UsdImagingDelegate::ALL_INSTANCES));
+    return stage->GetPrimAtPath(GetScenePrimPath(rprimId, instanceIndex));
 }
 
 #ifdef MAYA_NEW_POINT_SNAPPING_SUPPORT
