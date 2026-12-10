@@ -1647,9 +1647,7 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
             instanceIndex = topLevelInstanceIndex;
         }
         if (prim.IsInstanceProxy()) {
-            while (prim.IsInstanceProxy()) {
-                prim = prim.GetParent();
-            }
+            prim = _pickPassCache->outermostInstanceOf(_proxyShapeData->UsdStage(), prim);
             instanceIndex = UsdImagingDelegate::ALL_INSTANCES;
         }
         usdPath = prim.GetPath();
@@ -1667,8 +1665,8 @@ bool ProxyRenderDelegate::getInstancedSelectionPath(
         if (topLevelPrim) {
             prim = topLevelPrim;
         }
-        while (prim.IsInstanceProxy()) {
-            prim = prim.GetParent();
+        if (prim.IsInstanceProxy()) {
+            prim = _pickPassCache->outermostInstanceOf(_proxyShapeData->UsdStage(), prim);
         }
         usdPath = prim.GetPath();
         instanceIndex = UsdImagingDelegate::ALL_INSTANCES;

@@ -18,6 +18,8 @@
 
 #include <pxr/pxr.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
 
 #include <maya/MApiNamespace.h>
 
@@ -25,13 +27,13 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-/*! \brief  Caches data that the pick hits of one selection pass share.
+/*! \brief  Caches data shared by the pick hits of one selection pass.
 
-    Maya calls getInstancedSelectionPath once per pick hit, and a marquee hits
-    an instanced render item once per drawn instance. Without a cache, every
-    hit on the same render item would recompute the same data.
+    Maya calls getInstancedSelectionPath once for every pick hit. A marquee
+    over instances can make thousands of hits on the same render item, and
+    each one would otherwise compute the same data again.
 
-    ProxyRenderDelegate clears the cache at the start of every selection pass.
+    ProxyRenderDelegate clears the cache at the start of each selection pass.
 */
 class HdVP2PickPassCache
 {
@@ -41,14 +43,34 @@ public:
 
     /*! \brief  Returns the id of the rprim that \p renderItem draws.
 
-        The id comes from the render item's name, and parsing it is a full
-        SdfPath parse. Every hit on a render item has the same rprim, so the
-        id is parsed once per pass and cached by the item's InternalObjectId.
+        Getting the id means parsing the render item's name as an SdfPath,
+        which is slow. All hits on a render item have the same rprim, so the
+        id is parsed once per pass and reused.
     */
     const SdfPath& rprimIdOf(const MHWRender::MRenderItem& renderItem);
 
+    /*! \brief  Returns the outermost native instance that \p instanceProxy is
+                inside.
+
+        Searches the prim's path from the root down and stops at the first
+        instance. For a hit on /Set/Tree_042/Branch/Leaf, where Tree_042 is
+        the instance, it checks /Set, then /Set/Tree_042. All hits inside
+        Tree_042 check the same prims, so the results are cached for the pass.
+
+        This avoids walking up with GetParent, which creates an instance proxy
+        UsdPrim at every step, for every hit.
+
+        \param  stage  The stage \p instanceProxy is on.
+    */
+    UsdPrim outermostInstanceOf(const UsdStageRefPtr& stage, const UsdPrim& instanceProxy);
+
 private:
+    //! Rprim ids, by the render item's InternalObjectId.
     std::unordered_map<int, SdfPath> _rprimIds;
+
+    //! Each path checked by outermostInstanceOf, mapped to its prim if that
+    //! prim is a native instance, or to an invalid prim if it isn't.
+    std::unordered_map<SdfPath, UsdPrim, SdfPath::Hash> _instancesOnPaths;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

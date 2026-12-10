@@ -21,7 +21,11 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-void HdVP2PickPassCache::clear() { _rprimIds.clear(); }
+void HdVP2PickPassCache::clear()
+{
+    _rprimIds.clear();
+    _instancesOnPaths.clear();
+}
 
 const SdfPath& HdVP2PickPassCache::rprimIdOf(const MHWRender::MRenderItem& renderItem)
 {
@@ -30,6 +34,34 @@ const SdfPath& HdVP2PickPassCache::rprimIdOf(const MHWRender::MRenderItem& rende
         rprimId->second = HdVP2DrawItem::RenderItemToPrimPath(renderItem);
     }
     return rprimId->second;
+}
+
+UsdPrim
+HdVP2PickPassCache::outermostInstanceOf(const UsdStageRefPtr& stage, const UsdPrim& instanceProxy)
+{
+    // Check the prim's path from the root down; the first native instance is
+    // the outermost one. Each path is looked up on the stage only once per
+    // pass.
+    for (const SdfPath& prefix : instanceProxy.GetPath().GetPrefixes()) {
+        auto [instance, inserted] = _instancesOnPaths.try_emplace(prefix);
+        if (inserted) {
+            const UsdPrim prim = stage->GetPrimAtPath(prefix);
+            if (prim.IsInstance() && !prim.IsInstanceProxy()) {
+                instance->second = prim;
+            }
+        }
+        if (instance->second) {
+            return instance->second;
+        }
+    }
+
+    // An instance proxy always has an instance on its path, so this shouldn't
+    // be reached. Just in case, fall back to walking up.
+    UsdPrim prim = instanceProxy;
+    while (prim.IsInstanceProxy()) {
+        prim = prim.GetParent();
+    }
+    return prim;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
