@@ -2429,6 +2429,11 @@ MColor ProxyRenderDelegate::GetSelectionHighlightColor(const TfToken& className)
     } else if (className == HdPrimTypeTokens->points) {
         colorCache = &_activePointsColorCache;
         queryName = "particle";
+#if PXR_VERSION >= 2605
+    } else if (className == HdPrimTypeTokens->particleField) {
+        colorCache = &_activePointsColorCache;
+        queryName = "particle";
+#endif
     } else {
         TF_WARN(
             "ProxyRenderDelegate::GetSelectionHighlightColor - unsupported class: '%s'",

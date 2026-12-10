@@ -72,6 +72,12 @@ const MString kSplatCovarianceDiagonalStr("splatCovarianceDiagonal");
 constexpr auto kDrawModeAllButBBox = static_cast<MHWRender::MGeometry::DrawMode>(
     MHWRender::MGeometry::kAll & ~MHWRender::MGeometry::kBoundingBox);
 
+//! Every display style, drawn only while selection highlighting is on. The display layer overrides
+//! reset the draw mode of the items that include the bounding box style, _GetItemDrawMode sets it
+//! back.
+constexpr auto kDrawModeSelectionHighlight = static_cast<MHWRender::MGeometry::DrawMode>(
+    MHWRender::MGeometry::kAll | MHWRender::MGeometry::kSelectionHighlighting);
+
 /*! \brief  Acquire numSplats values of a buffer for writing, creating it if needed.
 
     \return null when the buffer cannot be acquired.
@@ -796,6 +802,7 @@ void HdVP2GaussianSplat::_InitRepr(const PXR_NS::TfToken& reprToken, PXR_NS::HdD
     addItem(&HdVP2GaussianSplat::_CreateSplatRenderItem);
     addItem(&HdVP2GaussianSplat::_CreateSplatBoundingBoxRenderItem);
     addItem(&HdVP2GaussianSplat::_CreateSplatPointsRenderItem);
+    addItem(&HdVP2GaussianSplat::_CreateSelectionBBoxRenderItem);
 }
 
 /*! \brief  Create the render item used to draw the bounding box.
@@ -816,6 +823,26 @@ HdVP2GaussianSplat::_CreateSplatBoundingBoxRenderItem(const MString& name) const
         MSelectionMask(MSelectionMask::kSelectParticleShapes),
         MHWRender::MFrameContext::kExcludeNParticles);
     renderItem->setDrawMode(MHWRender::MGeometry::kAll);
+
+    return renderItem;
+}
+
+/*! \brief  Create the render item used to draw the bounding box of a selected Rprim.
+
+    The item draws the shared unit cube, like the bounding box item, in the selection highlight
+    color. It is disabled until the Rprim is selected, and it cannot be picked.
+*/
+MHWRender::MRenderItem*
+HdVP2GaussianSplat::_CreateSelectionBBoxRenderItem(const MString& name) const
+{
+    MHWRender::MRenderItem* const renderItem = _CreateBoundingBoxRenderItem(
+        name, kOpaqueBlue, MSelectionMask(), MHWRender::MFrameContext::kExcludeNParticles);
+    renderItem->setDrawMode(kDrawModeSelectionHighlight);
+    renderItem->depthPriority(MHWRender::MRenderItem::sActiveWireDepthPriority);
+    renderItem->enable(false);
+
+    // Only enabled while the Rprim is selected: consolidating it brings nothing.
+    _SetWantConsolidation(*renderItem, false);
 
     return renderItem;
 }
@@ -891,7 +918,7 @@ void HdVP2GaussianSplat::_UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate)
         return;
     }
 
-    const size_t numItems = std::min<size_t>(repr->GetDrawItems().size(), kPointsItem + 1);
+    const size_t numItems = std::min<size_t>(repr->GetDrawItems().size(), kSelectionBBoxItem + 1);
     for (size_t i = 0; i < numItems; ++i) {
         _UpdateDrawItem(
             sceneDelegate,
@@ -905,12 +932,19 @@ void HdVP2GaussianSplat::_UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate)
     The splat item uses the per-splat color shader when the prim has colors, else the constant
     color shader. When drawn with a SH degree above 0, it uses the Rprim's own clone of the
     per-splat color shader, which holds its SH texture. The points item always uses the constant
-    color fat point shader. The bounding box item keeps the solid shader it was created with.
+    color fat point shader. The bounding box item keeps the solid shader it was created with. The
+    selection bounding box item uses the solid shader of the selection highlight color, and keeps
+    its shader while the Rprim is not selected.
 */
-MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex itemIndex) const
+MHWRender::MShaderInstance* HdVP2GaussianSplat::_GetItemShader(DrawItemIndex itemIndex)
 {
     if (itemIndex == kBoundingBoxItem) {
         return nullptr;
+    }
+    if (itemIndex == kSelectionBBoxItem) {
+        return _selectionStatus == kUnselected ? nullptr
+                                               : _delegate->Get3dSolidShader(_GetHighlightColor(
+                                                   PXR_NS::HdPrimTypeTokens->particleField));
     }
 
     const bool isPointsItem = itemIndex == kPointsItem;
@@ -940,6 +974,16 @@ bool HdVP2GaussianSplat::_ShouldEnableItem(
         return false;
     }
 
+    if (itemIndex == kSelectionBBoxItem) {
+        // The highlight is drawn in every display style, whatever the display layer override. A
+        // prim with no extent gets none: the unit box of the bounding box item would mislead.
+        const bool inTemplateMode
+            = _displayLayerModes._displayType == PXR_NS::MayaUsdRPrim::kTemplate;
+        const bool inReferenceMode
+            = _displayLayerModes._displayType == PXR_NS::MayaUsdRPrim::kReference;
+        return _selectionStatus != kUnselected && _splatSharedData._numSplats > 0
+            && !_sharedData.bounds.GetRange().IsEmpty() && !inTemplateMode && !inReferenceMode;
+    }
     if (_reprOverride == kBBox) {
         // The bounding box override draws only the box.
         return itemIndex == kBoundingBoxItem;
@@ -959,10 +1003,14 @@ bool HdVP2GaussianSplat::_ShouldEnableItem(
     Each item is drawn in the display style it stands for: the splats in the shaded and textured
     styles, the points in wireframe, which the wireframe override extends to every style but the
     bounding box, and the bounding box in the bounding box style. The bounding box override draws
-    the box in every style.
+    the box in every style. The selection bounding box is drawn in every style, whatever the
+    override: the overrides reset its draw mode, this one sets it back.
 */
 MHWRender::MGeometry::DrawMode HdVP2GaussianSplat::_GetItemDrawMode(DrawItemIndex itemIndex) const
 {
+    if (itemIndex == kSelectionBBoxItem) {
+        return kDrawModeSelectionHighlight;
+    }
     if (itemIndex == kBoundingBoxItem) {
         return _reprOverride == kBBox ? MHWRender::MGeometry::kAll
                                       : MHWRender::MGeometry::kBoundingBox;
@@ -1000,7 +1048,9 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
     const bool inReferenceMode
         = _displayLayerModes._displayType == PXR_NS::MayaUsdRPrim::kReference;
 
-    const bool isBoundingBoxItem = itemIndex == kBoundingBoxItem;
+    // Both box items draw the shared unit cube, scaled by their matrix.
+    const bool isSelectionBBoxItem = itemIndex == kSelectionBBoxItem;
+    const bool isBoundingBoxItem = itemIndex == kBoundingBoxItem || isSelectionBBoxItem;
 
     bool                              shaderChanged = false;
     MHWRender::MShaderInstance* const shader = _GetItemShader(itemIndex);
@@ -1033,7 +1083,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             stateToCommit._enabled = &drawItemData._enabled;
         }
 
-        if (isBoundingBoxItem && enable && !hasExtent) {
+        if (itemIndex == kBoundingBoxItem && enable && !hasExtent) {
             TF_WARN(
                 "Gaussian splat %s has no extent: its bounding box is a unit box at the local "
                 "origin.",
@@ -1051,7 +1101,8 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         ? (itemDirtyBits & PXR_NS::HdChangeTracker::DirtyExtent) != 0
         : ((itemDirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) || shaderChanged);
 
-    if (itemDirtyBits & DirtySelectionHighlight) {
+    // The selection bounding box item cannot be picked.
+    if ((itemDirtyBits & DirtySelectionHighlight) && !isSelectionBBoxItem) {
         MSelectionMask selectionMask(MSelectionMask::kSelectParticleShapes);
 
 #ifdef MAYA_NEW_POINT_SNAPPING_SUPPORT
@@ -1135,6 +1186,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         MHWRender::MVertexBufferArray vertexBuffers;
         switch (itemIndex) {
         case kBoundingBoxItem:
+        case kSelectionBBoxItem:
             if (!bboxPositionsBuffer || !bboxIndexBuffer) {
                 return;
             }

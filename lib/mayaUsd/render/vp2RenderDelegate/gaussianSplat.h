@@ -82,10 +82,14 @@ struct HdVP2GaussianSplatSharedData
 
     Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
 
-    One repr owns the draw items: the splat item (0), the bounding box item (1) and the points
-    item (2). The three items are enabled and each one has the VP2 draw mode of the display style
-    it stands for: the splats are drawn when shaded or textured, the points when in wireframe, and
-    the bounding box when in bounding box style. VP2 then chooses the items of each viewport.
+    One repr owns the draw items: the splat item (0), the bounding box item (1), the points item
+    (2) and the selection bounding box item (3). The first three items are enabled and each one has
+    the VP2 draw mode of the display style it stands for: the splats are drawn when shaded or
+    textured, the points when in wireframe, and the bounding box when in bounding box style. VP2
+    then chooses the items of each viewport.
+
+    The selection bounding box item draws the box in the selection highlight color, in every
+    display style. It is enabled only while the Rprim is selected, and it cannot be picked.
 
     The splats are colored with SH up to the authored degree. Above degree 0 the geometry stage
     evaluates the SH from a texture, for the direction of the camera of each viewport.
@@ -124,7 +128,8 @@ private:
     {
         kSplatItem = 0,
         kBoundingBoxItem = 1,
-        kPointsItem = 2
+        kPointsItem = 2,
+        kSelectionBBoxItem = 3
     };
 
     PXR_NS::HdReprSharedPtr _GetOwningRepr() const;
@@ -136,7 +141,7 @@ private:
         PXR_NS::HdVP2DrawItem*   drawItem,
         DrawItemIndex            itemIndex);
 
-    MHWRender::MShaderInstance* _GetItemShader(DrawItemIndex itemIndex) const;
+    MHWRender::MShaderInstance* _GetItemShader(DrawItemIndex itemIndex);
 
     bool _ShouldEnableItem(const PXR_NS::HdVP2DrawItem* drawItem, DrawItemIndex itemIndex) const;
 
@@ -161,6 +166,8 @@ private:
     MHWRender::MRenderItem* _CreateSplatBoundingBoxRenderItem(const MString& name) const;
 
     MHWRender::MRenderItem* _CreateSplatPointsRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateSelectionBBoxRenderItem(const MString& name) const;
 
     MHWRender::MRenderItem* _CreateMaterialRenderItem(
         const MString&                  name,

@@ -1390,6 +1390,125 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
                 sh=shViewCoefficients(degree))
             self._assertSnapshotColor(SH_VIEW_COLORS[degree])
 
+    # Selection highlight tests
+
+    def _defineSelectionHighlightSplat(self, stage):
+        """
+        Define a red splat prim at the origin, with a unit box extent: its front face is about
+        2 * 115 * 8 / 7 = 260 pixels wide. Return the box of the pixels around it, to be sampled
+        one by one, as the lines of the box are thin.
+        """
+        prim = self._defineSplats(
+            stage,
+            positions=[(0.0, 0.0, 0.0)],
+            scales=[(0.2, 0.2, 0.2)],
+            opacities=[1.0],
+            sh=shCoefficients([RED]))
+        self._setExtent(prim, ((-1, -1, -1), (1, 1, 1)))
+        centerX, centerY = self._center
+        return (centerX - 180, centerY - 180, centerX + 180, centerY + 180)
+
+    def _selectSplatPrim(self, shapePath):
+        """Select the splat prim, which is the lead selection."""
+        item = ufe.Hierarchy.createItem(ufe.PathString.path(shapePath + ',/Splat'))
+        ufe.GlobalSelection.get().append(item)
+
+    def _assertHighlightBox(self, box):
+        """Assert the selection highlight box is drawn in the lead color, which is green."""
+        green = self._snapshotBlobs(box=box, step=1)['green']
+        self.assertGreater(green.count, 500, 'green pixels')
+        self.assertGreater(green.width, 200)
+        self.assertGreater(green.height, 200)
+        self.assertAlmostEqual(green.centerX, self._center[0], delta=20)
+
+    def _assertNoHighlightBox(self, box):
+        """Assert the selection highlight box is not drawn."""
+        green = self._snapshotBlobs(box=box, step=1)['green']
+        self.assertEqual(green.count, 0, 'green pixels %d' % green.count)
+
+    def testSelectionHighlightBoundingBox(self):
+        """
+        A selected splat prim draws its bounding box in the lead color, which is green by
+        default. The box is not drawn when the prim is not selected.
+        """
+        shapePath, stage = mayaUtils.createProxyAndStage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        box = self._defineSelectionHighlightSplat(stage)
+
+        blobs = self._snapshotBlobs(box=box, step=1)
+        self.assertGreater(blobs['red'].count, 1000, 'red pixels')
+        self.assertEqual(blobs['green'].count, 0, 'green pixels %d' % blobs['green'].count)
+
+        self._selectSplatPrim(shapePath)
+        self._assertHighlightBox(box)
+        self.assertGreater(self._snapshotBlobs(box=box, step=1)['red'].count, 1000, 'red pixels')
+
+        ufe.GlobalSelection.get().clear()
+        self._assertNoHighlightBox(box)
+
+    def testSelectionHighlightBoundingBoxInEveryDisplayStyle(self):
+        """
+        The selection highlight box is drawn in the shaded, textured, wireframe, wireframe on
+        shaded and bounding box display styles, and is not drawn once the prim is deselected.
+        """
+        shapePath, stage = mayaUtils.createProxyAndStage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        box = self._defineSelectionHighlightSplat(stage)
+        self._selectSplatPrim(shapePath)
+
+        styles = (
+            ('smoothShaded', dict(textures=False)),
+            ('smoothShaded', dict(textures=True)),
+            ('wireframe', dict()),
+            ('smoothShaded', dict(wireframeOnShaded=True)),
+            ('boundingBox', dict()),
+        )
+        for appearance, options in styles:
+            self._setDisplayStyle(appearance, **options)
+            with self.subTest(appearance=appearance, **options):
+                self._assertHighlightBox(box)
+
+        ufe.GlobalSelection.get().clear()
+        for appearance, options in styles:
+            self._setDisplayStyle(appearance, **options)
+            with self.subTest(deselected=True, appearance=appearance, **options):
+                self._assertNoHighlightBox(box)
+
+    def testSelectionHighlightBoundingBoxWithDisplayLayerOverrides(self):
+        """
+        The selection highlight box stays drawn while a display layer override (bounding box or
+        shading off) starts and ends on the selected prim.
+        """
+        shapePath, stage = mayaUtils.createProxyAndStage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        box = self._defineSelectionHighlightSplat(stage)
+        layer = self._addToDisplayLayer(stage.GetPrimAtPath('/Splat'))
+        self._selectSplatPrim(shapePath)
+        self._assertHighlightBox(box)
+
+        for attribute, overrideValue, defaultValue in (
+                ('levelOfDetail', 1, 0), ('shading', False, True)):
+            cmds.setAttr('%s.%s' % (layer, attribute), overrideValue)
+            with self.subTest(attribute=attribute, override=True):
+                self._assertHighlightBox(box)
+            cmds.setAttr('%s.%s' % (layer, attribute), defaultValue)
+            with self.subTest(attribute=attribute, override=False):
+                self._assertHighlightBox(box)
+
+    def testNoSelectionHighlightBoundingBoxInTemplateOrReferenceLayer(self):
+        """A selected prim in a template or reference display layer draws no highlight box."""
+        shapePath, stage = mayaUtils.createProxyAndStage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        box = self._defineSelectionHighlightSplat(stage)
+        layer = self._addToDisplayLayer(stage.GetPrimAtPath('/Splat'))
+        self._selectSplatPrim(shapePath)
+        self._assertHighlightBox(box)
+
+        for displayType, name in ((1, 'template'), (2, 'reference')):
+            cmds.setAttr('%s.displayType' % layer, displayType)
+            with self.subTest(displayType=name):
+                self._assertNoHighlightBox(box)
+
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())
