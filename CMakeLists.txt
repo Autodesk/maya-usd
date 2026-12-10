@@ -50,7 +50,6 @@ elseif(DEFINED CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
 else()
     # Default ON; downgraded to OFF below if the USD version is too old.
     set(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX_DEFAULT ON)
-    set(MAYAUSD_VP2_SCENE_INDEX_EXPLICIT FALSE)
 endif()
 option(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX "Use a Hydra 2.0 scene index as the VP2 USD producer." ${CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX_DEFAULT})
 
