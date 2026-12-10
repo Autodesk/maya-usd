@@ -53,6 +53,16 @@ struct HdVP2GaussianSplatSHTexture
     PXR_NS::HdVP2TextureUniquePtr _texture;
 };
 
+//! Highest SH degree the splats are drawn with, from the radiance quality customData. The value of
+//! each quality is its SH degree.
+enum class HdVP2GaussianSplatRadianceQuality
+{
+    kStatic = 0,
+    kLow = 1,
+    kMed = 2,
+    kHigh = 3
+};
+
 /*! \brief  HdVP2GaussianSplat-specific data shared among all its draw items.
     \class  HdVP2GaussianSplatSharedData
 */
@@ -85,8 +95,12 @@ struct HdVP2GaussianSplatSharedData
     //! Sync, and kept here because later reprs see cleared dirty bits.
     HdVP2GaussianSplatDrawMode _drawMode { HdVP2GaussianSplatDrawMode::kFollowViewport };
 
-    //! SH degree the splats are drawn with, the authored one. Above 0 the splat item uses the
-    //! Rprim's own shader, which evaluates the SH texture, else the SH0 color stream.
+    //! Radiance quality read in Sync, with the draw mode.
+    HdVP2GaussianSplatRadianceQuality _radianceQuality { HdVP2GaussianSplatRadianceQuality::kHigh };
+
+    //! SH degree the splats are drawn with: the radiance quality, limited by the authored degree.
+    //! Above 0 the splat item uses the Rprim's own shader, which evaluates the SH texture, else the
+    //! SH0 color stream.
     size_t _shDegree { 0 };
 
     //! Render tag of the Rprim.
@@ -111,8 +125,9 @@ struct HdVP2GaussianSplatSharedData
     The selection bounding box item draws the box in the selection highlight color, in every
     display style. It is enabled only while the Rprim is selected, and it cannot be picked.
 
-    The splats are colored with SH up to the authored degree. Above degree 0 the geometry stage
-    evaluates the SH from a texture, for the direction of the camera of each viewport.
+    The splats are colored with SH up to the degree of the radiance quality customData of the prim,
+    limited by the authored degree. Above degree 0 the geometry stage evaluates the SH from a
+    texture, for the direction of the camera of each viewport.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim

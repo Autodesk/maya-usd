@@ -42,6 +42,7 @@ except ImportError:
 SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
 DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
 DENSITY_KEY = 'AdskMayaGSplats:density'
+RADIANCE_QUALITY_KEY = 'AdskMayaGSplats:radianceQuality'
 
 class AttributeEditorTemplateTestCase(unittest.TestCase):
 
@@ -1047,6 +1048,46 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
         with Usd.EditContext(stage, stage.GetSessionLayer()):
             prim.ClearCustomDataByKey(DENSITY_KEY)
         self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+    def _findRadianceQualityControl(self, startLayout):
+        '''Return the Radiance quality drop-down in the Gaussian splat section, or None.'''
+        frameLayout = self.searchForMayaControl(
+            startLayout, cmds.frameLayout, getMayaUsdLibString('kLabelGaussianSplat'))
+        if not frameLayout:
+            return None
+        return self.searchForMayaControl(
+            frameLayout, cmds.optionMenuGrp, getMayaUsdLibString('kLabelSplatRadianceQuality'))
+
+    def testRadianceQualityControlShownForSplatPrimOnly(self):
+        '''The Radiance quality drop-down shows Full by default on a splat prim, and is absent on a mesh.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        quality = self._findRadianceQualityControl(startLayout)
+        self.assertIsNotNone(quality, 'Could not find the Radiance quality control of the splat prim')
+        self.assertEqual('Full', cmds.optionMenuGrp(quality, query=True, value=True))
+        items = cmds.optionMenuGrp(quality, query=True, itemListLong=True)
+        self.assertEqual(
+            ['Diffuse only', 'Low', 'Medium', 'Full'],
+            [cmds.menuItem(i, query=True, label=True) for i in items])
+
+        stage.DefinePrim('/Mesh', 'Mesh')
+        meshLayout = self._showPrimInAE(proxyShape, '/Mesh', 'Mesh')
+        self.assertIsNone(self._findRadianceQualityControl(meshLayout))
+
+    def testRadianceQualityPickIsWrittenToSessionLayer(self):
+        '''A Radiance quality pick is saved in the session layer customData only.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNone(prim.GetCustomDataByKey(RADIANCE_QUALITY_KEY))
+
+        self._findParametersControl(prim).onParameterChanged(RADIANCE_QUALITY_KEY, 'low')
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('low', sessionSpec.customData['AdskMayaGSplats']['radianceQuality'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Splat')
+        self.assertNotIn('AdskMayaGSplats', rootSpec.customData)
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

@@ -117,6 +117,7 @@ const MString kSplatCovarianceDiagonalStr("splatCovarianceDiagonal");
 //! customData keys of the splat prims.
 const PXR_NS::TfToken kDrawModeKey("AdskMayaGSplats:drawMode");
 const PXR_NS::TfToken kDensityKey("AdskMayaGSplats:density");
+const PXR_NS::TfToken kRadianceQualityKey("AdskMayaGSplats:radianceQuality");
 
 //! Every display style but the bounding box, same as the one of the wireframe display layer
 //! override in mayaPrimCommon.cpp.
@@ -167,6 +168,21 @@ HdVP2GaussianSplatDrawMode _ReadDrawMode(const PXR_NS::UsdPrim& prim)
         return HdVP2GaussianSplatDrawMode::kBoundingBox;
     }
     return HdVP2GaussianSplatDrawMode::kFollowViewport;
+}
+
+/*! \brief  Read the radiance quality of a prim from its customData, high when missing or unknown.
+ */
+HdVP2GaussianSplatRadianceQuality _ReadRadianceQuality(const PXR_NS::UsdPrim& prim)
+{
+    const std::string quality = _ReadCustomDataString(prim, kRadianceQualityKey);
+    if (quality == "static") {
+        return HdVP2GaussianSplatRadianceQuality::kStatic;
+    } else if (quality == "low") {
+        return HdVP2GaussianSplatRadianceQuality::kLow;
+    } else if (quality == "med") {
+        return HdVP2GaussianSplatRadianceQuality::kMed;
+    }
+    return HdVP2GaussianSplatRadianceQuality::kHigh;
 }
 
 /*! \brief  Read the density of a prim from its customData, a percentage in [0, 100].
@@ -549,10 +565,12 @@ void HdVP2GaussianSplat::Sync(
         "HdVP2GaussianSplat::Sync");
 
     if (*dirtyBits & PXR_NS::HdChangeTracker::DirtyPrimvar) {
-        // A draw mode change arrives as DirtyPrimvar, marked by the proxy's stage listener. The
-        // draw mode is not a Hydra primvar, so it is read from the stage.
+        // A draw mode or radiance quality change arrives as DirtyPrimvar, marked by the proxy's
+        // stage listener. They are not Hydra primvars, so they are read from the stage.
         auto* const param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
-        _splatSharedData._drawMode = _ReadDrawMode(param->GetDrawScene().GetUsdPrim(GetId()));
+        const PXR_NS::UsdPrim prim = param->GetDrawScene().GetUsdPrim(GetId());
+        _splatSharedData._drawMode = _ReadDrawMode(prim);
+        _splatSharedData._radianceQuality = _ReadRadianceQuality(prim);
 
         // Fetch each array once and rank the splats once, for all the buffers. The bundle is local:
         // nothing keeps it after Sync returns.
@@ -660,9 +678,12 @@ bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData&
     }
 
     // The SH texture is only read by the per-splat color shader, above degree 0. The splats are
-    // drawn with the authored SH degree, which the file must set to match its coefficients. It is
-    // never inferred from the number of coefficients.
-    const size_t shDegree = static_cast<size_t>(data._shDegree);
+    // drawn with the SH degree of the radiance quality, limited by the authored degree, which the
+    // file must set to match its coefficients. It is never inferred from the number of
+    // coefficients.
+    const size_t shDegree = std::min(
+        static_cast<size_t>(_splatSharedData._radianceQuality),
+        static_cast<size_t>(data._shDegree));
     if (shDegree > 0) {
         _UpdateSHTexture(data, shDegree);
     } else {

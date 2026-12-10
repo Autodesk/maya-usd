@@ -71,5 +71,23 @@ GAUSSIAN_SPLAT_DENSITY = ParameterRow(
     labelKey='kLabelSplatDensity',
     annKey='kSplatDensityAnn')
 
+# The highest spherical harmonics degree of the splat colors to use, limited by the authored one.
+GAUSSIAN_SPLAT_RADIANCE_QUALITY = ParameterRow(
+    name='AdskMayaGSplats:radianceQuality',
+    usdType='string',
+    widget=WIDGET_DROP_DOWN,
+    choices=(
+        ('static', 'kLabelSplatRadianceQualityDiffuseOnly'),
+        ('low', 'kLabelSplatRadianceQualityLow'),
+        ('med', 'kLabelSplatRadianceQualityMedium'),
+        ('high', 'kLabelSplatRadianceQualityFull'),
+    ),
+    range=None,
+    default='high',
+    storage=STORAGE_CUSTOM_DATA,
+    labelKey='kLabelSplatRadianceQuality',
+    annKey='kSplatRadianceQualityAnn')
+
 # The rows of the Gaussian splat section, in display order.
-GAUSSIAN_SPLAT_PARAMETERS = (GAUSSIAN_SPLAT_DRAW_MODE, GAUSSIAN_SPLAT_DENSITY)
+GAUSSIAN_SPLAT_PARAMETERS = (
+    GAUSSIAN_SPLAT_DRAW_MODE, GAUSSIAN_SPLAT_DENSITY, GAUSSIAN_SPLAT_RADIANCE_QUALITY)

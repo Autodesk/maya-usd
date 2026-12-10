@@ -45,6 +45,9 @@ SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
 # The customData key of the draw mode of a splat prim.
 DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
 
+# The customData key of the radiance quality of a splat prim.
+RADIANCE_QUALITY_KEY = 'AdskMayaGSplats:radianceQuality'
+
 # The customData key of the density of a splat prim: the percentage of its splats to draw.
 DENSITY_KEY = 'AdskMayaGSplats:density'
 
@@ -106,6 +109,9 @@ SH_C3_ZONAL = 0.3731763325901154
 # each degree: each band changes the color of the previous degree.
 YELLOW = (1.0, 1.0, 0.0)
 SH_VIEW_COLORS = {0: RED, 1: GREEN, 2: BLUE, 3: YELLOW}
+
+# The SH degree that each radiance quality draws at most.
+QUALITY_DEGREES = {'static': 0, 'low': 1, 'med': 2, 'high': 3}
 
 # Quaternion (real, x, y, z) of a rotation of 90 degrees around Z, the view axis.
 ROTATE_90_Z = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
@@ -1979,18 +1985,28 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
 
     # Spherical harmonics view-dependent color tests
 
-    def _defineSHSplat(self, stage, degree=3):
+    def _setRadianceQuality(self, prim, quality):
+        """Author the radiance quality customData of the prim, in the session layer, from a script."""
+        stage = prim.GetStage()
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.SetCustomDataByKey(RADIANCE_QUALITY_KEY, quality)
+
+    def _defineSHSplat(self, stage, degree=3, quality=None):
         """
         Define a prim with one opaque splat at the origin, with the coefficients of
-        shViewCoefficients up to the SH degree, which is also the authored one.
+        shViewCoefficients up to the SH degree, which is also the authored one. Its radiance
+        quality is authored unless it is None.
         """
-        return self._defineSplats(
+        prim = self._defineSplats(
             stage,
             shDegree=degree,
             positions=[(0.0, 0.0, 0.0)],
             scales=[(0.5, 0.5, 0.5)],
             opacities=[1.0],
             sh=shViewCoefficients(degree))
+        if quality is not None:
+            self._setRadianceQuality(prim, quality)
+        return prim
 
     def _assertSnapshotColor(self, expected):
         """Snapshot the view and assert that the splat at its center has the expected color."""
@@ -2000,6 +2016,144 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
     def _moveCamera(self, camera, translate, rotate):
         cmds.setAttr('%s.translate' % camera, *translate, type='float3')
         cmds.setAttr('%s.rotate' % camera, *rotate, type='float3')
+
+    def _differentPixels(self, image, other):
+        """The number of sampled pixels that differ between two snapshots of the same size."""
+        self.assertEqual((image.width(), image.height()), (other.width(), other.height()))
+        return sum(1 for y in range(0, image.height(), STEP) for x in range(0, image.width(), STEP)
+                   if image.pixel(x, y) != other.pixel(x, y))
+
+    def testRadianceQualitiesDrawDifferentColors(self):
+        """
+        On a splat with degree 3 SH, each radiance quality evaluates the SH up to its degree:
+        static, low, med and high each give their own color.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage)
+
+        colors = {}
+        for quality, degree in QUALITY_DEGREES.items():
+            self._setRadianceQuality(prim, quality)
+            self._assertSnapshotColor(SH_VIEW_COLORS[degree])
+            colors[quality] = self._centerColor()
+
+        # The colors differ from each other.
+        qualities = sorted(colors)
+        for i, quality in enumerate(qualities):
+            for other in qualities[i + 1:]:
+                difference = max(abs(a - b) for a, b in zip(colors[quality], colors[other]))
+                self.assertGreater(difference, 150, '%s %s and %s %s' % (
+                    quality, colors[quality], other, colors[other]))
+
+    def testRadianceQualityIsLimitedByTheAuthoredDegree(self):
+        """
+        A prim with fewer SH bands than the radiance quality asks for is drawn with its highest
+        degree: a degree 1 prim is drawn at degree 1 at high and med, and a degree 2 prim at
+        degree 2 at high. A lower quality still lowers the degree.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage, degree=1)
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        self._setRadianceQuality(prim, 'med')
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        self._setRadianceQuality(prim, 'static')
+        self._assertSnapshotColor(SH_VIEW_COLORS[0])
+
+        stage.RemovePrim('/Splat')
+        prim = self._defineSHSplat(stage, degree=2, quality='high')
+        self._assertSnapshotColor(SH_VIEW_COLORS[2])
+        self._setRadianceQuality(prim, 'low')
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+
+    def testRadianceQualityChangeShowsNextFrame(self):
+        """
+        A radiance quality change shows on the next frame, going up and down, and the SH texture
+        is never stale: an edit of the coefficients at the same quality shows too.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage)
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+        for quality in ('low', 'high', 'med', 'static', 'high', 'med'):
+            self._setRadianceQuality(prim, quality)
+            self._assertSnapshotColor(SH_VIEW_COLORS[QUALITY_DEGREES[quality]])
+
+        # A change of band 3 at high gives white instead of yellow.
+        self._setRadianceQuality(prim, 'high')
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+        self._setSplatInput(prim, 'sh', shViewCoefficients(band3=(1.0, 1.0, 0.0)))
+        self._assertSnapshotColor((1.0, 1.0, 1.0))
+
+        # The same edit at a quality that does not read band 3 changes nothing.
+        self._setRadianceQuality(prim, 'med')
+        self._assertSnapshotColor(SH_VIEW_COLORS[2])
+        self._setSplatInput(prim, 'sh', shViewCoefficients())
+        self._assertSnapshotColor(SH_VIEW_COLORS[2])
+        self._setRadianceQuality(prim, 'high')
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+
+    def testRadianceQualityUndoAndRedoOfAPick(self):
+        """
+        Undo and redo of radiance quality picks through the handler of the Attribute Editor
+        control show the matching color on the next frame.
+        """
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_PARAMETERS
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import ParametersCustomControl
+
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage)
+        control = ParametersCustomControl(prim, GAUSSIAN_SPLAT_PARAMETERS)
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+        control.onParameterChanged(RADIANCE_QUALITY_KEY, 'low')
+        self.assertEqual(prim.GetCustomDataByKey(RADIANCE_QUALITY_KEY), 'low')
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        control.onParameterChanged(RADIANCE_QUALITY_KEY, 'static')
+        self._assertSnapshotColor(SH_VIEW_COLORS[0])
+
+        cmds.undo()
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        cmds.undo()
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+        cmds.redo()
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        cmds.redo()
+        self._assertSnapshotColor(SH_VIEW_COLORS[0])
+
+    def testMissingOrUnknownRadianceQualityDrawsHigh(self):
+        """
+        A prim with no radiance quality authored is drawn at high, as is a value that is not a
+        quality, or an empty value.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage)
+        self.assertIsNone(prim.GetCustomDataByKey(RADIANCE_QUALITY_KEY))
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[3])
+        for quality in ('ultra', '', 'High'):
+            self._setRadianceQuality(prim, 'low')
+            self._assertSnapshotColor(SH_VIEW_COLORS[1])
+            self._setRadianceQuality(prim, quality)
+            self._assertSnapshotColor(SH_VIEW_COLORS[3])
+
+    def testStaticRadianceQualityMatchesTheSH0Image(self):
+        """
+        At static, a splat with degree 3 SH draws the same image as the same splat with only its
+        SH0 coefficient, which has no view dependent color to evaluate.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage, quality='static')
+        static = self._takeSnapshot()
+        self._assertCenterColor(SH_VIEW_COLORS[0])
+
+        self._setSplatInput(prim, 'sh', shViewCoefficients(degree=0))
+        self.assertTrue(prim.GetAttribute('radiance:sphericalHarmonicsDegree').Set(0))
+        self._setRadianceQuality(prim, 'high')
+        sh0 = self._takeSnapshot()
+        self._assertCenterColor(SH_VIEW_COLORS[0])
+
+        self.assertEqual(self._differentPixels(static, sh0), 0)
 
     def test_TP_55_camera_move_recolors_the_splats(self):
         """
