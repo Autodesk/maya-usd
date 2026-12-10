@@ -414,9 +414,9 @@ private:
     //! Version of the active render pass function the resolver was last given the answer of.
     size_t _activeRenderPassVersion { 0 };
 
-    const MHWRender::MFrameContext*   _currentFrameContext = nullptr;
-    std::map<TfToken, uint64_t>       _combinedDisplayStyles;
-    bool                              _needTexturedMaterials = false;
+    const MHWRender::MFrameContext* _currentFrameContext = nullptr;
+    std::map<TfToken, uint64_t>     _combinedDisplayStyles;
+    bool                            _needTexturedMaterials = false;
 
     // maps from a path in USD prototype to the corresponding rprim paths
     std::multimap<InstancePrototypePath, SdfPath> _instancingMap;

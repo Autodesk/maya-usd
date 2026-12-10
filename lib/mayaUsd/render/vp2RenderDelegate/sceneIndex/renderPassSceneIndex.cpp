@@ -420,7 +420,8 @@ HdSceneIndexPrim HdVP2RenderPassSceneIndex::GetPrim(const SdfPath& primPath) con
     }
 
     if (_state.IsHidden(primPath, prim, _GetInputSceneIndex())) {
-        prim.dataSource = HdOverlayContainerDataSource::New(_InvisibleDataSource(), prim.dataSource);
+        prim.dataSource
+            = HdOverlayContainerDataSource::New(_InvisibleDataSource(), prim.dataSource);
     }
     if (_state.IsMatte(primPath, prim)) {
         prim.dataSource = HdOverlayContainerDataSource::New(_MatteDataSource(), prim.dataSource);

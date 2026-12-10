@@ -224,9 +224,8 @@ private:
         InstanceMask(const SdfPath& instancerPath, const HdSceneIndexPrim& instancer) const;
 
         bool _MatchesPrune(const SdfPath& path, bool exemptNativeInstances) const;
-        bool _FiltersEachInstance(
-            SdfPath instancerPath,
-            const HdSceneIndexBaseRefPtr& sceneIndex) const;
+        bool
+             _FiltersEachInstance(SdfPath instancerPath, const HdSceneIndexBaseRefPtr& sceneIndex) const;
         bool IsMatte(const SdfPath& primPath, const HdSceneIndexPrim& prim) const;
         //! A geom subset of a matte prim, which must not keep its own material.
         bool IsMatteSubset(

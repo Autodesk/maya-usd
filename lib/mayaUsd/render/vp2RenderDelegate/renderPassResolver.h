@@ -95,8 +95,7 @@ public:
         (renderVisibility, cameraVisibility) then includes everything, and
         the others nothing. One it has and that includes nothing is empty.
     */
-    static SdfPathExpression
-    ComputeCollectionExpression(const UsdPrim& prim, const TfToken& name);
+    static SdfPathExpression ComputeCollectionExpression(const UsdPrim& prim, const TfToken& name);
 
     //! \brief  The same collections for a scene whose prims are all under a
     //!         prefix, as the ones of a UsdImagingDelegate are.
