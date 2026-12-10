@@ -606,40 +606,13 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
             geomMesh, primSchema, usdTime, _metersPerUnitScalingFactor, _GetSparseValueWriter());
     }
 
-    // Write faceVertexIndices
-    UsdMayaMeshWriteUtils::writeFaceVertexIndicesData(
-        geomMesh, primSchema, usdTime, _GetSparseValueWriter());
-
-    // Read subdiv scheme tagging. If not set, we default to defaultMeshScheme
-    // flag (this is specified by the job args but defaults to catmullClark).
-    TfToken sdScheme = UsdMayaMeshWriteUtils::getSubdivScheme(finalMesh);
-    if (sdScheme.IsEmpty()) {
-        sdScheme = exportArgs.defaultMeshScheme;
-    }
-    primSchema.CreateSubdivisionSchemeAttr(VtValue(sdScheme), true);
-
-    if (sdScheme == UsdGeomTokens->none) {
-        // Polygonal mesh - export normals.
-        bool emitNormals = true; // Write mesh normals if USD_EmitNormals is not present
-        UsdMayaMeshReadUtils::getEmitNormalsTag(finalMesh, &emitNormals);
-        if (emitNormals) {
-            UsdMayaMeshWriteUtils::writeNormalsData(
-                geomMesh, primSchema, usdTime, _GetSparseValueWriter());
-        }
-    } else {
-        // Subdivision surface - export subdiv-specific attributes.
-        UsdMayaMeshWriteUtils::writeSubdivInterpBound(
-            finalMesh, primSchema, _GetSparseValueWriter());
-
-        UsdMayaMeshWriteUtils::writeSubdivFVLinearInterpolation(
-            finalMesh, primSchema, _GetSparseValueWriter());
-
-        UsdMayaMeshWriteUtils::assignSubDivTagsToUSDPrim(
-            finalMesh, primSchema, _GetSparseValueWriter());
-    }
-
-    // Holes - we treat InvisibleFaces as holes
-    UsdMayaMeshWriteUtils::writeInvisibleFacesData(finalMesh, primSchema, _GetSparseValueWriter());
+    UsdMayaMeshWriteUtils::writeMeshTopology(
+        geomMesh,
+        finalMesh,
+        primSchema,
+        exportArgs.defaultMeshScheme,
+        usdTime,
+        _GetSparseValueWriter());
 
     // == Write UVSets as Vec2f Primvars
     if (exportArgs.exportMeshUVs) {

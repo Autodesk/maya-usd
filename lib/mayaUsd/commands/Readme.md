@@ -15,6 +15,7 @@ in this instance for the mayaUsd plug-in.
 | ------------------------------ | ------------------------ | -------------------------------------- |
 | MayaUSDImportCommand           | mayaUSDImport            | Command to import from a USD file      |
 | MayaUSDExportCommand           | mayaUSDExport            | Command to export into a USD file      |
+| MayaUSDExportRestMeshCommand   | mayaUSDExportRestMesh    | Command to export the undeformed meshes |
 | MayaUSDListShadingModesCommand | mayaUSDListShadingModes  | Command to get available shading modes |
 | EditTargetCommand              | mayaUsdEditTarget        | Command to set or get the edit target  |
 | LayerEditorCommand             | mayaUsdLayerEditor       | Manipulate layers                      |
@@ -578,6 +579,35 @@ in the `mayaUSDImport` command and the "File > Import" menu item; use
 the `UsdImport` key in the `plugInfo.json` file to configure your
 site-specific defaults.
 
+
+## `MayaUSDExportRestMeshCommand`
+
+Exports meshes as they are at the start of their deformer chain (the input of the most upstream
+skin cluster, blend shape, lattice, wrap, etc.), as flat `Mesh` prims at the root of the stage:
+there are no parent prims and no transforms, and the points are in the mesh's own space. Modeling
+history before the deformers is kept. The unit is the Maya UI unit, like the regular export.
+
+By default, the command exports the meshes in the current selection (a selected transform stands
+for the meshes under it). Use `-mesh` to export specific meshes instead, whatever is selected.
+
+Several meshes go in the same file, named after their transform. A name that is already taken gets
+a number (`tube`, `tube1`). When a single mesh is exported it is the default prim.
+
+The command fails, and writes no file, if no mesh is found or if a mesh changes topology after its
+deformers. A mesh without deformers is exported as is, with a warning.
+
+### Command Flags
+
+| Long flag | Short flag | Type           | Description |
+| --------- | ---------- | -------------- | ----------- |
+| `-file`   | `-f`       | string         | Name of the USD file to write. Required. |
+| `-mesh`   | `-m`       | string (multi) | Name or DAG path of a mesh shape, or of a transform, to export. A transform stands for the meshes under it. An ambiguous short name is an error that lists the full paths. Defaults to the current selection. |
+
+Example:
+
+```python
+cmds.mayaUSDExportRestMesh(file='tube_rest.usd', mesh='|char_par|geos|tube')
+```
 
 ## `mayaUSDListShadingModesCommand`
 

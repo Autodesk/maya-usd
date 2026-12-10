@@ -20,6 +20,7 @@
 #include <mayaUsd/fileio/flexibleSparseValueWriter.h>
 #include <mayaUsd/fileio/translators/translatorSkel.h>
 #include <mayaUsd/fileio/translators/translatorUtil.h>
+#include <mayaUsd/fileio/utils/meshWriteUtils.h>
 #include <mayaUsd/fileio/utils/writeUtil.h>
 #include <mayaUsd/utils/util.h>
 
@@ -213,28 +214,7 @@ bool UsdMayaJointUtil::hasSkinnedGeometry(const MDagPath& dagPath)
 
 MObject UsdMayaJointUtil::getInputMesh(const MFnSkinCluster& skinCluster)
 {
-    MStatus status;
-    MPlug   inputPlug = skinCluster.findPlug("input", true, &status);
-    CHECK_MSTATUS_AND_RETURN(status, MObject());
-
-    MPlug inputPlug0 = inputPlug.elementByLogicalIndex(0, &status);
-    CHECK_MSTATUS_AND_RETURN(status, MObject());
-
-    MPlug inputGeometry = inputPlug0.child(0, &status);
-    CHECK_MSTATUS_AND_RETURN(status, MObject());
-
-    MObject inputGeometryObj = inputGeometry.asMObject(MDGContext::fsNormal, &status);
-    CHECK_MSTATUS_AND_RETURN(status, MObject());
-
-    if (!inputGeometryObj.hasFn(MFn::kMesh)) {
-        TF_WARN(
-            "%s is not a mesh; unable to obtain input mesh for %s",
-            inputGeometry.name().asChar(),
-            skinCluster.name().asChar());
-        return MObject();
-    }
-
-    return inputGeometryObj;
+    return UsdMayaMeshWriteUtils::getFilterInputMesh(skinCluster.object(), 0);
 }
 
 int UsdMayaJointUtil::getCompressedSkinWeights(

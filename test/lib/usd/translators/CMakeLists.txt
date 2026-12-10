@@ -45,6 +45,7 @@ set(TEST_SCRIPT_FILES
     testUsdExportParticles.py
     testUsdExportPref.py
     testUsdExportRenderLayerMode.py
+    testUsdExportRestMesh.py
 
     # # XXX: This test is disabled by default since it requires the RenderMan for Maya plugin.
     # testUsdExportRfMLight.py

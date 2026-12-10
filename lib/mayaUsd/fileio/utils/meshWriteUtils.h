@@ -70,6 +70,24 @@ MAYAUSD_CORE_PUBLIC
 void getBlendShapesOfMesh(const MObject& mesh, MObjectArray& blendShapes, MStatus* stat);
 
 /**
+ * Gets the mesh feeding `input[index].inputGeometry` of a geometry filter (skinCluster,
+ * blendShape, lattice, ...), i.e. the mesh as it is before that deformer.
+ *
+ * @return  The mesh data, or a null `MObject` if the plug does not hold a mesh.
+ */
+MAYAUSD_CORE_PUBLIC
+MObject getFilterInputMesh(const MObject& geometryFilter, unsigned int index);
+
+/**
+ * Gets the mesh at the start of the deformer chain of a mesh shape: the mesh feeding the most
+ * upstream geometry filter, with any modeling history before it.
+ *
+ * @return  The mesh data, or a null `MObject` if no geometry filter is upstream of the shape.
+ */
+MAYAUSD_CORE_PUBLIC
+MObject getRestMeshObject(const MDagPath& meshDagPath);
+
+/**
  * Calculates the union bounding box of a given array of meshes.
  *
  * @param meshes    The meshes to calculate the union bounding box of.
@@ -137,6 +155,18 @@ MAYAUSD_CORE_PUBLIC
 void writeInvisibleFacesData(
     const MFnMesh&             meshFn,
     UsdGeomMesh&               primSchema,
+    FlexibleSparseValueWriter* valueWriter);
+
+/// Writes the topology-related attributes: face vertex indices and normals (from \p geomMesh),
+/// the subdivision scheme (\p defaultScheme if the mesh is untagged) with its normals or subdiv
+/// attributes, and holes (from \p finalMesh, the mesh living at the end of the DAG node).
+MAYAUSD_CORE_PUBLIC
+void writeMeshTopology(
+    const MFnMesh&             geomMesh,
+    MFnMesh&                   finalMesh,
+    UsdGeomMesh&               primSchema,
+    const TfToken&             defaultScheme,
+    const UsdTimeCode&         usdTime,
     FlexibleSparseValueWriter* valueWriter);
 
 MAYAUSD_CORE_PUBLIC

@@ -16,6 +16,7 @@
 #include "ProxyShape.h"
 #include "ProxyShapeListener.h"
 #include "adskExportCommand.h"
+#include "adskExportRestMeshCommand.h"
 #include "adskImportCommand.h"
 #include "adskListJobContextsCommand.h"
 #include "adskListShadingModesCommand.h"
@@ -394,6 +395,7 @@ MStatus initializePlugin(MObject obj)
 
     registerCommandCheck<MayaUsd::ADSKMayaUSDListJobContextsCommand>(plugin);
     registerCommandCheck<MayaUsd::ADSKMayaUSDListShadingModesCommand>(plugin);
+    registerCommandCheck<MayaUsd::ADSKMayaUSDExportRestMeshCommand>(plugin);
 
     status = UsdMayaUndoHelperCommand::initialize(plugin);
     if (!status) {
@@ -578,6 +580,7 @@ MStatus uninitializePlugin(MObject obj)
     }
 
     deregisterCommandCheck<MayaUsd::ADSKMayaUSDListShadingModesCommand>(plugin);
+    deregisterCommandCheck<MayaUsd::ADSKMayaUSDExportRestMeshCommand>(plugin);
     deregisterCommandCheck<MayaUsd::ADSKMayaUSDListJobContextsCommand>(plugin);
 
 #if defined(WANT_QT_BUILD)

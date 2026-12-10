@@ -4,6 +4,7 @@
 target_sources(${PROJECT_NAME} 
     PRIVATE
         baseExportCommand.cpp
+        baseExportRestMeshCommand.cpp
         baseImportCommand.cpp
         baseListJobContextsCommand.cpp
         baseListShadingModesCommand.cpp
@@ -16,6 +17,7 @@ target_sources(${PROJECT_NAME}
 
 set(HEADERS
         baseExportCommand.h
+        baseExportRestMeshCommand.h
         baseImportCommand.h
         baseListJobContextsCommand.h
         baseListShadingModesCommand.h

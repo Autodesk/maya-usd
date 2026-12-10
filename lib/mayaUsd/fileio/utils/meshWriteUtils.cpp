@@ -41,7 +41,9 @@
 #include <pxr/usd/usdUtils/pipeline.h>
 
 #include <maya/MBoundingBox.h>
+#include <maya/MDagPath.h>
 #include <maya/MFnAttribute.h>
+#include <maya/MFnDependencyNode.h>
 #include <maya/MFnGeometryData.h>
 #include <maya/MFnMesh.h>
 #include <maya/MFnSet.h>
@@ -55,7 +57,11 @@
 #include <maya/MPoint.h>
 #include <maya/MStatus.h>
 #include <maya/MUintArray.h>
+#include <maya/MUuid.h>
 #include <maya/MVector.h>
+
+#include <set>
+#include <string>
 
 static constexpr char kMayaAttrNameInMesh[] = "inMesh";
 
@@ -447,6 +453,63 @@ void UsdMayaMeshWriteUtils::getBlendShapesOfMesh(
         }
         itDg.next();
     }
+}
+
+MObject UsdMayaMeshWriteUtils::getFilterInputMesh(const MObject& geometryFilter, unsigned int index)
+{
+    MStatus           status;
+    MFnDependencyNode filterFn(geometryFilter, &status);
+    CHECK_MSTATUS_AND_RETURN(status, MObject());
+
+    MPlug inputGeometry = UsdMayaUtil::FindChildPlugWithName(
+        filterFn.findPlug("input", true).elementByLogicalIndex(index), "inputGeometry");
+    MObject inputGeometryObj = inputGeometry.asMObject(MDGContext::fsNormal, &status);
+    CHECK_MSTATUS_AND_RETURN(status, MObject());
+
+    if (!inputGeometryObj.hasFn(MFn::kMesh)) {
+        TF_WARN(
+            "%s is not a mesh; unable to obtain input mesh for %s",
+            inputGeometry.name().asChar(),
+            filterFn.name().asChar());
+        return MObject();
+    }
+    return inputGeometryObj;
+}
+
+MObject UsdMayaMeshWriteUtils::getRestMeshObject(const MDagPath& meshDagPath)
+{
+    // Follow the mesh input of each node, from the shape up, so that only the chain feeding the
+    // shape is visited, not the targets, drivers or joints that feed its deformers. The last
+    // geometry filter on the way is the most upstream one: the plug we reached it through is its
+    // outputGeometry[i], and input[i] is the matching input.
+    MObject               filter;
+    unsigned int          index = 0;
+    std::set<std::string> visited; // guards against cyclic connections
+    MPlug source = MFnDependencyNode(meshDagPath.node()).findPlug("inMesh", true).source();
+    while (!source.isNull()) {
+        const MObject     node = source.node();
+        MFnDependencyNode nodeFn(node);
+        if (!visited.insert(nodeFn.uuid().asString().asChar()).second) {
+            break;
+        }
+        MPlug input;
+        if (node.hasFn(MFn::kGeometryFilt)) {
+            filter = node;
+            index = source.logicalIndex();
+            input = UsdMayaUtil::FindChildPlugWithName(
+                nodeFn.findPlug("input", true).elementByLogicalIndex(index), "inputGeometry");
+        } else {
+            // groupParts, poly modifiers, ...
+            for (const char* name : { "inputGeometry", "inputPolymesh", "inMesh" }) {
+                if (nodeFn.hasAttribute(name)) {
+                    input = nodeFn.findPlug(name, true);
+                    break;
+                }
+            }
+        }
+        source = input.isNull() ? MPlug() : input.source();
+    }
+    return filter.isNull() ? MObject() : getFilterInputMesh(filter, index);
 }
 
 MBoundingBox UsdMayaMeshWriteUtils::calcBBoxOfMeshes(const MObjectArray& meshes)
@@ -882,6 +945,41 @@ void UsdMayaMeshWriteUtils::writeFaceVertexIndicesData(
     UsdMayaUtil::getPlugValue(meshFn, "opposite", &isLeftHanded);
     primSchema.CreateOrientationAttr(
         VtValue(isLeftHanded ? UsdGeomTokens->leftHanded : UsdGeomTokens->rightHanded), true);
+}
+
+void UsdMayaMeshWriteUtils::writeMeshTopology(
+    const MFnMesh&             geomMesh,
+    MFnMesh&                   finalMesh,
+    UsdGeomMesh&               primSchema,
+    const TfToken&             defaultScheme,
+    const UsdTimeCode&         usdTime,
+    FlexibleSparseValueWriter* valueWriter)
+{
+    writeFaceVertexIndicesData(geomMesh, primSchema, usdTime, valueWriter);
+
+    // Read subdiv scheme tagging. If not set, we use the default scheme.
+    TfToken sdScheme = getSubdivScheme(finalMesh);
+    if (sdScheme.IsEmpty()) {
+        sdScheme = defaultScheme;
+    }
+    primSchema.CreateSubdivisionSchemeAttr(VtValue(sdScheme), true);
+
+    if (sdScheme == UsdGeomTokens->none) {
+        // Polygonal mesh - export normals, unless USD_EmitNormals says otherwise.
+        bool emitNormals = true;
+        UsdMayaMeshReadUtils::getEmitNormalsTag(finalMesh, &emitNormals);
+        if (emitNormals) {
+            writeNormalsData(geomMesh, primSchema, usdTime, valueWriter);
+        }
+    } else {
+        // Subdivision surface - export subdiv-specific attributes.
+        writeSubdivInterpBound(finalMesh, primSchema, valueWriter);
+        writeSubdivFVLinearInterpolation(finalMesh, primSchema, valueWriter);
+        assignSubDivTagsToUSDPrim(finalMesh, primSchema, valueWriter);
+    }
+
+    // Holes - we treat InvisibleFaces as holes
+    writeInvisibleFacesData(finalMesh, primSchema, valueWriter);
 }
 
 void UsdMayaMeshWriteUtils::writeInvisibleFacesData(
