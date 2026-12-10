@@ -16,11 +16,14 @@
 #ifndef HD_VP2_SCENE_INDEX_PRODUCER
 #define HD_VP2_SCENE_INDEX_PRODUCER
 
+#include "sceneIndex/fallbackExtentSceneIndex.h"
 #include "sceneIndex/implicitDoubleSidedSceneIndex.h"
+#include "sceneIndex/legacyMaterialBindingsSceneIndex.h"
 #include "sceneIndex/subtreeScopingSceneIndex.h"
 #include "usdProducer.h"
 
 #include <pxr/imaging/hd/noticeBatchingSceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h>
 #include <pxr/imaging/hdsi/prefixPathPruningSceneIndex.h>
 #include <pxr/imaging/hdx/selectionSceneIndexObserver.h>
@@ -290,10 +293,34 @@ private:
     //! pruning is off. See _ResyncPrunedMaterials.
     HdVP2DirtyingSceneIndexRefPtr _bindingsDirtying;
 
+    //! Records the materials a stage update adds, as seen at _bindingsDirtying, so that
+    //! ApplyPendingUpdates can resync the pruning for those a stage edit brought back.
+    class _MaterialAddedObserver final : public HdSceneIndexObserver
+    {
+    public:
+        void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries& entries) override;
+        void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+        void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries&) override { }
+        void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+
+        SdfPathVector addedMaterials;
+    };
+    _MaterialAddedObserver _materialAddedObserver;
+
     //! Tags implicit surfaces with their doubleSided on stage paths, ahead of
     //! instancing, for the scene index that restores it after the conversion to
     //! meshes. See Initialize.
     HdVP2DoubleSidedTaggingSceneIndexRefPtr _doubleSidedTagging;
+
+    //! Gives prims that bind a material without applying MaterialBindingAPI the
+    //! bindings UsdImaging leaves them without. Sits on stage paths, ahead of
+    //! instancing. See Initialize.
+    HdVP2LegacyMaterialBindingsSceneIndexRefPtr _legacyMaterialBindings;
+
+    //! Gives implicit surfaces the schema's extent, and models drawn as cards or
+    //! bounds the box of their children, as UsdImagingDelegate did. Sits on stage
+    //! paths, ahead of the extent resolution and instancing. See Initialize.
+    HdVP2FallbackExtentSceneIndexRefPtr _fallbackExtent;
 
     //! Chain terminal, and the scene index handed to InsertSceneIndex.
     HdVP2DirtyingSceneIndexRefPtr _dirtyingSceneIndex;

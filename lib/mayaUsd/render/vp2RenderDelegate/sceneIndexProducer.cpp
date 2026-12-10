@@ -16,6 +16,7 @@
 #include "sceneIndexProducer.h"
 
 #include "renderDelegate.h"
+#include "sceneIndex/polygonalNormalsSceneIndex.h"
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/getenv.h>
@@ -95,9 +96,10 @@ HdContainerDataSourceHandle _ImplicitSurfaceArgs()
     It erases only the exact path a removal notice names, not the paths below
     it. SetExcludedPaths therefore runs into it when an excluded path is the
     material prim itself and the exclusion is cleared later, and it does not
-    when the excluded path is a scope above the material. For the first case
-    _ResyncPrunedMaterials dirties the bindings. testSceneIndexProducer.cpp
-    covers both.
+    when the excluded path is a scope above the material. A stage edit does,
+    even for a scope, as the stage scene index names every prim it removes.
+    _ResyncPrunedMaterials dirties the bindings, from SetExcludedPaths and
+    from ApplyPendingUpdates. testSceneIndexProducer.cpp covers them.
 */
 bool _IsUnboundMaterialPruningEnabled()
 {
@@ -110,8 +112,20 @@ constexpr int kMaxRefineLevel = 8;
 
 } // namespace
 
+void HdVP2SceneIndexProducer::_MaterialAddedObserver::PrimsAdded(
+    const HdSceneIndexBase&,
+    const AddedPrimEntries& entries)
+{
+    for (const AddedPrimEntry& entry : entries) {
+        if (entry.primType == HdPrimTypeTokens->material) {
+            addedMaterials.push_back(entry.primPath);
+        }
+    }
+}
+
 HdVP2SceneIndexProducer::~HdVP2SceneIndexProducer()
 {
+
     // ProxyRenderDelegate destroys the producer before the render index, both in
     // _ClearRenderDelegate and by member declaration order, so the render index
     // is still alive here. Removing the chain sends PrimsRemoved through
@@ -158,10 +172,26 @@ void HdVP2SceneIndexProducer::Initialize(
         _rootOverrides = UsdImagingRootOverridesSceneIndex::New(_exclusionPruning);
 
         // Also on stage paths, ahead of instancing, so that what it tags travels with the prim
-        // through native and point instancing. Last, so it sees only what is in scope. See
-        // the restoring scene index after the implicit surface conversion further down.
+        // through native and point instancing. After the scope and the exclusions, so it sees
+        // only what is in scope. See the restoring scene index after the implicit surface
+        // conversion further down.
         _doubleSidedTagging = HdVP2DoubleSidedTaggingSceneIndex::New(_rootOverrides);
-        return _doubleSidedTagging;
+
+        // UsdImagingDelegate honored a material:binding on a prim that does not apply
+        // MaterialBindingAPI; UsdImagingStageSceneIndex does not. This restores what it would
+        // publish if the schema were applied, at stage paths, so that native instancing, the
+        // flattening of bindings and their resolution further down treat it like USD's own.
+        // Last, for the same reason as the tagging.
+        _legacyMaterialBindings = HdVP2LegacyMaterialBindingsSceneIndex::New(_doubleSidedTagging);
+
+        // UsdImagingDelegate gave an implicit surface the extent its schema declares, and a model
+        // drawn as cards or bounds the box of its children; UsdImagingStageSceneIndex publishes
+        // an extent only where one is authored, so VP2 would have no bounding box for the first
+        // and the draw mode scene index would collapse the second to the origin. Also on stage
+        // paths, ahead of the extent resolution, instancing and the draw mode scene index,
+        // which read the extent there.
+        _fallbackExtent = HdVP2FallbackExtentSceneIndex::New(_legacyMaterialBindings);
+        return _fallbackExtent;
     };
 
     const UsdImagingSceneIndices sceneIndices = UsdImagingCreateSceneIndices(info);
@@ -209,6 +239,7 @@ void HdVP2SceneIndexProducer::Initialize(
         // further upstream they do not: the stage scene index only has usdMaterialBindings,
         // and native instance prototypes only get their paths after the instancing.
         _bindingsDirtying = HdVP2DirtyingSceneIndex::New(materials);
+        _bindingsDirtying->AddObserver(HdSceneIndexObserverPtr(&_materialAddedObserver));
         materials = _bindingsDirtying;
 
         // The resolver has to come first. The pruner treats its purpose list as
@@ -235,6 +266,14 @@ void HdVP2SceneIndexProducer::Initialize(
                     VtArray<TfToken>(purposes.begin(), purposes.end()))));
     }
 
+    // UsdImagingMeshAdapter gave a mesh its authored normals only if it is polygonal: UsdGeom
+    // says a subdivided mesh defines its own, and VP2 computed smooth normals for it. The stage
+    // scene index publishes them for every mesh, and VP2 computes normals only for a mesh
+    // that has none, so a mesh that authors normals and no subdivisionScheme, which is then
+    // catmullClark, would be shaded by them. Applied to the meshes USD publishes, as the
+    // adapter was, before the implicit surfaces become meshes below.
+    const HdSceneIndexBaseRefPtr polygonalNormals = HdVP2PolygonalNormalsSceneIndex::New(materials);
+
     // VP2 draws only basisCurves, mesh and points, so implicit surfaces have to
     // be turned into meshes. Storm gets this from
     // HdSt_ImplicitSurfaceSceneIndexPlugin, which HdRenderIndex appends on its
@@ -245,7 +284,7 @@ void HdVP2SceneIndexProducer::Initialize(
     // here puts the conversion at the same point in the chain. Its points
     // invalidation relies on the dependency forwarding scene index below.
     const HdSceneIndexBaseRefPtr implicitSurfaces
-        = HdsiImplicitSurfaceSceneIndex::New(materials, _ImplicitSurfaceArgs());
+        = HdsiImplicitSurfaceSceneIndex::New(polygonalNormals, _ImplicitSurfaceArgs());
 
     // The conversion hard-codes doubleSided to false for the meshes it generates,
     // and UsdImaging publishes none for implicit surfaces, so a Cube authored
@@ -344,8 +383,11 @@ bool HdVP2SceneIndexProducer::Populate(
     {
         MProfilingScope subProfilingScope(
             HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorD_L2, "SceneIndex:SetStage");
-        // Before SetStage too, so the first prim populated already carries its tag.
+        // Before SetStage too, so the first prim populated already carries its tag, its bindings
+        // and its extent.
         _doubleSidedTagging->SetStage(stage);
+        _legacyMaterialBindings->SetStage(stage);
+        _fallbackExtent->SetStage(stage);
         _stageSceneIndex->SetStage(stage);
     }
     {
@@ -458,6 +500,9 @@ void HdVP2SceneIndexProducer::ApplyPendingUpdates()
         !_dirtyingSceneIndex->IsBatchingEnabled(),
         "Dirty marks deferred during SyncAll were not flushed before the next update");
 
+    // What was recorded so far came from Populate or SetExcludedPaths, which handle their own.
+    _materialAddedObserver.addedMaterials.clear();
+
     // Batched like the initial SetStage, as UsdImagingGLEngine does.
     _noticeBatchingSceneIndex->SetBatchingEnabled(true);
     {
@@ -469,6 +514,7 @@ void HdVP2SceneIndexProducer::ApplyPendingUpdates()
         // After the stage scene index, so that a prim it resynced in the same batch exists when
         // the dirty notice for it is sent.
         _doubleSidedTagging->ApplyPendingUpdates();
+        _legacyMaterialBindings->ApplyPendingUpdates();
     }
     {
         MProfilingScope subProfilingScope(
@@ -476,6 +522,14 @@ void HdVP2SceneIndexProducer::ApplyPendingUpdates()
             MProfiler::kColorC_L2,
             "SceneIndex:ApplyPendingUpdatesFlush");
         _noticeBatchingSceneIndex->SetBatchingEnabled(false);
+    }
+
+    // A material a stage edit brought back, by an undo for instance, is pruned again unless a
+    // gprim in the same batch binds it, as the pruning forgot its binding on removal. Once the
+    // flush, so the pruning has seen the materials.
+    // shortcut: a pruned material costs one stage-wide scan, upgrade if undo or reload stalls.
+    if (!_materialAddedObserver.addedMaterials.empty()) {
+        _ResyncPrunedMaterials(_materialAddedObserver.addedMaterials);
     }
 }
 
