@@ -14,7 +14,7 @@
 # limitations under the License.
 #
 
-"""Pipeline helpers to export Maya meshes as standalone USD Mesh prims.
+"""Export Maya meshes as standalone USD Mesh prims.
 
 Example:
 

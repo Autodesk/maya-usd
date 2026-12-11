@@ -27,7 +27,7 @@ import meshRestPoseUtils as rp
 
 
 class testMeshExport(unittest.TestCase):
-    """Tests the mayaUsd.lib.meshExport pipeline helper."""
+    """Tests mayaUsd.lib.meshExport."""
 
     @classmethod
     def setUpClass(cls):
@@ -143,7 +143,7 @@ class testMeshExport(unittest.TestCase):
 
     def testCreatedStageMetadata(self):
         # The points are written in the export units, so the stage created by
-        # the helper must say which units and up axis they use.
+        # exportMeshes() must say which units and up axis they use.
         cmds.polyCube(name='cube')
         previous = cmds.currentUnit(query=True, linear=True)
         cmds.currentUnit(linear='m')
@@ -174,7 +174,7 @@ class testMeshExport(unittest.TestCase):
 
 
     def testFailedConversionRestoresReplacedPrim(self):
-        # If a conversion fails, the helper must raise instead of returning an
+        # If a conversion fails, exportMeshes() must raise instead of returning an
         # empty path, and put back the prim it was replacing.
         cmds.polyCube(name='cube')
         stage = Usd.Stage.CreateInMemory()
