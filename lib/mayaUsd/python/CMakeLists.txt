@@ -35,6 +35,7 @@ target_sources(${PYTHON_TARGET_NAME}
         wrapDiagnosticDelegate.cpp
         wrapLayerLocking.cpp
         wrapLoadRules.cpp
+        wrapMeshConverter.cpp
         wrapMeshWriteUtils.cpp
         wrapMetadata.cpp
         wrapOpUndoItem.cpp
@@ -153,4 +154,4 @@ if(IS_WINDOWS)
             DESTINATION ${PYLIB_INSTALL_PREFIX} OPTIONAL)
 endif()
 
-install(FILES __init__.py DESTINATION ${PYLIB_INSTALL_PREFIX})
+install(FILES __init__.py meshExport.py DESTINATION ${PYLIB_INSTALL_PREFIX})

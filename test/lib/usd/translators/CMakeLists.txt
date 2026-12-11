@@ -25,6 +25,7 @@ set(TEST_SCRIPT_FILES
     testUsdExportLocator.py
     testUsdExportMayaInstancer.py
     testUsdExportMesh.py
+    testUsdExportMeshRestPose.py
     testUsdExportNurbsCurve.py
     testUsdExportOpenLayer.py
     testUsdExportOverImport.py

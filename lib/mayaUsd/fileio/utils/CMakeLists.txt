@@ -7,6 +7,7 @@ target_sources(${PROJECT_NAME}
         gaussianSplatPly.cpp
         jointWriteUtils.cpp
         meshReadUtils.cpp
+        meshConverter.cpp
         meshWriteUtils.cpp
         readUtil.cpp
         roundTripUtil.cpp
@@ -29,6 +30,7 @@ set(HEADERS
     gaussianSplatPly.h
     jointWriteUtils.h
     meshReadUtils.h
+    meshConverter.h
     meshWriteUtils.h
     readUtil.h
     roundTripUtil.h

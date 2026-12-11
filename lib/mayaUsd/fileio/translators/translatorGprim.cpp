@@ -15,7 +15,10 @@
 //
 #include "translatorGprim.h"
 
+#include <mayaUsd/fileio/jobs/jobArgs.h>
 #include <mayaUsd/utils/util.h>
+
+#include <pxr/base/tf/diagnostic.h>
 
 #include <maya/MFnDagNode.h>
 
@@ -63,6 +66,21 @@ void UsdMayaTranslatorGprim::Write(
             = (opposite && !doubleSided ? UsdGeomTokens->leftHanded : UsdGeomTokens->rightHanded);
         gprim.CreateOrientationAttr(VtValue(orientation), true);
     }
+}
+
+GeomSidedness UsdMayaTranslatorGprim::GetSidedness(const TfToken& sidednessArg)
+{
+    if (sidednessArg == UsdMayaJobExportArgsTokens->derived) {
+        return GeomSidedness::Derived;
+    }
+    if (sidednessArg == UsdMayaJobExportArgsTokens->single) {
+        return GeomSidedness::Single;
+    }
+    if (sidednessArg == UsdMayaJobExportArgsTokens->double_) {
+        return GeomSidedness::Double;
+    }
+    TF_CODING_ERROR("Unsupported sidedness: %s", sidednessArg.GetText());
+    return GeomSidedness::Derived;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
