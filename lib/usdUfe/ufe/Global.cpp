@@ -42,6 +42,10 @@
 #include <usdUfe/ufe/UsdClipboardHandler.h>
 #endif
 
+#if UFE_PREVIEW_BATCHOPS_SUPPORT
+#include <usdUfe/ufe/UsdBatchOpsHandler.h>
+#endif
+
 #ifndef UFE_V2_FEATURES_AVAILABLE
 #error "Compiling usdUfe library with Ufe v1 is no longer supported."
 #endif
@@ -124,6 +128,8 @@ Ufe::Rtid initialize(
         UsdUfe::setGetComponentMeshScopeNameFn(dccFunctions.getComponentMeshScopeNameFn);
     if (dccFunctions.setComponentVariantSelectionFn)
         UsdUfe::setSetComponentVariantSelectionFn(dccFunctions.setComponentVariantSelectionFn);
+    if (dccFunctions.duplicateExtrasFn)
+        UsdUfe::setDuplicateExtrasFn(dccFunctions.duplicateExtrasFn);
 
     // Create a default stages subject if none is provided.
     if (nullptr == ss) {
@@ -197,6 +203,12 @@ Ufe::Rtid initialize(
     Ufe::RunTimeMgr::instance().setClipboardHandler(g_USDRtid, cbhndlr);
 #endif
 
+#if UFE_PREVIEW_BATCHOPS_SUPPORT
+    // The batch ops handler is not in the Handlers struct, so that its layout does not depend
+    // on the UFE preview features. A DCC can replace it after the initialization.
+    Ufe::RunTimeMgr::instance().setBatchOpsHandler(g_USDRtid, UsdBatchOpsHandler::create());
+#endif
+
     return g_USDRtid;
 }
 
@@ -216,6 +228,9 @@ bool finalize(bool exiting)
     // that strings fall back to their source text instead of calling into unloaded code.
     UsdUfe::setRegisterStringFn(nullptr);
     UsdUfe::setTranslateStringFn(nullptr);
+
+    // Same for the duplicate extras hook.
+    UsdUfe::setDuplicateExtrasFn(nullptr);
 
     return true;
 }

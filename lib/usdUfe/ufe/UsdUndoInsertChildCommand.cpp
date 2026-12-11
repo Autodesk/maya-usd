@@ -201,14 +201,14 @@ static void doInsertion(
 
     enforceMutedLayer(srcPrim, "reparent");
 
-    // TODO: the replication of extra information is missing in UsdUfe.
+    // TODO: the replication of extra information is missing here.
     //       In MayaUsd, MayaUsd::ufe::ReplicateExtrasToUSD duplicates
-    //       the Maya display layer information. This is not supported
-    //       in UsdUfe at the moment. See the UsdUndoDuplicateCommand,
-    //       which is still in MayaUsd for an example of how it is done.
+    //       the Maya display layer information. UsdUfe exposes it through
+    //       the DCC duplicateExtras() function, see UsdUndoDuplicateInPlaceCommand
+    //       for an example of how it is used.
 
     // Note: the USD duplication code below is similar to the one in
-    //       UsdUndoDuplicateCommand, except it targets an arbitrary
+    //       UsdUndoDuplicateInPlaceCommand, except it targets an arbitrary
     //       destination location. This is why the duplicate command
     //       could not be used directly as a sub-command.
 

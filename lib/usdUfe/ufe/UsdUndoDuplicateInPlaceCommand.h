@@ -13,11 +13,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#ifndef MAYAUSD_USDUNDODUPLICATECOMMAND_H
-#define MAYAUSD_USDUNDODUPLICATECOMMAND_H
+#ifndef USDUFE_USDUNDODUPLICATEINPLACECOMMAND_H
+#define USDUFE_USDUNDODUPLICATEINPLACECOMMAND_H
 
-#include <mayaUsd/base/api.h>
-
+#include <usdUfe/base/api.h>
 #include <usdUfe/ufe/UfeVersionCompat.h>
 #include <usdUfe/ufe/UsdSceneItem.h>
 #include <usdUfe/undo/UsdUndoableItem.h>
@@ -27,12 +26,14 @@
 #include <ufe/path.h>
 #include <ufe/undoableCommand.h>
 
-namespace MAYAUSD_NS_DEF {
-namespace ufe {
+namespace USDUFE_NS_DEF {
 
-//! \brief UsdUndoDuplicateCommand
+//! \brief UsdUndoDuplicateInPlaceCommand
 //!
-//! \details The USD duplicate command copies all opinions related the the USD prim
+//! \details The USD duplicate in place command creates the duplicate as a sibling
+//!          of the source prim, with a unique name.
+//!
+//!          It copies all opinions related the the USD prim
 //!          that are in the local layer stack of where the prim is first defined into
 //!          a single target layer, flattened.
 //!
@@ -42,23 +43,26 @@ namespace ufe {
 //!          It also means that opinion found in references and payloads are *not*
 //!          copied, but the references and payloads arcs are, so their opinions
 //!          are still taken into account.
+//!
+//!          The DCC specific data that is not stored in USD is copied to the
+//!          duplicate by the DCC duplicate extras function, see duplicateExtras().
 #ifdef UFE_V4_FEATURES_AVAILABLE
-class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateCommand : public Ufe::SceneItemResultUndoableCommand
+class USDUFE_PUBLIC UsdUndoDuplicateInPlaceCommand : public Ufe::SceneItemResultUndoableCommand
 #else
-class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateCommand : public Ufe::UndoableCommand
+class USDUFE_PUBLIC UsdUndoDuplicateInPlaceCommand : public Ufe::UndoableCommand
 #endif
 {
 public:
-    typedef std::shared_ptr<UsdUndoDuplicateCommand> Ptr;
+    typedef std::shared_ptr<UsdUndoDuplicateInPlaceCommand> Ptr;
 
-    UsdUndoDuplicateCommand(const UsdUfe::UsdSceneItem::Ptr& srcItem);
+    UsdUndoDuplicateInPlaceCommand(const UsdSceneItem::Ptr& srcItem);
 
-    MAYAUSD_DISALLOW_COPY_MOVE_AND_ASSIGNMENT(UsdUndoDuplicateCommand);
+    USDUFE_DISALLOW_COPY_MOVE_AND_ASSIGNMENT(UsdUndoDuplicateInPlaceCommand);
 
-    //! Create a UsdUndoDuplicateCommand from a USD prim and UFE path.
-    static UsdUndoDuplicateCommand::Ptr create(const UsdUfe::UsdSceneItem::Ptr& srcItem);
+    //! Create a UsdUndoDuplicateInPlaceCommand from a USD prim and UFE path.
+    static UsdUndoDuplicateInPlaceCommand::Ptr create(const UsdSceneItem::Ptr& srcItem);
 
-    UsdUfe::UsdSceneItem::Ptr duplicatedItem() const;
+    UsdSceneItem::Ptr duplicatedItem() const;
     UFE_V4(Ufe::SceneItem::Ptr sceneItem() const override { return duplicatedItem(); })
 
     void execute() override;
@@ -67,16 +71,15 @@ public:
     UFE_V4(std::string commandString() const override { return "Duplicate"; })
 
 private:
-    UsdUfe::UsdUndoableItem _undoableItem;
-    Ufe::Path               _ufeSrcPath;
-    PXR_NS::SdfPath         _usdDstPath;
+    UsdUndoableItem _undoableItem;
+    Ufe::Path       _ufeSrcPath;
+    PXR_NS::SdfPath _usdDstPath;
 
     PXR_NS::SdfLayerHandle _srcLayer;
     PXR_NS::SdfLayerHandle _dstLayer;
 
-}; // UsdUndoDuplicateCommand
+}; // UsdUndoDuplicateInPlaceCommand
 
-} // namespace ufe
-} // namespace MAYAUSD_NS_DEF
+} // namespace USDUFE_NS_DEF
 
-#endif // MAYAUSD_USDUNDODUPLICATECOMMAND_H
+#endif // USDUFE_USDUNDODUPLICATEINPLACECOMMAND_H

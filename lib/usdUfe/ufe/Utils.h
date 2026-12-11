@@ -87,6 +87,7 @@ typedef bool (*SetComponentVariantSelectionFn)(
     const PXR_NS::UsdStageRefPtr&,
     const std::string&,
     const std::string&);
+typedef void (*DuplicateExtrasFn)(const Ufe::Path& srcPath, const Ufe::Path& dstPath);
 
 //------------------------------------------------------------------------------
 // Helper functions
@@ -594,6 +595,19 @@ bool setComponentVariantSelection(
     const PXR_NS::UsdStageRefPtr& stage,
     const std::string&            variantSetName,
     const std::string&            variantSelection);
+
+//! Set the DCC specific duplicate-extras function.
+//! Use of this function is optional, if not supplied then no action is taken.
+USDUFE_PUBLIC
+void setDuplicateExtrasFn(DuplicateExtrasFn fn);
+
+//! Copy the DCC specific data that is not stored in USD (for example the Maya
+//! display layer membership) from the duplicated item, and its descendants,
+//! to the duplicate.
+//! \param srcPath The path of the item that was duplicated.
+//! \param dstPath The path of the duplicate.
+USDUFE_PUBLIC
+void duplicateExtras(const Ufe::Path& srcPath, const Ufe::Path& dstPath);
 
 //! Validate that an namespace operation can be done on a component prim.
 //! \param prim The prim to validate the operation on.

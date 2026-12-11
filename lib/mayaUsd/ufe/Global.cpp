@@ -66,7 +66,7 @@
 #include <usdUfe/ufe/trf/UsdTransform3dRead.h>
 
 #if UFE_PREVIEW_BATCHOPS_SUPPORT
-#include <mayaUsd/ufe/UsdBatchOpsHandler.h>
+#include <usdUfe/ufe/UsdBatchOpsHandler.h>
 #endif
 
 #endif
@@ -98,6 +98,7 @@
 #include <maya/MFileIO.h>
 #include <maya/MGlobal.h>
 #include <maya/MSceneMessage.h>
+#include <ufe/hierarchy.h>
 #include <ufe/hierarchyHandler.h>
 #include <ufe/pathString.h>
 #include <ufe/runTimeMgr.h>
@@ -236,6 +237,24 @@ bool mayaSetComponentVariantSelection(
         proxyPath, variantSetName, variantSelection);
 }
 
+// Copy the Maya data that is not stored in USD, like the display layer membership,
+// from the duplicated USD item (and its descendants) to the duplicate.
+void mayaDuplicateExtras(const Ufe::Path& srcPath, const Ufe::Path& dstPath)
+{
+    const auto srcItem = Ufe::Hierarchy::createItem(srcPath);
+    const auto usdSrcItem = MayaUsd::ufe::downcast(srcItem);
+    const auto usdDstItem = MayaUsd::ufe::downcast(Ufe::Hierarchy::createItem(dstPath));
+    if (!usdSrcItem || !usdDstItem)
+        return;
+
+    MayaUsd::ufe::ReplicateExtrasToUSD extras;
+    extras.initRecursive(srcItem);
+
+    MayaUsd::ufe::ReplicateExtrasToUSD::RenamedPaths renamed;
+    renamed[usdSrcItem->prim().GetPath()] = usdDstItem->prim().GetPath();
+    extras.finalize(MayaUsd::ufe::stagePath(usdDstItem->prim().GetStage()), renamed);
+}
+
 } // namespace
 
 namespace MAYAUSD_NS_DEF {
@@ -316,6 +335,7 @@ MStatus initialize()
     dccFunctions.getComponentMaterialScopeNameFn = mayaGetComponentMaterialScopeName;
     dccFunctions.getComponentMeshScopeNameFn = mayaGetComponentMeshScopeName;
     dccFunctions.setComponentVariantSelectionFn = mayaSetComponentVariantSelection;
+    dccFunctions.duplicateExtrasFn = mayaDuplicateExtras;
 
     // Replace the Maya hierarchy handler with ours.
     auto& runTimeMgr = Ufe::RunTimeMgr::instance();
@@ -360,7 +380,7 @@ MStatus initialize()
 #ifdef UFE_PREVIEW_CODE_WRAPPER_HANDLER_SUPPORT
     handlers.batchOpsHandler = UsdCodeWrapperHandler::create();
 #elif UFE_PREVIEW_BATCHOPS_SUPPORT
-    handlers.batchOpsHandler = UsdBatchOpsHandler::create();
+    handlers.batchOpsHandler = UsdUfe::UsdBatchOpsHandler::create();
 #endif
 
 #endif /* UFE_V4_FEATURES_AVAILABLE */

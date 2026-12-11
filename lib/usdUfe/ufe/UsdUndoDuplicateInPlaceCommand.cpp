@@ -13,11 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#include "UsdUndoDuplicateCommand.h"
-
-#include <mayaUsd/base/tokens.h>
-#include <mayaUsd/ufe/Utils.h>
-#include <mayaUsd/utils/loadRules.h>
+#include "UsdUndoDuplicateInPlaceCommand.h"
 
 #include <usdUfe/base/tokens.h>
 #include <usdUfe/ufe/UfeNotifGuard.h>
@@ -28,14 +24,12 @@
 #include <usdUfe/utils/layers.h>
 #include <usdUfe/utils/loadRules.h>
 #include <usdUfe/utils/mergePrims.h>
-#include <usdUfe/utils/usdUtils.h>
 
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 
-#include <ufe/hierarchy.h>
 #include <ufe/log.h>
 #include <ufe/path.h>
 #include <ufe/scene.h>
@@ -44,17 +38,16 @@
 #include <algorithm>
 #include <memory>
 
-namespace MAYAUSD_NS_DEF {
-namespace ufe {
+namespace USDUFE_NS_DEF {
 
-// Ensure that UsdUndoDuplicateCommand is properly setup.
+// Ensure that UsdUndoDuplicateInPlaceCommand is properly setup.
 #ifdef UFE_V4_FEATURES_AVAILABLE
-MAYAUSD_VERIFY_CLASS_SETUP(Ufe::SceneItemResultUndoableCommand, UsdUndoDuplicateCommand);
+USDUFE_VERIFY_CLASS_SETUP(Ufe::SceneItemResultUndoableCommand, UsdUndoDuplicateInPlaceCommand);
 #else
-MAYAUSD_VERIFY_CLASS_SETUP(Ufe::UndoableCommand, UsdUndoDuplicateCommand);
+USDUFE_VERIFY_CLASS_SETUP(Ufe::UndoableCommand, UsdUndoDuplicateInPlaceCommand);
 #endif
 
-UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(const UsdUfe::UsdSceneItem::Ptr& srcItem)
+UsdUndoDuplicateInPlaceCommand::UsdUndoDuplicateInPlaceCommand(const UsdSceneItem::Ptr& srcItem)
 #ifdef UFE_V4_FEATURES_AVAILABLE
     : Ufe::SceneItemResultUndoableCommand()
 #else
@@ -73,18 +66,18 @@ UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(const UsdUfe::UsdSceneItem::Ptr
         _srcLayer = primSpec->GetLayer();
 }
 
-UsdUndoDuplicateCommand::Ptr
-UsdUndoDuplicateCommand::create(const UsdUfe::UsdSceneItem::Ptr& srcItem)
+UsdUndoDuplicateInPlaceCommand::Ptr
+UsdUndoDuplicateInPlaceCommand::create(const UsdSceneItem::Ptr& srcItem)
 {
-    return std::make_shared<UsdUndoDuplicateCommand>(srcItem);
+    return std::make_shared<UsdUndoDuplicateInPlaceCommand>(srcItem);
 }
 
-UsdUfe::UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
+UsdSceneItem::Ptr UsdUndoDuplicateInPlaceCommand::duplicatedItem() const
 {
     return UsdUfe::createSiblingSceneItem(_ufeSrcPath, _usdDstPath.GetElementString());
 }
 
-void UsdUndoDuplicateCommand::execute()
+void UsdUndoDuplicateInPlaceCommand::execute()
 {
     UsdUfe::InAddOrDeleteOperation ad;
 
@@ -96,10 +89,6 @@ void UsdUndoDuplicateCommand::execute()
 
     UsdUfe::OperationEditRouterContext ctx(UsdUfe::EditRoutingTokens->RouteDuplicate, prim);
     _dstLayer = stage->GetEditTarget().GetLayer();
-
-    auto                               item = Ufe::Hierarchy::createItem(_ufeSrcPath);
-    MayaUsd::ufe::ReplicateExtrasToUSD extras;
-    extras.initRecursive(item);
 
     // The loaded state of a model is controlled by the load rules of the stage.
     // When duplicating a node, we want the new node to be in the same loaded
@@ -171,26 +160,25 @@ void UsdUndoDuplicateCommand::execute()
 
     // Now that the destination is complete, tell UFE about it, once.
     notifGuard.reset();
-    UsdUfe::sendObjectAddNotification(duplicatedItem());
+    const auto dstItem = duplicatedItem();
+    UsdUfe::sendObjectAddNotification(dstItem);
 
-    MayaUsd::ufe::ReplicateExtrasToUSD::RenamedPaths renamed;
-    renamed[path] = _usdDstPath;
-    extras.finalize(MayaUsd::ufe::stagePath(stage), renamed);
+    if (dstItem)
+        duplicateExtras(_ufeSrcPath, dstItem->path());
 }
 
-void UsdUndoDuplicateCommand::undo()
+void UsdUndoDuplicateInPlaceCommand::undo()
 {
     UsdUfe::InAddOrDeleteOperation ad;
 
     _undoableItem.undo();
 }
 
-void UsdUndoDuplicateCommand::redo()
+void UsdUndoDuplicateInPlaceCommand::redo()
 {
     UsdUfe::InAddOrDeleteOperation ad;
 
     _undoableItem.redo();
 }
 
-} // namespace ufe
-} // namespace MAYAUSD_NS_DEF
+} // namespace USDUFE_NS_DEF
