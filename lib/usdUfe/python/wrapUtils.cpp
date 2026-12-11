@@ -223,7 +223,7 @@ PXR_NS::SdfLayerRefPtr _extractStageEdits(
     options.layerPath = layerPath;
     options.relativeOriginalPaths = relativeOriginalPaths;
     UsdUfe::StageEdits edits = UsdUfe::extractStageEdits(PXR_NS::UsdStageRefPtr(stage), options);
-    using namespace PXR_NS; // For TF_WARN.
+    PXR_NAMESPACE_USING_DIRECTIVE // For TF_WARN.
     for (const std::string& warning : edits.warnings)
         TF_WARN("%s", warning.c_str());
     return edits.layer;
