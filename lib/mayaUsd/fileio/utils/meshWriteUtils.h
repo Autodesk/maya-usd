@@ -247,6 +247,28 @@ bool getMeshColorSetData(
 MAYAUSD_CORE_PUBLIC
 MStatus exportComponentTags(UsdGeomMesh& primSchema, MObject obj);
 
+/**
+ * Finds the mesh at the start of the deformer chain of the given mesh shape (its
+ * rest pose), walking upstream from its inMesh plug through geometry filters
+ * (skinCluster, blendShape, tweak, cluster, lattice, nonlinear, wire, ...) and
+ * the groupParts nodes of legacy deformer chains.
+ *
+ * The walk stops at the first upstream node that is not a geometry filter:
+ * - a mesh shape (typically the intermediate "...Orig" shape) is returned as is;
+ * - any other node (construction history such as polySmooth) returns the mesh
+ *   data of the connected plug (an MObject of type kMeshData).
+ *
+ * @param meshDagPath     The mesh shape.
+ * @param deformersRemain If not null, set to true when the walk stopped at a node
+ *                        that still has geometry filters upstream of it, so some
+ *                        deformation remains in the returned mesh.
+ *
+ * @return                The rest mesh, or a null `MObject` if the final mesh is
+ *                        already the rest pose (no deformer upstream).
+ */
+MAYAUSD_CORE_PUBLIC
+MObject getRestPoseMesh(const MDagPath& meshDagPath, bool* deformersRemain = nullptr);
+
 } // namespace UsdMayaMeshWriteUtils
 
 PXR_NAMESPACE_CLOSE_SCOPE

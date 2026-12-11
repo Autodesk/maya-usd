@@ -42,6 +42,7 @@
 
 #include <maya/MBoundingBox.h>
 #include <maya/MFnAttribute.h>
+#include <maya/MFnDependencyNode.h>
 #include <maya/MFnGeometryData.h>
 #include <maya/MFnMesh.h>
 #include <maya/MFnSet.h>
@@ -1503,6 +1504,89 @@ MStatus UsdMayaMeshWriteUtils::exportComponentTags(UsdGeomMesh& primSchema, MObj
     }
 
     return status;
+}
+
+MObject UsdMayaMeshWriteUtils::getRestPoseMesh(const MDagPath& meshDagPath, bool* deformersRemain)
+{
+    if (deformersRemain) {
+        *deformersRemain = false;
+    }
+
+    MStatus           status;
+    MFnDependencyNode meshFn(meshDagPath.node(), &status);
+    if (!status) {
+        return MObject();
+    }
+
+    MPlug plug = meshFn.findPlug("inMesh", true, &status);
+    if (!status) {
+        return MObject();
+    }
+
+    bool passedDeformer = false;
+    // Guard against cycles in malformed graphs.
+    for (int depth = 0; depth < 1000; ++depth) {
+        const MPlug source = plug.source(&status);
+        if (source.isNull()) {
+            // Nothing upstream: either the final mesh has no history at all, or
+            // the deformer input is not connected and holds the geometry itself.
+            return passedDeformer ? plug.asMObject() : MObject();
+        }
+
+        const MObject sourceNode = source.node();
+        if (sourceNode.hasFn(MFn::kGeometryFilt)) {
+            // Step from the deformer's outputGeometry[i] to its input[i].inputGeometry.
+            MFnDependencyNode deformerFn(sourceNode, &status);
+            if (!status) {
+                return MObject();
+            }
+            MPlug inputs = deformerFn.findPlug("input", true, &status);
+            if (!status) {
+                return MObject();
+            }
+            const MPlug input = inputs.elementByLogicalIndex(source.logicalIndex(), &status);
+            if (!status) {
+                return MObject();
+            }
+            plug = UsdMayaUtil::FindChildPlugWithName(input, "inputGeometry");
+            if (plug.isNull()) {
+                return MObject();
+            }
+            passedDeformer = true;
+            continue;
+        }
+
+        if (sourceNode.hasFn(MFn::kGroupParts)) {
+            // Legacy (non component-tag) deformer chains put groupParts nodes
+            // between deformers: they pass the geometry through unchanged.
+            MFnDependencyNode groupPartsFn(sourceNode, &status);
+            if (!status) {
+                return MObject();
+            }
+            plug = groupPartsFn.findPlug("inputGeometry", true, &status);
+            if (!status) {
+                return MObject();
+            }
+            continue;
+        }
+
+        if (sourceNode.hasFn(MFn::kMesh)) {
+            // A mesh shape, typically the intermediate "...Orig" shape.
+            return passedDeformer ? sourceNode : MObject();
+        }
+
+        // Other construction history (e.g. polySmooth): stop here. Deformers
+        // upstream of it are still baked into its output.
+        if (deformersRemain) {
+            *deformersRemain = UsdMayaUtil::HasUpstreamNodeOfType(sourceNode, MFn::kGeometryFilt);
+        }
+        return passedDeformer ? source.asMObject() : MObject();
+    }
+
+    TF_RUNTIME_ERROR(
+        "Could not find the rest pose of '%s': deformer chain too deep.",
+        meshDagPath.fullPathName().asChar());
+    return MObject();
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

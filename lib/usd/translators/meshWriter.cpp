@@ -22,6 +22,7 @@
 #include <mayaUsd/fileio/translators/translatorMesh.h>
 #include <mayaUsd/fileio/utils/adaptor.h>
 #include <mayaUsd/fileio/utils/jointWriteUtils.h>
+#include <mayaUsd/fileio/utils/meshConverter.h>
 #include <mayaUsd/fileio/utils/meshReadUtils.h>
 #include <mayaUsd/fileio/utils/meshWriteUtils.h>
 #include <mayaUsd/fileio/utils/writeUtil.h>
@@ -460,12 +461,6 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
             }
         }
     }
-    MFnMesh geomMesh(geomMeshObj, &status);
-    if (!status) {
-        TF_RUNTIME_ERROR(
-            "Failed to get geom mesh at DAG path: %s", GetDagPath().fullPathName().asChar());
-        return false;
-    }
 
     // Write UsdSkelBlendShape data next. This also expands the _unionBBox member as
     // needed to encompass all the target blendshapes and writes it to the SkelRoot.
@@ -508,11 +503,16 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
     }
 
     // NOTE: (yliangsiew) Write out the final deformed mesh extents for each frame here.
+    // The rest pose is static, so only its default time is written, unless the
+    // mesh is skinned or has blend shapes: their animation is still exported and
+    // the SkelRoot bounds must follow it.
     MDagPath deformedMeshDagPath = this->GetDagPath();
     MObject  deformedMesh = deformedMeshDagPath.node();
-    bStat = this->writeAnimatedMeshExtents(deformedMesh, usdTime);
-    if (!bStat) {
-        return false;
+    if (usdTime.IsDefault() || !exportArgs.restPose || !_skelInputMesh.isNull()) {
+        bStat = this->writeAnimatedMeshExtents(deformedMesh, usdTime);
+        if (!bStat) {
+            return false;
+        }
     }
 
     // Return if usdTime does not match if shape is animated.
@@ -524,16 +524,28 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
     }
 
     // Set mesh attrs ==========
-    // Write points
+    // The geometry (points, topology, normals) and all the other per-mesh data
+    // are written by the shared mesh converter. Here we only pick the geometry
+    // sources needed for skinning and blend shapes.
+    //
+    // The skinning and blend shape data are bound to the input of the skinCluster
+    // or blendShape, so their meshes are kept even with the rest pose: points from
+    // further up the deformer chain would not match the binding, and UsdSkel
+    // would not reproduce the Maya deformation. With the rest pose, deformers
+    // upstream of them stay baked in the points, as without it. Only meshes with
+    // neither are left to the converter's rest pose.
+    UsdMayaMeshConverter::GeometrySources sources;
+    if (!exportArgs.restPose || shouldExportBlendShapes || !_skelInputMesh.isNull()) {
+        sources.topologyMesh = geomMeshObj;
+    }
+
     /*
      NOTE: (yliangsiew) Because we cannot assume that the first frame of export
      will have no blendshape targets activated, and we want to write out the
-     points _without_ the influence of any blendshapes, (or any other deformers,
-     for that matter; just that we haven't implemented support for other
-     deformers yet, so until we do that, we can leave the effect of other
-     deformers "baked" into the base/"pref" pose) we need to deactivate all the
-     blendshape targets here _before_ writing out the data.
+     points _without_ the influence of any blendshapes, we need to take the
+     points from the input of the blendshape deformer instead.
     */
+    TfRefPtr<UsdMayaUtil::MDataHandleHolder> plgBlendShapeInputGeometryHolder;
     if (shouldExportBlendShapes) {
         // NOTE: (yliangsiew) Basically at this point: we have the deformed mesh, so
         // to find the "pref" pose (but _only_ taking blendshapes into account) we walk
@@ -565,12 +577,6 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
         if (!upstreamBlendShape.hasFn(MFn::kBlendShape)) {
             TF_WARN("Blendshapes were requested to be exported, but no upstream blendshapes could "
                     "be found.");
-            UsdMayaMeshWriteUtils::writePointsData(
-                geomMesh,
-                primSchema,
-                usdTime,
-                _metersPerUnitScalingFactor,
-                _GetSparseValueWriter());
         } else {
             MFnDependencyNode fnNode(upstreamBlendShape, &status);
             CHECK_MSTATUS_AND_RETURN(status, false);
@@ -580,7 +586,7 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
             MPlug plgBlendShapeInput = plgBlendShapeInputs.elementByLogicalIndex(idxGeo);
             MPlug plgBlendShapeInputGeometry
                 = UsdMayaUtil::FindChildPlugWithName(plgBlendShapeInput, "inputGeometry");
-            auto plgBlendShapeInputGeometryHolder
+            plgBlendShapeInputGeometryHolder
                 = UsdMayaUtil::GetPlugDataHandle(plgBlendShapeInputGeometry);
             MDataHandle dhInputGeo
                 = plgBlendShapeInputGeometryHolder->GetDataHandle(); // NOTE: (yliangsiew) This
@@ -591,255 +597,20 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
 
             // NOTE: (yliangsiew) Because the `geomMesh` fnset cached the previous MObject (from the
             // inputGeom skinCluster plug), the point positions reported will be out-of-date even
-            // after we disable blendshape deformers. So this code re-acquires the mesh in question
-            // to write out the points for, and then we actually write it out.
-            MFnMesh fnMesh(inputGeo, &status);
-            CHECK_MSTATUS_AND_RETURN(status, false);
-            UsdMayaMeshWriteUtils::writePointsData(
-                fnMesh, primSchema, usdTime, _metersPerUnitScalingFactor, _GetSparseValueWriter());
-        }
-    } else {
-        // TODO: (yliangsiew) Any other deformers that get implemented in the future will have to
-        // make sure that they don't just enter this scope; otherwise, their deformed point
-        // positions will get "baked" into the pref pose as well.
-        UsdMayaMeshWriteUtils::writePointsData(
-            geomMesh, primSchema, usdTime, _metersPerUnitScalingFactor, _GetSparseValueWriter());
-    }
-
-    // Write faceVertexIndices
-    UsdMayaMeshWriteUtils::writeFaceVertexIndicesData(
-        geomMesh, primSchema, usdTime, _GetSparseValueWriter());
-
-    // Read subdiv scheme tagging. If not set, we default to defaultMeshScheme
-    // flag (this is specified by the job args but defaults to catmullClark).
-    TfToken sdScheme = UsdMayaMeshWriteUtils::getSubdivScheme(finalMesh);
-    if (sdScheme.IsEmpty()) {
-        sdScheme = exportArgs.defaultMeshScheme;
-    }
-    primSchema.CreateSubdivisionSchemeAttr(VtValue(sdScheme), true);
-
-    if (sdScheme == UsdGeomTokens->none) {
-        // Polygonal mesh - export normals.
-        bool emitNormals = true; // Write mesh normals if USD_EmitNormals is not present
-        UsdMayaMeshReadUtils::getEmitNormalsTag(finalMesh, &emitNormals);
-        if (emitNormals) {
-            UsdMayaMeshWriteUtils::writeNormalsData(
-                geomMesh, primSchema, usdTime, _GetSparseValueWriter());
-        }
-    } else {
-        // Subdivision surface - export subdiv-specific attributes.
-        UsdMayaMeshWriteUtils::writeSubdivInterpBound(
-            finalMesh, primSchema, _GetSparseValueWriter());
-
-        UsdMayaMeshWriteUtils::writeSubdivFVLinearInterpolation(
-            finalMesh, primSchema, _GetSparseValueWriter());
-
-        UsdMayaMeshWriteUtils::assignSubDivTagsToUSDPrim(
-            finalMesh, primSchema, _GetSparseValueWriter());
-    }
-
-    // Holes - we treat InvisibleFaces as holes
-    UsdMayaMeshWriteUtils::writeInvisibleFacesData(finalMesh, primSchema, _GetSparseValueWriter());
-
-    // == Write UVSets as Vec2f Primvars
-    if (exportArgs.exportMeshUVs) {
-        UsdMayaMeshWriteUtils::writeUVSetsAsVec2fPrimvars(
-            finalMesh,
-            primSchema,
-            usdTime,
-            _GetSparseValueWriter(),
-            exportArgs.preserveUVSetNames,
-            exportArgs.remapUVSetsTo);
-    }
-
-    // == Gather ColorSets
-    std::vector<std::string> colorSetNames;
-    if (exportArgs.exportColorSets) {
-        MStringArray mayaColorSetNames;
-        status = finalMesh.getColorSetNames(mayaColorSetNames);
-        colorSetNames.reserve(mayaColorSetNames.length());
-        for (unsigned int i = 0; i < mayaColorSetNames.length(); i++) {
-            colorSetNames.emplace_back(mayaColorSetNames[i].asChar());
+            // after we disable blendshape deformers. So the points are taken from this
+            // re-acquired mesh instead.
+            sources.pointsMesh = inputGeo;
         }
     }
 
-    std::set<std::string> colorSetNamesSet(colorSetNames.begin(), colorSetNames.end());
-
-    VtArray<GfVec3f> shadersRGBData;
-    VtArray<float>   shadersAlphaData;
-    TfToken          shadersInterpolation;
-    VtArray<int>     shadersAssignmentIndices;
-    // check if its safe to export display opacity
-    bool exportDisplayOpacity = false;
-
-    // If we're exporting displayColor or we have color sets, gather colors and
-    // opacities from the shaders assigned to the mesh and/or its faces.
-    // If we find a displayColor color set, the shader colors and opacities
-    // will be used to fill in unauthored/unpainted faces in the color set.
-    if (exportArgs.exportDisplayColor || !colorSetNames.empty()) {
-        UsdMayaUtil::GetLinearShaderColor(
-            finalMesh,
-            &shadersRGBData,
-            &shadersAlphaData,
-            &shadersInterpolation,
-            &shadersAssignmentIndices);
-    }
-
-    for (const std::string& colorSetName : colorSetNames) {
-
-        if (_excludeColorSets.count(colorSetName) > 0)
-            continue;
-
-        bool isDisplayColor = false;
-
-        if (colorSetName == UsdMayaMeshPrimvarTokens->DisplayColorColorSetName.GetString()) {
-            if (!exportArgs.exportDisplayColor) {
-                continue;
-            }
-            isDisplayColor = true;
-        }
-
-        if (colorSetName == UsdMayaMeshPrimvarTokens->DisplayOpacityColorSetName.GetString()) {
-            // We only export opacity when we are exporting display color
-            // and the color is float3
-            // if its float4 it will split to color and alpha
-            if (!exportDisplayOpacity) {
-                TF_WARN(
-                    "Mesh \"%s\" has a color set named \"%s\", "
-                    "which is a reserved Primvar name in USD. Skipping...",
-                    finalMesh.fullPathName().asChar(),
-                    UsdMayaMeshPrimvarTokens->DisplayOpacityColorSetName.GetText());
-                continue;
-            }
-        }
-        VtArray<GfVec3f>              RGBData;
-        VtArray<float>                AlphaData;
-        TfToken                       interpolation;
-        VtArray<int>                  assignmentIndices;
-        MFnMesh::MColorRepresentation colorSetRep;
-        bool                          clamped = false;
-
-        if (!UsdMayaMeshWriteUtils::getMeshColorSetData(
-                finalMesh,
-                MString(colorSetName.c_str()),
-                isDisplayColor,
-                shadersRGBData,
-                shadersAlphaData,
-                shadersAssignmentIndices,
-                &RGBData,
-                &AlphaData,
-                &interpolation,
-                &assignmentIndices,
-                &colorSetRep,
-                &clamped)) {
-            TF_WARN(
-                "Unable to retrieve colorSet data: %s on mesh: %s. "
-                "Skipping...",
-                colorSetName.c_str(),
-                finalMesh.fullPathName().asChar());
-            continue;
-        }
-
-        if (isDisplayColor) {
-            // We tag the resulting displayColor/displayOpacity primvar as
-            // authored to make sure we reconstruct the color set on import.
-            UsdMayaMeshWriteUtils::addDisplayPrimvars(
-                primSchema,
-                usdTime,
-                colorSetRep,
-                RGBData,
-                AlphaData,
-                interpolation,
-                assignmentIndices,
-                clamped,
-                true,
-                _GetSparseValueWriter());
-
-            // We can only export display opacity separately if display color doesn't contain alpha
-            // data
-            if (colorSetRep == MFnMesh::kRGB) {
-                exportDisplayOpacity = true;
-            }
-        } else {
-            const std::string sanitizedName = UsdMayaUtil::SanitizeColorSetName(colorSetName);
-            // if our sanitized name is different than our current one and the
-            // sanitized name already exists, it means 2 things are trying to
-            // write to the same primvar.  warn and continue.
-            if (colorSetName != sanitizedName && colorSetNamesSet.count(sanitizedName) > 0) {
-                TF_WARN(
-                    "Skipping colorSet '%s' as the colorSet '%s' exists as "
-                    "well.",
-                    colorSetName.c_str(),
-                    sanitizedName.c_str());
-                continue;
-            }
-
-            TfToken colorSetNameToken = TfToken(sanitizedName);
-            if (colorSetRep == MFnMesh::kAlpha) {
-                UsdMayaMeshWriteUtils::createAlphaPrimVar(
-                    primSchema,
-                    colorSetNameToken,
-                    usdTime,
-                    AlphaData,
-                    interpolation,
-                    assignmentIndices,
-                    clamped,
-                    _GetSparseValueWriter());
-            } else if (colorSetRep == MFnMesh::kRGB) {
-                UsdMayaMeshWriteUtils::createRGBPrimVar(
-                    primSchema,
-                    colorSetNameToken,
-                    usdTime,
-                    RGBData,
-                    interpolation,
-                    assignmentIndices,
-                    clamped,
-                    _GetSparseValueWriter());
-            } else if (colorSetRep == MFnMesh::kRGBA) {
-                UsdMayaMeshWriteUtils::createRGBAPrimVar(
-                    primSchema,
-                    colorSetNameToken,
-                    usdTime,
-                    RGBData,
-                    AlphaData,
-                    interpolation,
-                    assignmentIndices,
-                    clamped,
-                    _GetSparseValueWriter());
-            }
-        }
-    }
-
-    // UsdMayaMeshWriteUtils::addDisplayPrimvars() will only author displayColor and displayOpacity
-    // if no authored opinions exist, so the code below only has an effect if
-    // we did NOT find a displayColor color set above.
-    if (exportArgs.exportDisplayColor) {
-        // Using the shader default values (an alpha of zero, in particular)
-        // results in Gprims rendering the same way in usdview as they do in
-        // Maya (i.e. unassigned components are invisible).
-        //
-        // Since these colors come from the shaders and not a colorset, we are
-        // not adding the clamp attribute as custom data. We also don't need to
-        // reconstruct a color set from them on import since they originated
-        // from the bound shader(s), so the authored flag is set to false.
-        UsdMayaMeshWriteUtils::addDisplayPrimvars(
-            primSchema,
-            usdTime,
-            MFnMesh::kRGBA,
-            shadersRGBData,
-            shadersAlphaData,
-            shadersInterpolation,
-            shadersAssignmentIndices,
-            false,
-            false,
-            _GetSparseValueWriter());
-    }
-
-    if (exportArgs.exportComponentTags) {
-        UsdMayaMeshWriteUtils::exportComponentTags(primSchema, GetMayaObject());
-    }
-
-    return true;
+    return UsdMayaMeshConverter::writeMeshAttrs(
+        GetDagPath(),
+        primSchema,
+        exportArgs,
+        usdTime,
+        _GetSparseValueWriter(),
+        sources,
+        _excludeColorSets);
 }
 
 bool PxrUsdTranslators_MeshWriter::ExportsGprims() const { return true; }
@@ -848,6 +619,10 @@ bool PxrUsdTranslators_MeshWriter::isMeshAnimated() const
 {
     // Note that _HasAnimCurves() as computed by UsdMayaTransformWriter is
     // whether the finalMesh is animated.
+    // The rest pose is static: it is written at the default time only.
+    if (_GetExportArgs().restPose) {
+        return false;
+    }
     return _skelInputMesh.isNull() ? _HasAnimCurves() : false;
 }
 

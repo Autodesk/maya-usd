@@ -20,6 +20,7 @@
 #include <mayaUsd/fileio/primReaderContext.h>
 #include <mayaUsd/fileio/primWriterContext.h>
 
+#include <pxr/base/tf/token.h>
 #include <pxr/pxr.h>
 #include <pxr/usd/usdGeom/gprim.h>
 
@@ -47,6 +48,12 @@ struct UsdMayaTranslatorGprim
         const UsdGeomGprim&       gprim,
         UsdMayaPrimWriterContext* context,
         GeomSidedness             sidedness);
+
+    /// Converts a value of the geomSidedness export job argument (see
+    /// UsdMayaJobExportArgsTokens) to a GeomSidedness. Issues a coding error
+    /// and returns GeomSidedness::Derived for an unsupported value.
+    MAYAUSD_CORE_PUBLIC
+    static GeomSidedness GetSidedness(const TfToken& sidednessArg);
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

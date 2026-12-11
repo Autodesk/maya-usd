@@ -9,6 +9,8 @@ set(TEST_SCRIPT_FILES
     testImportChaserMultiImports.py
     testImportWithNamespace.py
     testJobContextRegistry.py
+    testMeshConverter.py
+    testMeshExport.py
     testDisplayLayerSaveRestore.py
     testSaveMutedAnonLayer.py
     testSaveLockedAnonLayer.py
