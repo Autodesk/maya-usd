@@ -279,7 +279,7 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(
     // the per-splat color shader reads it as a color.
     const bool valid = !coeffs.IsEmpty() && coherentOpacities;
 
-    const MHWRender::MGeometry::Semantic       semantic = (valid && validCovariance)
+    const MHWRender::MGeometry::Semantic semantic = (valid && validCovariance)
         ? MHWRender::MGeometry::kColor
         : MHWRender::MGeometry::kTexture;
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
@@ -529,9 +529,8 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatRenderItem(const MString
     MHWRender::MRenderItem* const renderItem = MHWRender::MRenderItem::Create(
         name, MHWRender::MRenderItem::MaterialSceneItem, MHWRender::MGeometry::kPoints);
 
-    renderItem->setDrawMode(
-        static_cast<MHWRender::MGeometry::DrawMode>(
-            MHWRender::MGeometry::kShaded | MHWRender::MGeometry::kTextured));
+    renderItem->setDrawMode(static_cast<MHWRender::MGeometry::DrawMode>(
+        MHWRender::MGeometry::kShaded | MHWRender::MGeometry::kTextured));
     renderItem->castsShadows(false);
     renderItem->receivesShadows(false);
     renderItem->setTreatAsTransparent(false);
