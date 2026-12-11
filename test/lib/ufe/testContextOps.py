@@ -104,6 +104,7 @@ class ContextOpsTestCase(unittest.TestCase):
             'testMaterialMenuAddNewMaterial',
             'testAssignExistingMaterialBulk',
             'testAssignNewMaterialBulkMenu',
+            'testMaterialSectionLayout',
         ]:
             return
 
@@ -230,8 +231,9 @@ class ContextOpsTestCase(unittest.TestCase):
             self.assertNotIn('Assign Existing Material', contextItemStrings)
             self.assertIn('Unassign Material', contextItemStrings)
 
-        # Not supported in bulk (from MayaUsdContextOps).
         self.assertNotIn('Assign Material to Selection', contextItemStrings)
+
+        # Not supported in bulk (from MayaUsdContextOps).
         self.assertNotIn('USD Layer Editor', contextItemStrings)
         self.assertNotIn('Edit As Maya Data', contextItemStrings)
         self.assertNotIn('Duplicate As Maya Data', contextItemStrings)
@@ -1724,12 +1726,18 @@ class ContextOpsTestCase(unittest.TestCase):
                 prim = usdUtils.getPrimFromSceneItem(item)
                 self.assertFalse(prim.HasAPI(UsdShade.MaterialBindingAPI))
 
-        # The menu entry is shown first on a material when the selection can be assigned a material.
+        # The menu entry is shown in the material section of a material when the selection can be
+        # assigned a material.
         contextOps = ufe.ContextOps.contextOps(rootHier.children()[2])
         contextItems = contextOps.getItems([])
-        self.assertEqual(contextItems[0].item, 'Assign Material to Selection')
-        self.assertEqual(contextItems[0].label, 'Assign Material to Selection')
-        self.assertTrue(contextItems[1].separator)
+        # The items before 'Add New Prim' depend on the build options, so check from there.
+        contextItemIds = [c.item for c in contextItems]
+        sectionItems = contextItems[contextItemIds.index('Add New Prim'):]
+        self.assertEqual(sectionItems[0].item, 'Add New Prim')
+        self.assertEqual(sectionItems[1].item, 'Reference')
+        self.assertTrue(sectionItems[2].separator)
+        self.assertEqual(sectionItems[3].item, 'Assign Material to Selection')
+        self.assertEqual(sectionItems[3].label, 'Assign Material to Selection')
 
         # Not shown on a prim that is not a material.
         capsuleContextOps = ufe.ContextOps.contextOps(capsuleItem)
@@ -2340,6 +2348,33 @@ class ContextOpsTestCase(unittest.TestCase):
                 _menuEntries(bulkContextOps, itemPath),
                 _menuEntries(singleContextOps, itemPath),
                 'Bulk ContextOps menu mismatch for renderer {0}'.format(renderer))
+
+        ufe.GlobalSelection.get().clear()
+
+    @unittest.skipUnless(ufeUtils.ufeFeatureSetVersion() >= 4, 'Test only available in UFE v4 or greater')
+    def testMaterialSectionLayout(self):
+        """The material items are grouped in one section after a separator."""
+        proxyPathSegment = self._loadMaterialTestScene('materialAssignment')
+
+        # Single item: ... Add New Prim, USD Reference, separator, material items.
+        contextOps = self._createContextOpsForUsdPrim(proxyPathSegment, '/CubeWithMaterial')
+        items = contextOps.getItems([])
+        ids = [c.item for c in items]
+        addNewPrimIndex = ids.index('Add New Prim')
+        self.assertEqual(ids[addNewPrimIndex + 1], 'Reference')
+        self.assertTrue(items[addNewPrimIndex + 2].separator)
+        self.assertEqual(ids[addNewPrimIndex + 3], 'Assign New Material')
+
+        # Bulk: ... Unmark as Instanceable, separator, material items.
+        ufe.GlobalSelection.get().clear()
+        for primPath in ['/CubeWithMaterial', '/CubeWithoutMaterial']:
+            ufe.GlobalSelection.get().append(ufe.Hierarchy.createItem(
+                ufe.Path([proxyPathSegment, usdUtils.createUfePathSegment(primPath)])))
+        bulkItems = ufe.ContextOps.contextOps(ufe.GlobalSelection.get().front()).getItems([])
+        bulkIds = [c.item for c in bulkItems]
+        firstMaterialIndex = bulkIds.index('Assign New Material')
+        self.assertTrue(bulkItems[firstMaterialIndex - 1].separator)
+        self.assertEqual(bulkIds[firstMaterialIndex - 2], 'Unmark as Instanceable')
 
         ufe.GlobalSelection.get().clear()
 
