@@ -18,6 +18,7 @@
 #include <mayaUsd/ufe/Utils.h>
 #include <mayaUsd/undo/MayaUsdUndoBlock.h>
 #include <mayaUsd/utils/query.h>
+#include <mayaUsdUI/ui/keyEventUtils.h>
 #include <mayaUsdUI/ui/undoChunkUtils.h>
 #include <usdLayerEditor/lib/abstractLayerEditorWindow.h>
 #include <usdLayerEditor/lib/layerLocking.h>
@@ -402,6 +403,7 @@ void buildWidgetIntoCurrentParent(const PXR_NS::UsdPrim& prim, const PXR_NS::Sdf
     // A brand new widget has no stage of its own yet.
     g_widgetStage = PXR_NS::UsdStageWeakPtr();
     g_compositionEditorWidget = new Adsk::UsdDebug::CompositionEditorWidget(nullptr);
+    MayaUsdUI::keepEnterKeyInWidget(*g_compositionEditorWidget);
     setPrim(prim);
     MQtUtil::addWidgetToMayaLayout(g_compositionEditorWidget.data(), mayaParent);
 

@@ -16,7 +16,9 @@
 
 #include "renderSetupTestUtils.h"
 
+#include <mayaUsd/nodes/proxyShapeBase.h>
 #include <mayaUsd/ufe/Utils.h>
+#include <mayaUsd/utils/mayaNodeTypeObserver.h>
 #include <mayaUsdUI/ui/renderSetupWindowCmd.h>
 
 #include <pxr/usd/sdf/path.h>
@@ -59,6 +61,21 @@ Ufe::Path primPath(const UsdStageRefPtr& stage, const char* primName)
 }
 
 Ufe::Path perspPath() { return Ufe::PathString::path("|persp"); }
+
+// Counts the proxy shape notifications the Render Setup window refreshes on.
+class ProxyShapeCounter : public MayaUsd::MayaNodeTypeObserver::Listener
+{
+public:
+    ProxyShapeCounter() { MayaUsdProxyShapeBase::getProxyShapesObserver().addTypeListener(*this); }
+    ~ProxyShapeCounter()
+    {
+        MayaUsdProxyShapeBase::getProxyShapesObserver().removeTypeListener(*this);
+    }
+
+    void processNodeAdded(MObject& /*node*/) override { ++added; }
+
+    int added { 0 };
+};
 
 } // namespace
 
@@ -150,4 +167,19 @@ TEST_F(RenderSetupWindowCmdTest, FirstStageInSelectionWins)
     const Ufe::Selection bThenA = selectionOf({ primOnB, primOnA });
     ASSERT_EQ(bThenA.size(), 2u);
     EXPECT_EQ(MayaUsd::RenderSetupWindowCmd::selectedStage(bThenA), stageB);
+}
+
+// Undoing a delete sends no stage notice, so the window relies on the node being reported added.
+TEST_F(RenderSetupWindowCmdTest, UndoneProxyShapeDeleteIsReportedAddedWithItsStage)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage("restoredShape");
+    ASSERT_TRUE(stage);
+    ProxyShapeCounter counter;
+
+    MGlobal::executeCommand("delete restoredShape", false, true);
+    EXPECT_EQ(MayaUsd::ufe::getAllStages().count(stage), 0u);
+
+    RenderSetupTest::undo();
+    EXPECT_EQ(counter.added, 1);
+    EXPECT_EQ(MayaUsd::ufe::getAllStages().count(stage), 1u);
 }
