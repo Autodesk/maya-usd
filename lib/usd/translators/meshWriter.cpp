@@ -68,6 +68,19 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+namespace {
+
+// An upstream walk can enter a blendshape through plugs other than its geometry output, such
+// as weight[x] when a weight is driven by or drives other nodes of the walked graph. Only
+// outputGeometry[x] carries the index of the geometry that is deformed.
+bool isBlendShapeOutputGeometryPlug(const MPlug& plug)
+{
+    return plug.isElement()
+        && plug.attribute() == MFnDependencyNode(plug.node()).attribute("outputGeometry");
+}
+
+} // namespace
+
 MObject mayaFindOrigMeshFromBlendShapeTarget(const MObject& mesh, MObjectArray* intermediates)
 {
     TF_VERIFY(mesh.hasFn(MFn::kMesh));
@@ -105,7 +118,9 @@ MObject mayaFindOrigMeshFromBlendShapeTarget(const MObject& mesh, MObjectArray* 
             MObject curBlendShape = itDg.currentItem();
             TF_VERIFY(curBlendShape.hasFn(MFn::kBlendShape));
             MPlug outputGeomPlug = itDg.thisPlug();
-            TF_VERIFY(outputGeomPlug.isElement() == true);
+            if (!isBlendShapeOutputGeometryPlug(outputGeomPlug)) {
+                continue;
+            }
             unsigned int outputGeomPlugIdx = outputGeomPlug.logicalIndex();
 
             // NOTE: (yliangsiew) Because we can have multiple output
@@ -125,7 +140,9 @@ MObject mayaFindOrigMeshFromBlendShapeTarget(const MObject& mesh, MObjectArray* 
             MObject curBlendShape = itDg.currentItem();
             TF_VERIFY(curBlendShape.hasFn(MFn::kBlendShape));
             MPlug outputGeomPlug = itDg.thisPlug();
-            TF_VERIFY(outputGeomPlug.isElement() == true);
+            if (!isBlendShapeOutputGeometryPlug(outputGeomPlug)) {
+                continue;
+            }
 
             // Find the corresponding "inputGeometry" plug:
             MFnDependencyNode blendShapeNode(curBlendShape);
@@ -551,13 +568,15 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
         for (; !itDg.isDone(); itDg.next()) {
             MObject curNode = itDg.thisNode();
             if (!curNode.hasFn(MFn::kBlendShape)) {
-                itDg.next();
+                continue;
+            }
+            // NOTE: The walk also re-enters the blendshape through weight[x] when one weight
+            // drives another weight of the same deformer (combination shapes).
+            MPlug curPlug = itDg.thisPlug();
+            if (!isBlendShapeOutputGeometryPlug(curPlug)) {
                 continue;
             }
             upstreamBlendShape = curNode;
-            MPlug curPlug = itDg.thisPlug(); // NOTE: (yliangsiew) This _should_ be the
-                                             // outputGeometry[x] plug that it's connected to.
-            TF_VERIFY(curPlug.isElement());
             idxGeo = curPlug.logicalIndex();
             break;
         }
