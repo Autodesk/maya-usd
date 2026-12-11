@@ -437,6 +437,70 @@ class testUsdExportLightAttrSplines(unittest.TestCase):
         self._ValidateUsdAreaLight()
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 24, 11), 'Splines are only supported in USD 0.24.11 and later')
+    def testExportDrivenLightAttrs(self):
+        """
+        Tests that light attributes driven by something other than a keyed curve, here an
+        expression, keep their animation as time samples, while keyed attributes stay splines.
+        """
+        cmds.file(new=True, force=True)
+        pointLight = cmds.pointLight(name='drivenPointLight')
+        cmds.expression(string='%s.intensity = frame * 0.5;' % pointLight)
+        cmds.setKeyframe('%s.lightRadius' % pointLight, time=self.START_TIMECODE, value=0)
+        cmds.setKeyframe('%s.lightRadius' % pointLight, time=self.END_TIMECODE, value=2)
+
+        spotLight = cmds.spotLight(name='drivenSpotLight')
+        cmds.expression(string='%s.coneAngle = 30 + frame * 5;' % spotLight)
+        cmds.setAttr('%s.penumbraAngle' % spotLight, 10)
+        cmds.setKeyframe('%s.dropoff' % spotLight, time=self.START_TIMECODE, value=2)
+        cmds.setKeyframe('%s.dropoff' % spotLight, time=self.END_TIMECODE, value=6)
+
+        directionalLight = cmds.directionalLight(name='drivenDirectionalLight')
+        cmds.expression(string='%s.lightAngle = frame;' % directionalLight)
+
+        path = os.path.abspath('testUsdExportDrivenLightAttrs.usda')
+        cmds.usdExport(mergeTransformAndShape=True,
+            file=path,
+            shadingMode='none',
+            frameRange=(self.START_TIMECODE, self.END_TIMECODE),
+            animationType='curves')
+        stage = Usd.Stage.Open(path)
+
+        def primOf(shape):
+            return stage.GetPrimAtPath('/' + cmds.listRelatives(shape, parent=True)[0])
+
+        def assertSampled(attr):
+            self.assertFalse(attr.HasSpline(), attr.GetPath())
+            self.assertEqual(len(attr.GetTimeSamples()), 5, attr.GetPath())
+
+        def assertSpline(attr):
+            self.assertTrue(attr.HasSpline(), attr.GetPath())
+            self.assertEqual(len(attr.GetTimeSamples()), 0, attr.GetPath())
+
+        pointUsd = UsdLux.SphereLight(primOf(pointLight))
+        spotUsd = UsdLux.SphereLight(primOf(spotLight))
+        spotShaping = UsdLux.ShapingAPI(spotUsd.GetPrim())
+        directionalUsd = UsdLux.DistantLight(primOf(directionalLight))
+
+        assertSampled(pointUsd.GetIntensityAttr())
+        assertSpline(pointUsd.GetRadiusAttr())
+        assertSampled(spotShaping.GetShapingConeAngleAttr())
+        assertSampled(spotShaping.GetShapingConeSoftnessAttr())
+        assertSpline(spotShaping.GetShapingFocusAttr())
+        assertSampled(directionalUsd.GetAngleAttr())
+
+        # The samples match the Maya values at every frame.
+        for frame in range(int(self.START_TIMECODE), int(self.END_TIMECODE) + 1):
+            cmds.currentTime(frame)
+            self.assertTrue(Gf.IsClose(pointUsd.GetIntensityAttr().Get(frame),
+                cmds.getAttr('%s.intensity' % pointLight), self.EPSILON))
+            cutoff = cmds.getAttr('%s.coneAngle' % spotLight) * 0.5 \
+                + cmds.getAttr('%s.penumbraAngle' % spotLight)
+            self.assertTrue(Gf.IsClose(spotShaping.GetShapingConeAngleAttr().Get(frame),
+                cutoff, self.EPSILON))
+            self.assertTrue(Gf.IsClose(directionalUsd.GetAngleAttr().Get(frame),
+                cmds.getAttr('%s.lightAngle' % directionalLight), self.EPSILON))
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 24, 11), 'Splines are only supported in USD 0.24.11 and later')
     def testImportLightsAttrSplines(self):
         """
         Tests that USD lights with spline animation import back to Maya
