@@ -204,11 +204,11 @@ static void doInsertion(
     // TODO: the replication of extra information is missing here.
     //       In MayaUsd, MayaUsd::ufe::ReplicateExtrasToUSD duplicates
     //       the Maya display layer information. UsdUfe exposes it through
-    //       the DCC duplicateExtras() function, see UsdUndoDuplicateInPlaceCommand
+    //       the DCC duplicateExtras() function, see UsdUndoDuplicateCommand
     //       for an example of how it is used.
 
     // Note: the USD duplication code below is similar to the one in
-    //       UsdUndoDuplicateInPlaceCommand, except it targets an arbitrary
+    //       UsdUndoDuplicateCommand, except it targets an arbitrary
     //       destination location. This is why the duplicate command
     //       could not be used directly as a sub-command.
 

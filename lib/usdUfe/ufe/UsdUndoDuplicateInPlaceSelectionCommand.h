@@ -19,7 +19,7 @@
 #include <usdUfe/base/api.h>
 #include <usdUfe/ufe/UfeVersionCompat.h>
 #include <usdUfe/ufe/UsdSceneItem.h>
-#include <usdUfe/ufe/UsdUndoDuplicateInPlaceCommand.h>
+#include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
 #include <usdUfe/undo/UsdUndoableItem.h>
 
 #include <ufe/path.h>
@@ -34,7 +34,7 @@ namespace USDUFE_NS_DEF {
 
 //! \brief UsdUndoDuplicateInPlaceSelectionCommand
 //!
-//! \details Duplicates each item of the selection in place, see UsdUndoDuplicateInPlaceCommand,
+//! \details Duplicates each item of the selection in place, see UsdUndoDuplicateCommand,
 //!          then fixes up the relationships and connections between the duplicates.
 class USDUFE_PUBLIC UsdUndoDuplicateInPlaceSelectionCommand : public Ufe::SelectionUndoableCommand
 {
@@ -65,7 +65,7 @@ private:
     // Transient list of items to duplicate. Needed by execute.
     std::vector<UsdSceneItem::Ptr> _sourceItems;
 
-    using CommandMap = std::unordered_map<Ufe::Path, UsdUndoDuplicateInPlaceCommand::Ptr>;
+    using CommandMap = std::unordered_map<Ufe::Path, UsdUndoDuplicateCommand::Ptr>;
     CommandMap _perItemCommands;
 
     // Fixup data:

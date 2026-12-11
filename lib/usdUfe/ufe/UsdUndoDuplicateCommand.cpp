@@ -33,6 +33,7 @@
 #include <pxr/usd/usd/stage.h>
 
 #include <memory>
+#include <optional>
 
 namespace USDUFE_NS_DEF {
 
@@ -84,12 +85,32 @@ UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(
     _usdDstPath = dstParentItem->prim().GetPath().AppendChild(TfToken(newName));
 }
 
+UsdUndoDuplicateCommand::UsdUndoDuplicateCommand(const UsdSceneItem::Ptr& srcItem)
+    : _ufeDstPath(srcItem->path().pop())
+    , _ufeSrcPath(srcItem->path())
+    , _dstStage(srcItem->prim().GetStage())
+    , _srcStage(srcItem->prim().GetStage())
+    , _inPlace(true)
+{
+    // The parent prim is used, not the parent item: the parent of a root prim is
+    // the DCC item holding the stage, not a USD item.
+    auto parentPrim = srcItem->prim().GetParent();
+    auto newName = uniqueChildName(parentPrim, srcItem->prim().GetName());
+    _usdDstPath = parentPrim.GetPath().AppendChild(TfToken(newName));
+}
+
 UsdUndoDuplicateCommand::Ptr UsdUndoDuplicateCommand::create(
     const UsdSceneItem::Ptr& srcItem,
     const UsdSceneItem::Ptr& dstParentItem)
 {
     return std::make_shared<UsdUndoDuplicateCommand>(srcItem, dstParentItem);
 }
+
+UsdUndoDuplicateCommand::Ptr UsdUndoDuplicateCommand::create(const UsdSceneItem::Ptr& srcItem)
+{
+    return std::make_shared<UsdUndoDuplicateCommand>(srcItem);
+}
+
 UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 {
     Ufe::Path ufeSrcPath;
@@ -108,6 +129,12 @@ UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 
 void UsdUndoDuplicateCommand::execute()
 {
+    // Only the in place duplicate tells the notifications it is adding a prim, as the
+    // Maya duplicate command did, so that undoing a paste still cleans up the selection.
+    std::optional<InAddOrDeleteOperation> ad;
+    if (_inPlace)
+        ad.emplace();
+
     UsdUndoBlock undoBlock(&_undoableItem);
 
     UsdPrim prim = ufePathToPrim(_ufeSrcPath, _srcStage);
@@ -193,10 +220,27 @@ void UsdUndoDuplicateCommand::execute()
     notifGuard.reset();
     if (!_ufeDstPath.getSegments().empty())
         sendObjectAddNotification(duplicatedItem());
+
+    if (_inPlace)
+        duplicateExtras(_ufeSrcPath, duplicatedItem()->path());
 }
 
-void UsdUndoDuplicateCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateCommand::undo()
+{
+    std::optional<InAddOrDeleteOperation> ad;
+    if (_inPlace)
+        ad.emplace();
 
-void UsdUndoDuplicateCommand::redo() { _undoableItem.redo(); }
+    _undoableItem.undo();
+}
+
+void UsdUndoDuplicateCommand::redo()
+{
+    std::optional<InAddOrDeleteOperation> ad;
+    if (_inPlace)
+        ad.emplace();
+
+    _undoableItem.redo();
+}
 
 } // namespace USDUFE_NS_DEF

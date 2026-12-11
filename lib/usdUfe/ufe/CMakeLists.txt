@@ -36,7 +36,6 @@ target_sources(${PROJECT_NAME}
         UsdUndoDeleteCommand.cpp
         UsdUndoDuplicateCommand.cpp
         UsdUndoDuplicateSelectionCommand.cpp
-        UsdUndoDuplicateInPlaceCommand.cpp
         UsdUndoInsertChildCommand.cpp
         UsdUndoLongDurationCommand.cpp
         UsdUndoMaterialCommands.cpp
@@ -240,7 +239,6 @@ set(HEADERS
     UsdUndoDeleteCommand.h
     UsdUndoDuplicateCommand.h
     UsdUndoDuplicateSelectionCommand.h
-    UsdUndoDuplicateInPlaceCommand.h
     UsdUndoInsertChildCommand.h
     UsdUndoLongDurationCommand.h
     UsdUndoMaterialCommands.h
