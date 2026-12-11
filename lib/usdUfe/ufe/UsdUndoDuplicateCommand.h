@@ -42,10 +42,6 @@ public:
         const UsdSceneItem::Ptr& srcItem,
         const UsdSceneItem::Ptr& dstParentItem);
 
-    //! Duplicate in place: the duplicate is a sibling of the source, and the DCC
-    //! specific data that is not stored in USD is copied to it, see duplicateExtras().
-    UsdUndoDuplicateCommand(const UsdSceneItem::Ptr& srcItem);
-
     // Delete the copy/move constructors assignment operators.
     UsdUndoDuplicateCommand(const UsdUndoDuplicateCommand&) = delete;
     UsdUndoDuplicateCommand& operator=(const UsdUndoDuplicateCommand&) = delete;
@@ -54,9 +50,6 @@ public:
 
     //! Create a UsdUndoDuplicateCommand from a SceneItem and its parent destination.
     static Ptr create(const UsdSceneItem::Ptr& srcItem, const UsdSceneItem::Ptr& dstParentItem);
-
-    //! Create a UsdUndoDuplicateCommand duplicating a SceneItem in place.
-    static Ptr create(const UsdSceneItem::Ptr& srcItem);
 
     UsdSceneItem::Ptr duplicatedItem() const;
     UFE_V4(Ufe::SceneItem::Ptr sceneItem() const override { return duplicatedItem(); })
@@ -74,7 +67,6 @@ private:
     PXR_NS::SdfPath         _usdDstPath;
     PXR_NS::UsdStageWeakPtr _dstStage;
     PXR_NS::UsdStageWeakPtr _srcStage;
-    bool                    _inPlace = false;
 }; // UsdUndoDuplicateCommand
 
 } // namespace USDUFE_NS_DEF

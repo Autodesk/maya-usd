@@ -87,7 +87,8 @@ void UsdUndoDuplicateInPlaceSelectionCommand::execute()
         // Need to create and execute. If we create all before executing any, then the collision
         // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
         // bob3 and a bob4.
-        auto duplicateCmd = UsdUndoDuplicateCommand::create(usdItem);
+        auto duplicateCmd = UsdUndoDuplicateCommand::create(
+            usdItem, UsdSceneItem::create(usdItem->path().pop(), usdItem->prim().GetParent()));
         duplicateCmd->execute();
 
         // Currently unordered_map since we need to streamline the targetItem override.
