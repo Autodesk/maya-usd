@@ -171,11 +171,18 @@ void HdVP2SceneIndexProducer::Initialize(
         _exclusionPruning = HdsiPrefixPathPruningSceneIndex::New(_subtreeScoping, nullptr);
         _rootOverrides = UsdImagingRootOverridesSceneIndex::New(_exclusionPruning);
 
+        // What the render pass prunes, and the native instances it hides, for
+        // the same reason as the exclusions: here a native instance is still a
+        // prim at its own path, which a pass can name. See _renderPassFilter
+        // for the rest.
+        _renderPassPruning = HdVP2RenderPassSceneIndex::New(_rootOverrides);
+        _renderPassPruning->SetFiltersBeforeInstancing(true);
+
         // Also on stage paths, ahead of instancing, so that what it tags travels with the prim
         // through native and point instancing. After the scope and the exclusions, so it sees
         // only what is in scope. See the restoring scene index after the implicit surface
         // conversion further down.
-        _doubleSidedTagging = HdVP2DoubleSidedTaggingSceneIndex::New(_rootOverrides);
+        _doubleSidedTagging = HdVP2DoubleSidedTaggingSceneIndex::New(_renderPassPruning);
 
         // UsdImagingDelegate honored a material:binding on a prim that does not apply
         // MaterialBindingAPI; UsdImagingStageSceneIndex does not. This restores what it would
@@ -215,7 +222,16 @@ void HdVP2SceneIndexProducer::Initialize(
     // so they are inserted by hand, in the order Storm registers them:
     // HdSt_MaterialBindingResolvingSceneIndexPlugin at insertion phase 0 and
     // HdSt_UnboundMaterialPruningSceneIndexPlugin at phase 900.
-    HdSceneIndexBaseRefPtr materials = sceneIndices.finalSceneIndex;
+    // The render pass filter comes first: on stage paths, which is what the
+    // expressions of the collections of a render pass are written on, and ahead
+    // of the material scene indices, which have to see the bindings it removes
+    // for the matte collection. It applies every collection but prune, which
+    // _renderPassPruning applies ahead of instancing along with what the
+    // visibility collections hide of native instances, and filters nothing
+    // until SetRenderPassCollections.
+    _renderPassFilter = HdVP2RenderPassSceneIndex::New(sceneIndices.finalSceneIndex);
+
+    HdSceneIndexBaseRefPtr materials = _renderPassFilter;
 
     if (_IsUnboundMaterialPruningEnabled()) {
         // The material binding purposes VP2 renders, in priority order: the
@@ -489,6 +505,37 @@ void HdVP2SceneIndexProducer::SetExcludedPaths(const SdfPathVector& excludedPath
     // Once the restored prims have been flushed through, so the pruning has seen the materials.
     if (!restoredRoots.empty()) {
         _ResyncPrunedMaterials(restoredRoots);
+    }
+}
+
+void HdVP2SceneIndexProducer::SetRenderPassCollections(
+    const HdVP2RenderPassCollections& collections)
+{
+    // It removes prims for any of its collections: pruned ones, and native
+    // instances that are not in the visibility collections.
+    const bool wasPruning = _renderPassPruning->GetCollections().active;
+
+    // Pruning, and removing the native instances that are not visible, is done
+    // ahead of instancing, and the rest after it, by two filters that are each
+    // given their part of the pass.
+    HdVP2RenderPassCollections pruning = collections;
+    pruning.matte = SdfPathExpression();
+
+    HdVP2RenderPassCollections others = collections;
+    others.prune = SdfPathExpression();
+
+    // The filter ahead of instancing sends the added and removed notices
+    // itself, so batch them as SetExcludedPaths does.
+    _noticeBatchingSceneIndex->SetBatchingEnabled(true);
+    _renderPassPruning->SetCollections(pruning);
+    _noticeBatchingSceneIndex->SetBatchingEnabled(false);
+
+    _renderPassFilter->SetCollections(others);
+
+    // Prims the filter no longer prunes are added back, materials included,
+    // which the unbound material pruning can leave pruned, as for exclusions.
+    if (wasPruning && _bindingsDirtying) {
+        _ResyncPrunedMaterials({ SdfPath::AbsoluteRootPath() });
     }
 }
 
@@ -858,7 +905,9 @@ HdVP2SceneIndexProducer::_InstanceIds(const SdfPath& instancer, const SdfPath& p
     \return No ids for a selection without instancing, or one whose instances
             are all hidden.
 */
-VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema& selection)
+VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(
+    const HdSelectionSchema& selection,
+    const SdfPath&           selectedPath)
 {
     const HdInstanceIndicesVectorSchema levels = selection.GetNestedInstanceIndices();
     if (levels.GetNumElements() == 0) {
@@ -896,16 +945,39 @@ VtIntArray HdVP2SceneIndexProducer::_SelectedInstanceIds(const HdSelectionSchema
         const VtIntArray selectedPositions = indicesSource->GetTypedValue(0.0f);
         const std::unordered_map<int, int>& drawIdByInstanceIndex
             = _InstanceIds(instancer, prototypes[prototype]);
-        const int  idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
+        const int idsPerOuterInstance = static_cast<int>(drawIdByInstanceIndex.size());
+
+        // The instance indices selected: position -> instance index (unmasked).
+        VtIntArray selectedInstanceIndices;
+
+        // An instancer of native instances says where its instances are, and
+        // that is where the selected ones are looked for: once an instance
+        // prim has been removed, as by an exclusion or by a render pass, the
+        // positions the selection gives for the instances that are left are
+        // still the ones they had, whereas the instancer has renumbered them.
+        if (const HdPathArrayDataSourceHandle locationsSource = topology.GetInstanceLocations()) {
+            const VtArray<SdfPath> locations = locationsSource->GetTypedValue(0.0f);
+            for (size_t i = 0; i < locations.size(); ++i) {
+                // The instance, a prim above it, or a prim inside it is selected.
+                if (locations[i].HasPrefix(selectedPath) || selectedPath.HasPrefix(locations[i])) {
+                    selectedInstanceIndices.push_back(static_cast<int>(i));
+                }
+            }
+        }
+        if (selectedInstanceIndices.empty()) {
+            for (const int position : selectedPositions) {
+                if (position >= 0
+                    && static_cast<size_t>(position) < unmaskedInstanceIndices.size()) {
+                    selectedInstanceIndices.push_back(unmaskedInstanceIndices[position]);
+                }
+            }
+        }
+
         VtIntArray nested;
         for (const int outer : ids) {
-            for (const int position : selectedPositions) {
-                if (position < 0
-                    || static_cast<size_t>(position) >= unmaskedInstanceIndices.size()) {
-                    continue;
-                }
-                // position -> instance index (unmasked) -> draw id (masked, hidden dropped)
-                const auto entry = drawIdByInstanceIndex.find(unmaskedInstanceIndices[position]);
+            for (const int instanceIndex : selectedInstanceIndices) {
+                // instance index (unmasked) -> draw id (masked, hidden dropped)
+                const auto entry = drawIdByInstanceIndex.find(instanceIndex);
                 if (entry != drawIdByInstanceIndex.end()) {
                     nested.push_back(outer * idsPerOuterInstance + entry->second);
                 }
@@ -1030,7 +1102,8 @@ void HdVP2SceneIndexProducer::PopulateSelection(
             const HdSelectionsSchema selections = HdSelectionsSchema::GetFromParent(
                 _selectionSceneIndex->GetPrim(chainPath).dataSource);
             for (size_t i = 0; i < selections.GetNumElements(); ++i) {
-                const VtIntArray instanceIds = _SelectedInstanceIds(selections.GetElement(i));
+                const VtIntArray instanceIds
+                    = _SelectedInstanceIds(selections.GetElement(i), usdPath);
                 // An empty array would select every instance.
                 if (!instanceIds.empty()) {
                     result->AddInstance(HdSelection::HighlightModeSelect, indexPath, instanceIds);

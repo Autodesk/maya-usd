@@ -26,7 +26,14 @@ if (MAYA_APP_VERSION VERSION_GREATER 2022)
         testVP2RenderDelegateSelection.py
         testVP2RenderDelegateUsdSkel.py
         testVP2RenderDelegateMarqueeSelection.py
+        testVP2RenderDelegateRenderPass.py
     )
+    # What only Render Setup can do with the render pass a stage previews.
+    if (AdskUsdRenderSetup_FOUND)
+        list(APPEND TEST_SCRIPT_FILES_LAMBERT
+            testVP2RenderDelegateRenderPassRenderSetup.py
+        )
+    endif()
 endif()
 
 if (MAYA_APP_VERSION VERSION_GREATER 2024)
@@ -173,6 +180,64 @@ endforeach()
 # -----------------------------------------------------------------------------
 # C++ unit tests
 # -----------------------------------------------------------------------------
+if(IS_WINDOWS)
+    # The render pass filter is used by both USD producers, so its test does
+    # not depend on the scene index build.
+    add_executable(testRenderPassSceneIndex)
+
+    target_sources(testRenderPassSceneIndex
+        PRIVATE
+        main.cpp
+        testRenderPassSceneIndex.cpp
+        # Compiled in rather than linked from mayaUsd, so the classes need no export.
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/debugCodes.cpp
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/renderPassResolver.cpp
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/renderPassSceneIndex.cpp
+    )
+
+    mayaUsd_compile_config(testRenderPassSceneIndex)
+
+    target_include_directories(testRenderPassSceneIndex
+        SYSTEM PRIVATE
+        ${PXR_INCLUDE_DIRS}
+    )
+    target_include_directories(testRenderPassSceneIndex
+        PRIVATE
+        ${CMAKE_SOURCE_DIR}/lib
+    )
+
+    target_compile_definitions(testRenderPassSceneIndex
+        PRIVATE
+        $<$<STREQUAL:${CMAKE_BUILD_TYPE},Debug>:TBB_USE_DEBUG>
+        # Needed by Pixar's wrap_python.hpp
+        $<$<STREQUAL:${CMAKE_BUILD_TYPE},Debug>:BOOST_DEBUG_PYTHON>
+        $<$<STREQUAL:${CMAKE_BUILD_TYPE},Debug>:BOOST_LINKING_PYTHON>
+    )
+
+    target_link_libraries(testRenderPassSceneIndex
+        PRIVATE
+        GTest::GTest
+        gf
+        hd
+        sdf
+        tf
+        usd
+        usdGeom
+        usdImaging
+        usdRender
+        vt
+    )
+
+    mayaUsd_add_test(testRenderPassSceneIndex
+        COMMAND $<TARGET_FILE:testRenderPassSceneIndex>
+        ENV
+        "LD_LIBRARY_PATH=${ADDITIONAL_LD_LIBRARY_PATH}"
+        "MAYA_LOCATION=${MAYA_LOCATION}"
+    )
+
+    set_property(TEST testRenderPassSceneIndex APPEND PROPERTY LABELS vp2RenderDelegate)
+endif()
+
 if(IS_WINDOWS AND CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
     add_executable(testSubtreeScopingSceneIndex)
 
@@ -235,9 +300,11 @@ if(IS_WINDOWS AND CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
         main.cpp
         testSceneIndexProducer.cpp
         # Compiled in rather than linked from mayaUsd, so the classes need no export.
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/debugCodes.cpp
         ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndexProducer.cpp
-        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/fallbackExtentSceneIndex.cpp
         ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/implicitDoubleSidedSceneIndex.cpp
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/renderPassSceneIndex.cpp
+        ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/fallbackExtentSceneIndex.cpp
         ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/legacyMaterialBindingsSceneIndex.cpp
         ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/polygonalNormalsSceneIndex.cpp
         ${CMAKE_SOURCE_DIR}/lib/mayaUsd/render/vp2RenderDelegate/sceneIndex/subtreeScopingSceneIndex.cpp

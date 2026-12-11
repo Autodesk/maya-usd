@@ -721,6 +721,33 @@ void MayaUsdRPrim::_UpdatePrimvarSourcesGeneric(
     }
 }
 
+bool MayaUsdRPrim::_HasPrimvar(
+    HdSceneDelegate* sceneDelegate,
+    HdRprim&         refThis,
+    const TfToken&   name)
+{
+    const auto isNamed = [&name](const HdPrimvarDescriptor& pv) { return pv.name == name; };
+
+    for (size_t i = 0; i < HdInterpolationCount; i++) {
+        const HdPrimvarDescriptorVector primvars
+            = refThis.GetPrimvarDescriptors(sceneDelegate, static_cast<HdInterpolation>(i));
+        if (std::any_of(primvars.begin(), primvars.end(), isNamed)) {
+            return true;
+        }
+    }
+
+    const SdfPath& instancerId = refThis.GetInstancerId();
+    if (!instancerId.IsEmpty()) {
+        const HdPrimvarDescriptorVector primvars
+            = sceneDelegate->GetPrimvarDescriptors(instancerId, HdInterpolationInstance);
+        if (std::any_of(primvars.begin(), primvars.end(), isNamed)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void MayaUsdRPrim::_UpdateComputedPrimvarSourcesGeneric(
     HdSceneDelegate*       sceneDelegate,
     const TfTokenVector&   requiredPrimvars,
