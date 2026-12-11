@@ -1,0 +1,93 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<!--
+  Pixel stage of the Gaussian splat item. A fragment is kept when it is inside the splat ellipse
+  and the opacity times the Gaussian falloff exp(-d^2 / 2) is above a noise value. Kept fragments
+  are opaque, so the draw needs no sorting and no blending.
+
+  The color is an input of the graph: a varying color for SplatFallbackCPVShader, a constant for
+  SplatFallbackShader. The rest are varyings of the GaussianSplatGeometry stage, matched by semantic:
+    color                 rgb = splat color
+    splatGaussianPosition position of the pixel in the 2D Gaussian of the splat, in standard
+                          deviations along the two axes of the projected ellipse (the squared
+                          Mahalanobis distance is its squared length)
+    splatOpacity          opacity of the splat
+  The splat number is gl_PrimitiveID, written by the geometry stage.
+
+  The noise is hashed from the screen pixel, the splat number and the depth of the splat
+-->
+<fragment uiName="SplatPixel" name="SplatPixel" type="plumbing" class="ShadeFragment" version="1.0" feature_level="0">
+  <description><![CDATA[Stochastic opaque pixel stage of a Gaussian splat]]></description>
+  <properties>
+    <float4 name="color" />
+    <float2 name="splatGaussianPosition" semantic="splatGaussianPosition" flags="varyingInputParam" />
+    <float name="splatOpacity" semantic="splatOpacity" flags="varyingInputParam" />
+    <undefined name="GPUStage" semantic="GPUStage" />
+  </properties>
+  <values>
+    <float4 name="color" value="0.0 0.0 0.0 1.0" />
+  </values>
+  <outputs>
+    <struct name="SplatPixel" struct_name="mayaSurfaceShaderOutput" />
+  </outputs>
+  <implementation>
+    <implementation render="OGSRenderer" language="GLSL" lang_version="3.0">
+      <function_name val="SplatPixel" />
+      <source><![CDATA[
+// PCG 4D hash (Jarzynski and Olano): every input is mixed into every output.
+uvec4 splatPcg4d(uvec4 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v ^= v >> 16u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return v;
+}
+
+mayaSurfaceShaderOutput SplatPixel(
+    vec4 color,
+    vec2 splatGaussianPosition,
+    float splatOpacity)
+{
+    // Beyond 3 sigma is outside the ellipse of the splat. The geometry stage limits the quad to
+    // the same 3 sigma.
+    float distance2 = dot(splatGaussianPosition, splatGaussianPosition);
+    if (distance2 > 9.0)
+        discard;
+
+    // Under 1/255 opacity considered invisible
+    // The Gaussian falloff is exp(-d^2 / 2) where d is the distance in standard deviations
+    float alpha = splatOpacity * exp(-0.5 * distance2);
+    if (alpha < 1.0 / 255.0)
+        discard;
+
+    // Noise hashed together from everything that identifies the fragment
+    uvec4 h = splatPcg4d(uvec4(gl_FragCoord.xyz, uint(gl_PrimitiveID)));
+    float noise = float(h.x >> 8) * (1.0 / 16777216.0);
+    if (alpha <= noise)
+        discard;
+
+    mayaSurfaceShaderOutput result;
+    result.outColor = color.rgb;
+    result.outTransparency = vec3(0.0);
+    result.outGlowColor = vec3(0.0, 0.0, 0.0);
+    result.outMatteOpacity = vec3(-1.0e+06, -1.0e+06, -1.0e+06);
+    return result;
+}
+]]></source>
+    </implementation>
+  </implementation>
+</fragment>
