@@ -38,9 +38,7 @@ public:
 
     //@{
     // Ufe::SceneItemOps overrides
-    Ufe::Duplicate duplicateItemCmd() override;
 #ifdef UFE_V4_FEATURES_AVAILABLE
-    Ufe::SceneItemResultUndoableCommand::Ptr duplicateItemCmdNoExecute() override;
     Ufe::SceneItemResultUndoableCommand::Ptr
     renameItemCmdNoExecute(const Ufe::PathComponent& newName) override;
 #endif

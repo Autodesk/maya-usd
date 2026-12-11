@@ -138,6 +138,7 @@ UsdUfe::IsComponentStageFn              gIsComponentStageFn = nullptr;
 UsdUfe::GetComponentMaterialScopeNameFn gGetComponentMaterialScopeNameFn = nullptr;
 UsdUfe::GetComponentMeshScopeNameFn     gGetComponentMeshScopeNameFn = nullptr;
 UsdUfe::SetComponentVariantSelectionFn  gSetComponentVariantSelectionFn = nullptr;
+UsdUfe::DuplicateExtrasFn               gDuplicateExtrasFn = nullptr;
 UsdUfe::DefaultMaterialScopeNameFn      gGetDefaultMaterialScopeNameFn = nullptr;
 UsdUfe::ExtractTRSFn                    gExtractTRSFn = nullptr;
 UsdUfe::RegisterStringFn                gRegisterStringFn = nullptr;
@@ -1986,6 +1987,15 @@ bool setComponentVariantSelection(
         return gSetComponentVariantSelectionFn(stage, variantSetName, variantSelection);
     }
     return false;
+}
+
+void setDuplicateExtrasFn(DuplicateExtrasFn fn) { gDuplicateExtrasFn = fn; }
+
+void duplicateExtras(const Ufe::Path& srcPath, const Ufe::Path& dstPath)
+{
+    if (gDuplicateExtrasFn) {
+        gDuplicateExtrasFn(srcPath, dstPath);
+    }
 }
 
 void validateComponentNamespaceOperation(

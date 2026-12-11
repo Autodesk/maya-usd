@@ -191,8 +191,11 @@ void UsdUndoDuplicateCommand::execute()
     // Now that the destination is complete, tell UFE about it, once. When there is no
     // destination path, this is a temporary stage that UFE does not know about.
     notifGuard.reset();
-    if (!_ufeDstPath.getSegments().empty())
-        sendObjectAddNotification(duplicatedItem());
+    if (!_ufeDstPath.getSegments().empty()) {
+        const auto dstItem = duplicatedItem();
+        sendObjectAddNotification(dstItem);
+        duplicateExtras(_ufeSrcPath, dstItem->path());
+    }
 }
 
 void UsdUndoDuplicateCommand::undo() { _undoableItem.undo(); }
