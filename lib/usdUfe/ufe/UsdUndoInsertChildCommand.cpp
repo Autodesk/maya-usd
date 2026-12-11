@@ -208,9 +208,9 @@ static void doInsertion(
     //       for an example of how it is used.
 
     // Note: the USD duplication code below is similar to the one in
-    //       UsdUndoDuplicateCommand, except it targets an arbitrary
-    //       destination location. This is why the duplicate command
-    //       could not be used directly as a sub-command.
+    //       UsdUndoDuplicateCommand, except it moves the prim: the
+    //       source specs are removed once copied. This is why the
+    //       duplicate command could not be used directly as a sub-command.
 
     // Make sure all necessary parents exist in the target layer, at least as over,
     // otherwise SdfCopySepc will fail.

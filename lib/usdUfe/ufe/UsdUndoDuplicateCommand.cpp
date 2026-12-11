@@ -188,8 +188,9 @@ void UsdUndoDuplicateCommand::execute()
             isFirst = false;
     }
 
-    // Now that the destination is complete, tell UFE about it, once. When there is no
-    // destination path, this is a temporary stage that UFE does not know about.
+    // Now that the destination is complete, tell UFE about it, once, and let the DCC copy its
+    // data that is not stored in USD. When there is no destination path, this is a temporary
+    // stage that UFE does not know about.
     notifGuard.reset();
     if (!_ufeDstPath.getSegments().empty()) {
         const auto dstItem = duplicatedItem();

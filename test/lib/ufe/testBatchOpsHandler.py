@@ -498,5 +498,37 @@ class BatchOpsHandlerTestCase(unittest.TestCase):
         self.assertEqual(len(child2Connections), 1)
         self.assertEqual(child2Connections[0].src.path, duplicateCmd.targetItem(compound2Child1.path()).path())
 
+    @unittest.skipUnless(os.getenv('UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET', 'FALSE') == 'TRUE', 'Test requires kDstParentPath option.')
+    def testDuplicateToTarget_targetItemOfDescendant(self):
+        '''Test that the duplicate of a descendant of a duplicated item can be retrieved.'''
+        testFile = testUtils.getTestScene('MaterialX', 'BatchOpsTestScene.usda')
+        shapeNode,shapeStage = mayaUtils.createProxyFromFile(testFile)
+
+        materialItem1 = ufeUtils.createUfeSceneItem(shapeNode, '/mtl/ss3SG')
+        materialItem2 = ufeUtils.createUfeSceneItem(shapeNode, '/mtl/ss4SG')
+        compound1 = ufe.Hierarchy.createItem(materialItem1.path() + 'MayaNG_ss3SG')
+        compound1Child = ufe.Hierarchy.createItem(compound1.path() + 'file3')
+        self.assertIsNotNone(compound1Child)
+
+        # Duplicate only the compound, its children are duplicated with it.
+        dstParentPathString = ufe.PathString.string(materialItem2.path())
+        duplicateCmd = ufe.BatchOpsHandler.duplicateSelectionCmd(
+            ufe.Selection(compound1), {ufe.BatchOpsHandler.kDstParentPath: dstParentPathString})
+        self.assertIsNotNone(duplicateCmd)
+        duplicateCmd.execute()
+
+        duplicatedCompound = duplicateCmd.targetItem(compound1.path())
+        self.assertIsNotNone(duplicatedCompound)
+        self.assertEqual(materialItem2.path(), duplicatedCompound.path().pop())
+
+        # The child was not in the selection, but was duplicated with its parent.
+        duplicatedChild = duplicateCmd.targetItem(compound1Child.path())
+        self.assertIsNotNone(duplicatedChild)
+        self.assertEqual(duplicatedCompound.path() + 'file3', duplicatedChild.path())
+        self.assertTrue(usdUtils.getPrimFromSceneItem(duplicatedChild).IsValid())
+
+        # An item that is neither duplicated nor a descendant of a duplicated item has no target.
+        self.assertIsNone(duplicateCmd.targetItem(materialItem1.path() + 'ss3'))
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

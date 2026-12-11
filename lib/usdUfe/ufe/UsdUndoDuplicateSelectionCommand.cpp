@@ -20,6 +20,10 @@
 #include <usdUfe/ufe/Utils.h>
 #include <usdUfe/undo/UsdUndoBlock.h>
 
+#include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/nodeGraph.h>
+
 #include <ufe/hierarchy.h>
 
 namespace USDUFE_NS_DEF {
@@ -27,12 +31,12 @@ namespace USDUFE_NS_DEF {
 // Ensure that UsdUndoDuplicateSelectionCommand is properly setup.
 USDUFE_VERIFY_CLASS_SETUP(Ufe::UndoableCommand, UsdUndoDuplicateSelectionCommand);
 
-UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
-    const Ufe::Selection&    selection,
-    const UsdSceneItem::Ptr& dstParentItem)
-    : _dstParentItem(dstParentItem)
+namespace {
+
+std::vector<UsdSceneItem::Ptr> getSourceItems(const Ufe::Selection& selection)
 {
-    _sourceItems.reserve(selection.size());
+    std::vector<UsdSceneItem::Ptr> sourceItems;
+    sourceItems.reserve(selection.size());
     for (auto&& item : selection) {
         if (selection.containsAncestor(item->path())) {
             // MAYA-125854: Skip the descendant, it will get duplicated with the ancestor.
@@ -42,8 +46,33 @@ UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
         if (!usdItem) {
             continue;
         }
-        _sourceItems.push_back(usdItem);
+        sourceItems.push_back(usdItem);
     }
+    return sourceItems;
+}
+
+bool shouldConnectExternalInputs(const Ufe::ValueDictionary& duplicateOptions)
+{
+    const auto itInputConnections = duplicateOptions.find("inputConnections");
+    return itInputConnections != duplicateOptions.end() && itInputConnections->second.get<bool>();
+}
+
+} // namespace
+
+UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
+    const Ufe::Selection&    selection,
+    const UsdSceneItem::Ptr& dstParentItem)
+    : _sourceItems(getSourceItems(selection))
+    , _dstParentItem(dstParentItem)
+{
+}
+
+UsdUndoDuplicateSelectionCommand::UsdUndoDuplicateSelectionCommand(
+    const Ufe::Selection&       selection,
+    const Ufe::ValueDictionary& duplicateOptions)
+    : _sourceItems(getSourceItems(selection))
+    , _copyExternalInputs(shouldConnectExternalInputs(duplicateOptions))
+{
 }
 
 UsdUndoDuplicateSelectionCommand::Ptr UsdUndoDuplicateSelectionCommand::create(
@@ -60,12 +89,34 @@ UsdUndoDuplicateSelectionCommand::Ptr UsdUndoDuplicateSelectionCommand::create(
     return retVal;
 }
 
+UsdUndoDuplicateSelectionCommand::Ptr UsdUndoDuplicateSelectionCommand::create(
+    const Ufe::Selection&       selection,
+    const Ufe::ValueDictionary& duplicateOptions)
+{
+    UsdUndoDuplicateSelectionCommand::Ptr retVal
+        = std::make_shared<UsdUndoDuplicateSelectionCommand>(selection, duplicateOptions);
+
+    if (retVal->_sourceItems.empty()) {
+        return {};
+    }
+
+    return retVal;
+}
+
 void UsdUndoDuplicateSelectionCommand::execute()
 {
     UsdUndoBlock undoBlock(&_undoableItem);
 
     for (auto&& usdItem : _sourceItems) {
-        auto duplicateCmd = UsdUndoDuplicateCommand::create(usdItem, _dstParentItem);
+        // In place, the parent prim is used, as the parent item of a root prim is not a USD item.
+        const auto dstParentItem = _dstParentItem
+            ? _dstParentItem
+            : UsdSceneItem::create(usdItem->path().pop(), usdItem->prim().GetParent());
+
+        // Need to create and execute. If we create all before executing any, then the collision
+        // resolution on names will merge bob1 and bob2 into a single bob3 instead of creating a
+        // bob3 and a bob4.
+        auto duplicateCmd = UsdUndoDuplicateCommand::create(usdItem, dstParentItem);
         duplicateCmd->execute();
 
         _duplicatedItemsMap.emplace(usdItem, downcast(duplicateCmd->duplicatedItem()));
@@ -100,47 +151,63 @@ void UsdUndoDuplicateSelectionCommand::execute()
             continue;
 
         for (const auto& duplicatePair : stageData.second) {
-            // Cleanup relationships and connections on the duplicate.
-
-            // Update the connections and the relationships only the first level, in fact,
-            // SdfCopySpec will remap to target objects beneath \p dstPath: attribute connections,
-            // relationship targets, inherit and specializes paths, and internal sub-root references
-            // that target an object beneath \p srcPath
             auto p = stage->GetPrimAtPath(duplicatePair.second);
 
+            // In place, the whole duplicated hierarchy is fixed up, since its descendants can
+            // reference other duplicated prims.
+            if (!_dstParentItem) {
+                for (const auto& descendant : PXR_NS::UsdPrimRange(p))
+                    fixupProperties(descendant, duplicatePair, stageData.second);
+                continue;
+            }
+
+            // Otherwise, update the connections and the relationships only the first level, in
+            // fact, SdfCopySpec will remap to target objects beneath \p dstPath: attribute
+            // connections, relationship targets, inherit and specializes paths, and internal
+            // sub-root references that target an object beneath \p srcPath
             if (PXR_NS::UsdShadeMaterial(p))
                 continue;
 
-            for (auto& prop : p.GetProperties()) {
-                if (prop.Is<PXR_NS::UsdAttribute>()) {
-                    PXR_NS::UsdAttribute  attr = prop.As<PXR_NS::UsdAttribute>();
-                    PXR_NS::SdfPathVector sources;
-                    attr.GetConnections(&sources);
-                    if (updateSdfPathVector(sources, duplicatePair, stageData.second)) {
-                        if (sources.empty()) {
-                            attr.ClearConnections();
-                            if (!attr.HasValue() && !UsdShadeNodeGraph(attr.GetPrim())) {
-                                p.RemoveProperty(prop.GetName());
-                            }
-                        } else {
-                            attr.SetConnections(sources);
-                        }
+            fixupProperties(p, duplicatePair, stageData.second);
+        }
+    }
+}
+
+void UsdUndoDuplicateSelectionCommand::fixupProperties(
+    PXR_NS::UsdPrim                      p,
+    const DuplicatePathsMap::value_type& duplicatePair,
+    const DuplicatePathsMap&             allPairs)
+{
+    const bool inPlace = !_dstParentItem;
+
+    // Cleanup relationships and connections on the duplicate.
+    for (auto& prop : p.GetProperties()) {
+        if (prop.Is<PXR_NS::UsdAttribute>()) {
+            PXR_NS::UsdAttribute  attr = prop.As<PXR_NS::UsdAttribute>();
+            PXR_NS::SdfPathVector sources;
+            attr.GetConnections(&sources);
+            if (updateSdfPathVector(
+                    sources, duplicatePair, allPairs, inPlace && _copyExternalInputs)) {
+                if (sources.empty()) {
+                    attr.ClearConnections();
+                    if (!attr.HasValue() && !UsdShadeNodeGraph(attr.GetPrim())) {
+                        p.RemoveProperty(prop.GetName());
                     }
-                } else if (prop.Is<PXR_NS::UsdRelationship>()) {
-                    PXR_NS::UsdRelationship rel = prop.As<PXR_NS::UsdRelationship>();
-                    PXR_NS::SdfPathVector   targets;
-                    rel.GetTargets(&targets);
-                    // Currently always copying external relationships is the right move since
-                    // duplicated geometries will keep their currently assigned material. We
-                    // might need a case by case basis later as we deal with more complex
-                    // relationships.
-                    if (updateSdfPathVector(targets, duplicatePair, stageData.second)) {
-                        if (targets.empty()) {
-                            rel.ClearTargets(true);
-                        } else {
-                            rel.SetTargets(targets);
-                        }
-                    }
+                } else {
+                    attr.SetConnections(sources);
+                }
+            }
+        } else if (prop.Is<PXR_NS::UsdRelationship>()) {
+            PXR_NS::UsdRelationship rel = prop.As<PXR_NS::UsdRelationship>();
+            PXR_NS::SdfPathVector   targets;
+            rel.GetTargets(&targets);
+            // In place, external relationships are kept, so that duplicated geometries keep
+            // their currently assigned material.
+            if (updateSdfPathVector(targets, duplicatePair, allPairs, inPlace)) {
+                if (targets.empty()) {
+                    rel.ClearTargets(true);
+                } else {
+                    rel.SetTargets(targets);
                 }
             }
         }
@@ -160,7 +227,8 @@ Ufe::SceneItemList UsdUndoDuplicateSelectionCommand::targetItems() const
 bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
     PXR_NS::SdfPathVector&               referencedPaths,
     const DuplicatePathsMap::value_type& thisPair,
-    const DuplicatePathsMap&             allPairs)
+    const DuplicatePathsMap&             allPairs,
+    bool                                 keepExternal)
 {
     const auto&       duplicatePrimPath = thisPair.second;
     std::list<size_t> indicesToRemove;
@@ -169,9 +237,9 @@ bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
     // A set of prims got duplicated. Let's call the set of prims that got duplicated "original set"
     // and the set of prims that got created through the duplication "duplicate set".
     //
-    // Properties of prims in the duplicate set might reference other prims. The duplicate set
-    // should be self-contained, so we have to ensure that only prims within the duplicate set are
-    // referenced.
+    // Properties of prims in the duplicate set might reference other prims. References to the
+    // original set must be updated to point to the duplicate set, and references outside of both
+    // sets are removed, unless external references are kept.
     //
     // There are three cases to consider:
     // 1. A property references a prim in the duplicate set.
@@ -179,7 +247,7 @@ bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
     // 2. A property references a prim in the original set.
     //        -> Update the reference to point to the respective prim in the duplicate set.
     // 3. A property references a prim that's in neither set.
-    //        -> Delete the reference.
+    //        -> Delete the reference, unless external references are kept.
     for (size_t i = 0; i < referencedPaths.size(); ++i) {
         auto& referencedPath = referencedPaths[i];
 
@@ -200,18 +268,16 @@ bool UsdUndoDuplicateSelectionCommand::updateSdfPathVector(
         // `upper_bound()` returns the first path that's greater than the referenced path. Our
         // candidate is the path before that.
         const auto firstGreaterPath = allPairs.upper_bound(referencedPath);
-        if (firstGreaterPath == allPairs.begin()) {
-            // All paths in the original set are greater, so none of them can be a prefix.
-            indicesToRemove.push_front(i);
-            continue;
-        }
-        const auto lastSmallerPath = std::prev(firstGreaterPath);
+        const auto lastSmallerPath
+            = firstGreaterPath == allPairs.begin() ? allPairs.end() : std::prev(firstGreaterPath);
 
         // Check if our candidate is a prefix of the referenced path. HasPrefix() returns true for
         // equal paths.
-        const bool isInOriginalSet = referencedPath.HasPrefix(lastSmallerPath->first);
+        const bool isInOriginalSet
+            = lastSmallerPath != allPairs.end() && referencedPath.HasPrefix(lastSmallerPath->first);
         if (!isInOriginalSet) {
-            indicesToRemove.push_front(i);
+            if (!keepExternal)
+                indicesToRemove.push_front(i);
             continue;
         }
 
@@ -236,15 +302,21 @@ void UsdUndoDuplicateSelectionCommand::redo() { _undoableItem.redo(); }
 #ifdef UFE_V4_FEATURES_AVAILABLE
 Ufe::SceneItem::Ptr UsdUndoDuplicateSelectionCommand::targetItem(const Ufe::Path& sourcePath) const
 {
-    const auto it = std::find_if(
-        _duplicatedItemsMap.begin(), _duplicatedItemsMap.end(), [&sourcePath](const auto& pair) {
-            return pair.first->path() == sourcePath;
-        });
-    if (it == _duplicatedItemsMap.end()) {
-        return nullptr;
+    // The source is either a duplicated item, or a descendant of one (MAYA-125854) that was
+    // duplicated with it. Look for the closest duplicated ancestor, up to the segment boundary.
+    const auto numSegments = sourcePath.getSegments().size();
+    for (Ufe::Path path = sourcePath; !path.empty() && path.getSegments().size() == numSegments;
+         path = path.pop()) {
+        const auto it = std::find_if(
+            _duplicatedItemsMap.begin(), _duplicatedItemsMap.end(), [&path](const auto& pair) {
+                return pair.first->path() == path;
+            });
+        if (it != _duplicatedItemsMap.end() && it->second) {
+            return Ufe::Hierarchy::createItem(sourcePath.reparent(path, it->second->path()));
+        }
     }
 
-    return Ufe::Hierarchy::createItem(it->second->path());
+    return nullptr;
 }
 #endif
 

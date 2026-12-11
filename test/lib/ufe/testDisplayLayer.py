@@ -35,6 +35,7 @@ from usdUtils import createSimpleXformScene
 
 from pxr import Usd, Kind
 
+import os
 import unittest
 
 class DisplayLayerTestCase(unittest.TestCase):
@@ -398,6 +399,31 @@ class DisplayLayerTestCase(unittest.TestCase):
         XFORM1_CUBE2 = '|stage1|stageShape1,/Xform1/Cube2'
         self.assertTrue(XFORM1_CUBE2 in layerObjs)
         self._testLayerFromPath(XFORM1_CUBE2, self.LAYER1)
+
+    @unittest.skipUnless(os.getenv('UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET', 'FALSE') == 'TRUE', 'Test requires kDstParentPath option.')
+    def testDisplayLayerDuplicateToTarget(self):
+        # First create Display Layer and add a prim to it.
+        cmds.createDisplayLayer(name=self.LAYER1, number=1, empty=True)
+        psPathStr = mayaUsd_createStageWithNewLayer.createStageWithNewLayer()
+        stage = mayaUsd.lib.GetPrim(psPathStr).GetStage()
+        stage.DefinePrim('/Cube1', 'Cube')
+        stage.DefinePrim('/Xform1', 'Xform')
+
+        cmds.editDisplayLayerMembers(self.LAYER1, self.CUBE1, noRecurse=True)
+        self._testLayerFromPath(self.CUBE1, self.LAYER1)
+
+        # Duplicate the cube under the xform.
+        cubeItem = ufe.Hierarchy.createItem(ufe.PathString.path(self.CUBE1))
+        duplicateCmd = ufe.BatchOpsHandler.duplicateSelectionCmd(
+            ufe.Selection(cubeItem), {ufe.BatchOpsHandler.kDstParentPath: self.XFORM1})
+        self.assertIsNotNone(duplicateCmd)
+        duplicateCmd.execute()
+
+        # Verify that the duplicate is in the same display layer.
+        self.assertEqual(self.XFORM1_CUBE1, ufe.PathString.string(duplicateCmd.targetItem(cubeItem.path()).path()))
+        layerObjs = cmds.editDisplayLayerMembers(self.LAYER1, query=True, **self.kwArgsEditDisplayLayerMembers)
+        self.assertTrue(self.XFORM1_CUBE1 in layerObjs)
+        self._testLayerFromPath(self.XFORM1_CUBE1, self.LAYER1)
 
     def testDisplayLayerClear(self):
         cmdHelp = cmds.help('editDisplayLayerMembers')

@@ -15,12 +15,10 @@
 //
 #include "UsdBatchOpsHandler.h"
 
-#include <usdUfe/ufe/UsdUndoDuplicateInPlaceSelectionCommand.h>
+#include <usdUfe/ufe/UsdUndoDuplicateSelectionCommand.h>
 #include <usdUfe/ufe/Utils.h>
 
 #ifdef UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET
-#include <usdUfe/ufe/UsdUndoDuplicateSelectionCommand.h>
-
 #include <ufe/hierarchy.h>
 #include <ufe/pathString.h>
 #endif
@@ -66,7 +64,7 @@ Ufe::SelectionUndoableCommand::Ptr UsdBatchOpsHandler::duplicateSelectionCmd_(
 #endif
 
     // Duplicating in place.
-    return UsdUndoDuplicateInPlaceSelectionCommand::create(selection, duplicateOptions);
+    return UsdUndoDuplicateSelectionCommand::create(selection, duplicateOptions);
 }
 
 } // namespace USDUFE_NS_DEF
