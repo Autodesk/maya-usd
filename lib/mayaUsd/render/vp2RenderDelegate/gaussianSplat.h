@@ -46,15 +46,13 @@ enum class HdVP2GaussianSplatDrawMode
     kBoundingBox
 };
 
-//! SH texture of a splat prim, bound to its shader. Shared with the commits, and only touched in
-//! commits, on the main thread.
+//! SH texture of a splat prim, only touched in commits.
 struct HdVP2GaussianSplatSHTexture
 {
     PXR_NS::HdVP2TextureUniquePtr _texture;
 };
 
-//! Highest SH degree the splats are drawn with, from the radiance quality customData. The value of
-//! each quality is its SH degree.
+//! Highest SH degree the splats are drawn with. The value of each quality is its SH degree.
 enum class HdVP2GaussianSplatRadianceQuality
 {
     kStatic = 0,
@@ -68,42 +66,33 @@ enum class HdVP2GaussianSplatRadianceQuality
 */
 struct HdVP2GaussianSplatSharedData
 {
-    //! Number of drawn splats (K, not the prim's N when a density reduces them).
-    //! Zero when there are no usable positions.
+    //! Number of drawn splats. Zero when there are no usable positions.
     size_t _numSplats { 0 };
 
-    //! Position buffer. Null until the first splats, or when it cannot be acquired.
+    //! Position buffer.
     std::shared_ptr<MHWRender::MVertexBuffer> _positionsBuffer = nullptr;
 
-    //! Color (SH0 rgb) and opacity buffer (float4). Null when it cannot be acquired.
+    //! Color (SH0 rgb) and opacity buffer (float4).
     std::shared_ptr<MHWRender::MVertexBuffer> _colorOpacityBuffer = nullptr;
 
-    //! Diagonal of the object-space covariance matrix (float3, xx yy zz). Null when it cannot be
-    //! acquired.
+    //! Diagonal of the object-space covariance matrix (float3, xx yy zz).
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceDiagonalBuffer = nullptr;
 
-    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy). Null when it
-    //! cannot be acquired.
+    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy).
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
 
-    //! Points color stream, built only while the draw mode shows points, other than following the
-    //! viewport: the opaque SH0 color (float4) of each splat. The points use the positions buffer,
-    //! and the constant color shader when this stream is missing.
+    //! Opaque SH0 color (float4) of each point. Null when the points use the constant color shader.
     std::shared_ptr<MHWRender::MVertexBuffer> _pointsColorBuffer = nullptr;
 
-    //! Effective draw mode: the authored one, or the bounding box when the data is invalid. Set in
-    //! Sync, and kept here because later reprs see cleared dirty bits.
+    //! Effective draw mode: the authored one, or the bounding box when the data is invalid.
     HdVP2GaussianSplatDrawMode _drawMode { HdVP2GaussianSplatDrawMode::kFollowViewport };
 
-    //! Radiance quality read in Sync, with the draw mode.
     HdVP2GaussianSplatRadianceQuality _radianceQuality { HdVP2GaussianSplatRadianceQuality::kHigh };
 
-    //! SH degree the splats are drawn with: the radiance quality, limited by the authored degree.
-    //! Above 0 the splat item uses the Rprim's own shader, which evaluates the SH texture, else the
-    //! SH0 color stream.
+    //! SH degree the splats are drawn with. Above 0 the splat item uses the Rprim's own shader,
+    //! which evaluates the SH texture.
     size_t _shDegree { 0 };
 
-    //! Render tag of the Rprim.
     PXR_NS::TfToken _renderTag;
 };
 
@@ -112,22 +101,9 @@ struct HdVP2GaussianSplatSharedData
 
     Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
 
-    One repr owns the draw items: the splat item (0), the bounding box item (1), the points item
-    (2) and the selection bounding box item (3). Which of the first three are enabled depends on the
-    draw mode customData of the prim.
-
-    When the draw mode follows the viewport, the three items are enabled and each one has the VP2
-    draw mode of the display style it stands for: the splats are drawn when shaded or textured, the
-    points when in wireframe, and the bounding box when in bounding box style. VP2 then chooses the
-    items of each viewport. The other draw modes ignore the display style: the enabled items are
-    drawn in every style.
-
-    The selection bounding box item draws the box in the selection highlight color, in every
-    display style. It is enabled only while the Rprim is selected, and it cannot be picked.
-
-    The splats are colored with SH up to the degree of the radiance quality customData of the prim,
-    limited by the authored degree. Above degree 0 the geometry stage evaluates the SH from a
-    texture, for the direction of the camera of each viewport.
+    One repr owns the draw items: the splat item, the bounding box item, the points item and the
+    selection bounding box item. The draw mode customData decides which of the first three are
+    enabled. When it follows the viewport, each item is drawn in the display style it stands for.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
@@ -153,12 +129,9 @@ protected:
 
     void _InitRepr(const PXR_NS::TfToken& reprToken, PXR_NS::HdDirtyBits* dirtyBits) override;
 
-    //! The render tag storage of MayaUsdRPrim: _SyncEndCommon writes the Hydra render tag of the
-    //! Rprim to it on each Sync, and _ShouldEnableItem hides the items when the tag is not drawn.
     PXR_NS::TfToken& _RenderTag() override { return _splatSharedData._renderTag; }
 
 private:
-    //! Indices of the draw items of the repr that owns them.
     enum DrawItemIndex : size_t
     {
         kSplatItem = 0,
@@ -221,12 +194,10 @@ private:
 
     HdVP2GaussianSplatSharedData _splatSharedData;
 
-    //! Clone of the per-splat color shader, which holds the SH texture of the Rprim. Created the
-    //! first time the splats are drawn with a SH degree above 0.
+    //! Clone of the per-splat color shader, which holds the SH texture.
     PXR_NS::HdVP2ShaderUniquePtr _shShader;
 
-    //! SH texture bound to _shShader, null when there is none. The commits that change it share
-    //! its ownership.
+    //! SH texture bound to _shShader, null when there is none.
     std::shared_ptr<HdVP2GaussianSplatSHTexture> _shTexture;
 };
 

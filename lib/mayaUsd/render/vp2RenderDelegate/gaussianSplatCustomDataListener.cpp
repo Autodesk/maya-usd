@@ -41,11 +41,6 @@ GaussianSplatCustomDataListener::GaussianSplatCustomDataListener(
     _stageListener.SetStage(stage);
 }
 
-/*! \brief  Mark dirty the Gaussian splat rprim of every prim whose customData changed.
-
-    The notice does not name the customData key, and the splats read theirs themselves, so any
-    splat rprim is marked. Other rprims do not read customData and are left alone.
-*/
 void GaussianSplatCustomDataListener::_OnObjectsChanged(
     const PXR_NS::UsdNotice::ObjectsChanged& notice)
 {

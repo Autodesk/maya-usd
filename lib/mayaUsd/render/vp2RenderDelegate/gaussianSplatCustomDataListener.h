@@ -32,14 +32,9 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 namespace MAYAUSD_NS_DEF {
 
-/*! \brief  Re-syncs the Gaussian splat rprim of every prim whose customData changed.
+/*! \brief  Marks dirty the Gaussian splat rprim of every prim whose customData changed.
 
-    The splats read their display settings from customData, which the producers ignore: a
-    customData edit is a built-in field change, and the prim adapters leave it clean. This listener
-    marks those rprims dirty instead.
-
-    Create it once the producer is populated, and destroy it before the producer and the render
-    index, which it references.
+    Destroy it before the producer and the render index, which it references.
 */
 class GaussianSplatCustomDataListener
 {
