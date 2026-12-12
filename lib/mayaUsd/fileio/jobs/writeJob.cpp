@@ -644,7 +644,10 @@ bool UsdMaya_WriteJob::_BeginWriting()
     }
     progressBar.advance();
 
-    TF_STATUS("Opening layer '%s' for writing", _realFilename.c_str());
+    // Anonymous layers will not be opened by _OpenFile(), they already exist in memory.
+    if (!SdfLayer::IsAnonymousLayerIdentifier(_realFilename)) {
+        TF_STATUS("Opening layer '%s' for writing", _realFilename.c_str());
+    }
     if (mJobCtx.mArgs.renderLayerMode == UsdMayaJobExportArgsTokens->modelingVariant) {
         // Handle usdModelRootOverridePath for USD Variants
         MFnRenderLayer::listAllRenderLayers(mRenderLayerObjs);
@@ -974,8 +977,8 @@ void UsdMaya_WriteJob::_FinishWriting()
 {
     MayaUsd::ProgressBarScope progressBar(2);
 
-    TF_STATUS("Saving stage");
     if (mJobCtx.mStage->GetRootLayer()->PermissionToSave()) {
+        TF_STATUS("Saving stage");
         mJobCtx.mStage->GetRootLayer()->Save();
     }
 
