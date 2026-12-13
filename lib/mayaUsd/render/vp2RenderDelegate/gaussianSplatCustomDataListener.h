@@ -19,11 +19,15 @@
 #include <mayaUsd/base/api.h>
 #include <mayaUsd/listeners/stageNoticeListener.h>
 
+#include <pxr/base/vt/value.h>
 #include <pxr/pxr.h>
+#include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/notice.h>
 #include <pxr/usd/usd/stage.h>
 
 #include <functional>
+#include <unordered_map>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 class HdRenderIndex;
@@ -55,6 +59,10 @@ private:
     const PXR_NS::HdRenderIndex&       _renderIndex;
     std::function<void()>              _requestRefresh;
     PXR_NS::UsdMayaStageNoticeListener _stageListener;
+
+    //! The customData values last seen by the splat prims, to ignore unrelated edits.
+    std::unordered_map<PXR_NS::SdfPath, std::vector<PXR_NS::VtValue>, PXR_NS::SdfPath::Hash>
+        _lastValues;
 };
 
 } // namespace MAYAUSD_NS_DEF

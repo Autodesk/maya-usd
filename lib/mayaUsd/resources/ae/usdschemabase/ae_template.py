@@ -365,6 +365,7 @@ class AETemplate(object):
             self.defineCustom(usdNoticeControl)
 
     def createGaussianSplatSection(self, sectionName, attrs, schemasAttributes, collapse):
+        # Expanded by default: the controls are the reason to select a splat prim.
         with ufeAeTemplate.Layout(self, getMayaUsdLibString('kLabelGaussianSplat'), collapse=False):
             parametersControl = ParametersCustomControl(self.prim, GAUSSIAN_SPLAT_PARAMETERS)
             usdNoticeControl = UsdNoticeListener(self.prim, [parametersControl])

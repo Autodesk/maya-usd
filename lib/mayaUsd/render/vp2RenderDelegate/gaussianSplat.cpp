@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -192,7 +193,7 @@ double _ReadDensity(const PXR_NS::UsdPrim& prim)
 /*! \brief  Select the numKept most important splats of numSplats (numKept < numSplats).
 
     The importance is the opacity times the product of the scale. A missing opacity or scale counts
-    as 1, and a not-a-number score ranks last.
+    as 1, and a not-a-number score ranks last. Ties go to the lower index.
 */
 std::vector<uint32_t> _SelectSplats(
     const PXR_NS::VtValue& opacities,
@@ -228,7 +229,7 @@ std::vector<uint32_t> _SelectSplats(
         scoreIndexPairs.begin() + numKept,
         scoreIndexPairs.end(),
         [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
-            return a.first > b.first;
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
         });
 
     std::vector<uint32_t> kept(numKept);
@@ -481,6 +482,13 @@ _ComputeCovarianceMat(const PXR_NS::GfQuatf& orientation, const PXR_NS::GfVec3f&
 
 } // anonymous namespace
 
+std::vector<PXR_NS::VtValue> HdVP2GaussianSplatReadCustomData(const PXR_NS::UsdPrim& prim)
+{
+    return { prim.GetCustomDataByKey(kDrawModeKey),
+             prim.GetCustomDataByKey(kDensityKey),
+             prim.GetCustomDataByKey(kRadianceQualityKey) };
+}
+
 HdVP2GaussianSplat::HdVP2GaussianSplat(
     PXR_NS::HdVP2RenderDelegate* delegate,
     const PXR_NS::SdfPath&       id)
@@ -512,7 +520,7 @@ void HdVP2GaussianSplat::Sync(
         _splatSharedData._drawMode = _ReadDrawMode(prim);
         _splatSharedData._radianceQuality = _ReadRadianceQuality(prim);
 
-        const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate);
+        const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate, _ReadDensity(prim));
 
         _splatSharedData._numSplats = data.NumDrawn();
 
@@ -541,7 +549,7 @@ PXR_NS::HdReprSharedPtr HdVP2GaussianSplat::_GetOwningRepr() const
 
 //! Fetch the arrays of the splats, and select the ones to draw from the density.
 HdVP2GaussianSplatUpdateData
-HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
+HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, double density)
 {
     const PXR_NS::SdfPath&       id = GetId();
     HdVP2GaussianSplatUpdateData data;
@@ -552,6 +560,11 @@ HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
 
     if (data._positions.IsEmpty() || numSplats == 0) {
         TF_WARN("Gaussian splat %s has no usable positions.", id.GetText());
+        data._positions = PXR_NS::VtValue();
+        return data;
+    }
+    if (numSplats > std::numeric_limits<unsigned int>::max()) {
+        TF_WARN("Gaussian splat %s has too many splats (%zu).", id.GetText(), numSplats);
         data._positions = PXR_NS::VtValue();
         return data;
     }
@@ -567,8 +580,6 @@ HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate)
     data._scales = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->scales);
     data._orientations = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->orientations);
 
-    auto* const  param = static_cast<PXR_NS::HdVP2RenderParam*>(_delegate->GetRenderParam());
-    const double density = _ReadDensity(param->GetDrawScene().GetUsdPrim(id));
     if (density <= 0.0 || density >= 100.0) {
         return data;
     }
@@ -688,6 +699,9 @@ void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& da
     if (!_shShader) {
         MHWRender::MShaderInstance* const shader = _delegate->GetSplatFallbackCPVShader();
         if (shader) {
+            // Maya's shader instance API is not thread safe, and Sync runs in parallel.
+            static std::mutex                 cloneMutex;
+            const std::lock_guard<std::mutex> lock(cloneMutex);
             _shShader.reset(shader->clone());
         }
     }
@@ -1206,7 +1220,10 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             stateToCommit._enabled = &drawItemData._enabled;
         }
 
-        if (itemIndex == kBoundingBoxItem && enable && !hasExtent) {
+        if (hasExtent) {
+            _warnedNoExtent = false;
+        } else if (itemIndex == kBoundingBoxItem && enable && !_warnedNoExtent) {
+            _warnedNoExtent = true;
             TF_WARN(
                 "Gaussian splat %s has no extent: its bounding box is a unit box at the local "
                 "origin.",

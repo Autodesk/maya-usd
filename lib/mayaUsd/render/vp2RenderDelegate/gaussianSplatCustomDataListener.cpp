@@ -57,7 +57,15 @@ void GaussianSplatCustomDataListener::_OnObjectsChanged(
 
         const PXR_NS::TfTokenVector fields = notice.GetChangedFields(path);
         if (std::find(fields.begin(), fields.end(), PXR_NS::SdfFieldKeys->CustomData)
-            != fields.end()) {
+            == fields.end()) {
+            continue;
+        }
+
+        std::vector<PXR_NS::VtValue> values
+            = HdVP2GaussianSplatReadCustomData(notice.GetStage()->GetPrimAtPath(path));
+        std::vector<PXR_NS::VtValue>& last = _lastValues[path];
+        if (last != values) {
+            last = std::move(values);
             _producer.MarkRprimDirty(indexPath, PXR_NS::HdChangeTracker::DirtyPrimvar);
             marked = true;
         }

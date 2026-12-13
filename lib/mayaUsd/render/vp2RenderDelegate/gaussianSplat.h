@@ -25,13 +25,18 @@
 #include <pxr/imaging/hd/rprim.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/pxr.h>
+#include <pxr/usd/usd/prim.h>
 
 #include <maya/MHWGeometry.h>
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace MAYAUSD_NS_DEF {
+
+//! The customData values the splat prims read, to tell whether an edit concerns them.
+std::vector<PXR_NS::VtValue> HdVP2GaussianSplatReadCustomData(const PXR_NS::UsdPrim& prim);
 
 //! The arrays fetched by one Sync, and the splats kept for drawing. Defined in the source file.
 struct HdVP2GaussianSplatUpdateData;
@@ -155,7 +160,8 @@ private:
 
     MHWRender::MGeometry::DrawMode _GetItemDrawMode(DrawItemIndex itemIndex) const;
 
-    HdVP2GaussianSplatUpdateData _FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate);
+    HdVP2GaussianSplatUpdateData
+    _FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, double density);
 
     bool _UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data);
 
@@ -193,6 +199,9 @@ private:
     };
 
     HdVP2GaussianSplatSharedData _splatSharedData;
+
+    //! Whether the missing extent was already warned about.
+    bool _warnedNoExtent { false };
 
     //! Clone of the per-splat color shader, which holds the SH texture.
     PXR_NS::HdVP2ShaderUniquePtr _shShader;
