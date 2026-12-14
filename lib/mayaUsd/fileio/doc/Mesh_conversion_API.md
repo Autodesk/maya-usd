@@ -2,11 +2,10 @@
 
 The mesh conversion API turns Maya meshes into USD Mesh prims from a script or
 from C++, without running a full `mayaUSDExport`:
-- Each mesh is written exactly where you ask: at a prim path on a stage you
-  give, or on a new in-memory stage. The Maya DAG hierarchy above the mesh is
-  not reproduced.
-- Optionally, the points are the mesh's rest pose (see
-  [Rest pose](#rest-pose)).
+- Each mesh is written exactly where you ask, at a prim path on a stage you
+  give. The Maya DAG hierarchy above the mesh is not reproduced.
+- Optionally, the points are the mesh's rest pose, with the `restPose` option
+  (see [Rest pose](../../commands/Readme.md#rest-pose)).
 
 `mayaUSDExport` writes meshes with the same code, so a converted mesh carries
 the same geometry data as an exported one with the same options.
@@ -32,71 +31,49 @@ It does not write:
 
 Use `mayaUSDExport` when you need any of those.
 
-## Exporting meshes from Python
+## Converting meshes from Python
 
-`mayaUsd.lib.meshExport.exportMeshes()` covers the common case:
-
-```python
-from mayaUsd.lib import meshExport
-
-# The selected meshes, in their rest pose, at the root of a new in-memory stage.
-stage, paths = meshExport.exportMeshes()
-
-# Given meshes under /asset/geo of an existing stage, without UVs.
-stage, paths = meshExport.exportMeshes(
-    ['char_par|geos|tube', 'body'], stage=myStage, primPath='/asset/geo',
-    options={'exportUVs': False})
-```
-
-Arguments:
-- `meshes`: Maya mesh transforms, mesh shapes or groups. A group exports every
-  mesh below it. `None` uses the current selection.
-- `stage`: the target `Usd.Stage`, written in its current edit target. `None`
-  creates an in-memory stage, with `metersPerUnit` and `upAxis` metadata
-  matching the points.
-- `primPath`: the parent prim of the meshes. It's defined as a typeless prim
-  if it doesn't exist. Defaults to the root, `/`.
-- `options`: a dictionary of export options (see [Options](#options)).
-  `restPose` defaults to `True` here.
-
-It returns the stage and the list of created Mesh prim paths.
-
-Each mesh becomes a prim named after its Maya transform, without namespace.
-A prim already at that path is replaced, with a warning.
-
-Errors:
-- `ValueError` is raised before anything is written if there is no mesh to
-  export, if a transform has several mesh shapes, if two meshes would get the
-  same name or if `primPath` isn't an absolute prim path.
-- `RuntimeError` is raised if a mesh fails to convert. The meshes converted
-  before it are kept, and a prim it was replacing is restored.
-
-## Converting a single mesh
-
-`mayaUsd.lib.MeshConverter` converts one mesh at a given path:
+`mayaUsd.lib.MeshConverter.convertToUsdMesh()` converts one mesh at a given
+prim path. For example, to write a mesh in its rest pose at the root of a new
+USD file:
 
 ```python
-from pxr import Usd
+from maya import cmds
+from pxr import Usd, UsdGeom
 from mayaUsd import lib as mayaUsdLib
 
 stage = Usd.Stage.CreateInMemory()
+UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.LinearUnits.centimeters)
+UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z if cmds.upAxis(q=True, axis=True) == 'z'
+                       else UsdGeom.Tokens.y)
+
 mesh = mayaUsdLib.MeshConverter.convertToUsdMesh(
     'char_par|geos|tube',        # a mesh transform or shape
     stage, '/tube',
     options={'restPose': True},
     time=Usd.TimeCode.Default())
+
+stage.GetRootLayer().Export('tube.usda')
+```
+
+To convert the selected meshes, call it once per mesh:
+
+```python
+for shape in cmds.ls(selection=True, dag=True, type='mesh', noIntermediate=True, long=True):
+    name = shape.split('|')[-2].split(':')[-1]   # transform name, without namespace
+    mayaUsdLib.MeshConverter.convertToUsdMesh(shape, stage, '/' + name, {'restPose': True})
 ```
 
 - `convertToUsdMesh(mayaPath, stage, path, options={}, time=Default)` returns
-  the `UsdGeom.Mesh`. Ancestor prims missing on the stage are defined as
-  typeless prims. On failure, it raises `Tf.ErrorException` and removes the prim it
-  created. It never removes a prim spec that was already in the edit target.
+  the `UsdGeom.Mesh`, written in the stage's current edit target. Ancestor
+  prims missing on the stage are defined as typeless prims. On failure, it
+  raises `Tf.ErrorException` and removes the prim it created. It never removes
+  a prim spec that was already in the edit target.
 - `convertToUsdMesh()` authors no stage metadata. Set `metersPerUnit` and
   `upAxis` with `UsdGeom.SetStageMetersPerUnit()` and
-  `UsdGeom.SetStageUpAxis()`.
-
-Unlike `exportMeshes()`, `convertToUsdMesh()` defaults `restPose` to `False`,
-like `mayaUSDExport`.
+  `UsdGeom.SetStageUpAxis()`. The points are in Maya's working unit
+  (centimeters by default) unless you set the `unit` or `metersPerUnit`
+  option, and they are not converted to a different up axis.
 
 ### Time samples
 
@@ -137,32 +114,6 @@ The options use the same names and values as the `mayaUSDExport` flags (see
 Job contexts given with `jobContext` apply as they do for `mayaUSDExport`.
 Unknown keys are ignored. A value of the wrong type issues a warning and keeps
 the default. Integers are accepted for booleans and floats.
-
-## Rest pose
-
-With `restPose` on, the points and topology come from the start of the mesh's
-deformer chain (for example the `...Orig` intermediate shape) instead of the
-deformed mesh. All deformer types are walked through: skinCluster, blendShape,
-tweak, cluster, lattice, nonlinear, wire and others. UVs, color sets and
-component tags still come from the final mesh.
-
-The search stops at the first node upstream of the mesh that isn't a
-deformer:
-- A mesh shape, typically the `...Orig` shape: its points are used.
-- Mesh-editing history, such as `polySmooth`: the mesh data at that node is
-  used. If deformers sit further upstream, their effect stays in the points,
-  and a warning says so.
-
-If the rest mesh doesn't have the same topology as the final mesh, a warning
-is issued and the deformed mesh is used instead.
-
-`restPose` is also a `mayaUSDExport` flag (`-restPose`/`-rp`). In an export:
-- The meshes are written at the default time only.
-- Skinned meshes and meshes with exported blend shapes keep the input mesh of
-  their skinCluster or blendShape. The skinning and blend shape data are bound
-  to that mesh, so points from further up the chain wouldn't match them, and
-  UsdSkel wouldn't reproduce the Maya deformation. Their animation is still
-  exported.
 
 ## C++
 

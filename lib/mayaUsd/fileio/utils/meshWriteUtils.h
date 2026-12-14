@@ -264,7 +264,8 @@ MStatus exportComponentTags(UsdGeomMesh& primSchema, MObject obj);
  *                        deformation remains in the returned mesh.
  *
  * @return                The rest mesh, or a null `MObject` if the final mesh is
- *                        already the rest pose (no deformer upstream).
+ *                        already the rest pose (no deformer upstream) or if the
+ *                        deformer chain has a cycle (a warning is issued).
  */
 MAYAUSD_CORE_PUBLIC
 MObject getRestPoseMesh(const MDagPath& meshDagPath, bool* deformersRemain = nullptr);

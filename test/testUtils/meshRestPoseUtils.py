@@ -64,6 +64,20 @@ def buildSkinSmooth():
     return cmds.ls(cube, long=True)[0]
 
 
+def buildDeformerCycle():
+    """A cube deformed by two clusters whose geometry feeds each other: the
+    second cluster's output drives both the mesh and the first cluster's input.
+    Maya allows (and warns about) such cycles. Returns the transform full path."""
+    cube = cmds.polyCube(name='cycleCube')[0]
+    clusterA, handleA = cmds.cluster(cube + '.vtx[0:1]', name='cycleClusterA')
+    cmds.move(0, 0, 1, handleA, relative=True)
+    clusterB, handleB = cmds.cluster(cube + '.vtx[2:3]', name='cycleClusterB')
+    cmds.move(0, 1, 0, handleB, relative=True)
+    cmds.connectAttr(
+        clusterB + '.outputGeometry[0]', clusterA + '.input[0].inputGeometry', force=True)
+    return cmds.ls(cube, long=True)[0]
+
+
 def _dagPath(name):
     sel = om.MSelectionList()
     sel.add(name)

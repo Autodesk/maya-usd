@@ -140,10 +140,18 @@ class testMeshConverter(unittest.TestCase):
             cube, stage, '/noUVs', {'exportUVs': False})
         self.assertFalse(noUVs.GetPrim().HasAttribute('primvars:st'))
 
-        # A value of the wrong type keeps the default (UVs exported).
-        wrongType = mayaUsdLib.MeshConverter.convertToUsdMesh(
-            cube, stage, '/wrongType', {'exportUVs': 'yes'})
+        # A value of the wrong type keeps the default (UVs exported), with a warning.
+        with rp.WarningRecorder() as recorder:
+            wrongType = mayaUsdLib.MeshConverter.convertToUsdMesh(
+                cube, stage, '/wrongType', {'exportUVs': 'yes'})
         self.assertTrue(wrongType.GetPrim().HasAttribute('primvars:st'))
+        self.assertTrue(
+            recorder.contains("Mesh conversion option 'exportUVs'"), recorder.warnings)
+
+        # Unknown keys are ignored.
+        unknown = mayaUsdLib.MeshConverter.convertToUsdMesh(
+            cube, stage, '/unknown', {'notAnOption': 1})
+        self.assertTrue(unknown.GetPrim().HasAttribute('primvars:st'))
 
     def testIntOptionValues(self):
         # Python callers often pass ints for booleans and doubles, as mayaUSDExport accepts.
@@ -159,6 +167,11 @@ class testMeshConverter(unittest.TestCase):
             cube, stage, '/doubleUnit', {'metersPerUnit': 1.0})
         self.assertEqual(list(intUnit.GetPointsAttr().Get()),
                          list(doubleUnit.GetPointsAttr().Get()))
+
+        # The int value took effect: meters, not the default centimeters.
+        default = mayaUsdLib.MeshConverter.convertToUsdMesh(cube, stage, '/default')
+        self.assertTrue(rp.pointsDiffer(intUnit.GetPointsAttr().Get(),
+                                        default.GetPointsAttr().Get()))
 
     # ----------------------------------------------------------------- errors
 
@@ -222,6 +235,18 @@ class testMeshConverter(unittest.TestCase):
         finalMesh = mayaUsdLib.MeshConverter.convertToUsdMesh(cube, stage, '/final')
         self.assertEqual(list(mesh.GetFaceVertexCountsAttr().Get()),
                          list(finalMesh.GetFaceVertexCountsAttr().Get()))
+
+    def testDeformerCycleWarns(self):
+        cube = rp.buildDeformerCycle()
+        stage = Usd.Stage.CreateInMemory()
+        with rp.WarningRecorder() as recorder:
+            mesh = mayaUsdLib.MeshConverter.convertToUsdMesh(
+                cube, stage, '/cycleCube', {'restPose': True})
+        self.assertTrue(recorder.contains('cycle in the deformer chain'), recorder.warnings)
+
+        # No rest pose to find: the deformed mesh is written.
+        rp.assertPointsAlmostEqual(
+            self, mesh.GetPointsAttr().Get(), rp.mayaPoints(rp.finalShape(cube)))
 
 
 if __name__ == '__main__':

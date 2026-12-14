@@ -51,6 +51,7 @@
 #include <maya/MIntArray.h>
 #include <maya/MItDependencyGraph.h>
 #include <maya/MItMeshFaceVertex.h>
+#include <maya/MObjectHandle.h>
 #include <maya/MPlug.h>
 #include <maya/MPlugArray.h>
 #include <maya/MPoint.h>
@@ -1524,8 +1525,9 @@ MObject UsdMayaMeshWriteUtils::getRestPoseMesh(const MDagPath& meshDagPath, bool
     }
 
     bool passedDeformer = false;
-    // Guard against cycles in malformed graphs.
-    for (int depth = 0; depth < 1000; ++depth) {
+    // Maya allows DG cycles: stop if a node comes up twice.
+    UsdMayaUtil::MObjectHandleUnorderedSet visited;
+    while (true) {
         const MPlug source = plug.source(&status);
         if (source.isNull()) {
             // Nothing upstream: either the final mesh has no history at all, or
@@ -1534,6 +1536,13 @@ MObject UsdMayaMeshWriteUtils::getRestPoseMesh(const MDagPath& meshDagPath, bool
         }
 
         const MObject sourceNode = source.node();
+        if (!visited.insert(MObjectHandle(sourceNode)).second) {
+            TF_WARN(
+                "Mesh '%s': cycle in the deformer chain; exporting the deformed mesh instead.",
+                meshDagPath.fullPathName().asChar());
+            return MObject();
+        }
+
         if (sourceNode.hasFn(MFn::kGeometryFilt)) {
             // Step from the deformer's outputGeometry[i] to its input[i].inputGeometry.
             MFnDependencyNode deformerFn(sourceNode, &status);
@@ -1582,11 +1591,6 @@ MObject UsdMayaMeshWriteUtils::getRestPoseMesh(const MDagPath& meshDagPath, bool
         }
         return passedDeformer ? source.asMObject() : MObject();
     }
-
-    TF_RUNTIME_ERROR(
-        "Could not find the rest pose of '%s': deformer chain too deep.",
-        meshDagPath.fullPathName().asChar());
-    return MObject();
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

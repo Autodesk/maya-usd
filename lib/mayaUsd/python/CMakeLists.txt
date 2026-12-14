@@ -154,4 +154,4 @@ if(IS_WINDOWS)
             DESTINATION ${PYLIB_INSTALL_PREFIX} OPTIONAL)
 endif()
 
-install(FILES __init__.py meshExport.py DESTINATION ${PYLIB_INSTALL_PREFIX})
+install(FILES __init__.py DESTINATION ${PYLIB_INSTALL_PREFIX})

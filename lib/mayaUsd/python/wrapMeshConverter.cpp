@@ -23,12 +23,9 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdGeom/mesh.h>
-#include <pxr/usd/usdGeom/metrics.h>
-#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr_python.h>
 
 #include <maya/MDagPath.h>
-#include <maya/MGlobal.h>
 #include <maya/MSelectionList.h>
 
 #include <string>
@@ -110,16 +107,6 @@ UsdGeomMesh _convertToUsdMesh(
         dagPath, stagePtr, path, _createExportArgs(options), time);
 }
 
-// Authors the metersPerUnit and upAxis stage metadata matching the points
-// written with the given options, as mayaUSDExport does. The up axis is not
-// converted: the points use Maya's. Private: used by meshExport.exportMeshes().
-void _setStageMetadata(UsdStage& stage, const VtDictionary& options)
-{
-    UsdStageRefPtr stagePtr(&stage);
-    UsdGeomSetStageMetersPerUnit(stagePtr, _createExportArgs(options).metersPerUnit);
-    UsdGeomSetStageUpAxis(stagePtr, MGlobal::isZAxisUp() ? UsdGeomTokens->z : UsdGeomTokens->y);
-}
-
 class MeshConverterScope
 {
 };
@@ -137,10 +124,5 @@ void wrapMeshConverter()
              arg("path"),
              arg("options") = VtDictionary(),
              arg("time") = UsdTimeCode::Default()))
-        .staticmethod("convertToUsdMesh")
-        .def(
-            "_setStageMetadata",
-            &_setStageMetadata,
-            (arg("stage"), arg("options") = VtDictionary()))
-        .staticmethod("_setStageMetadata");
+        .staticmethod("convertToUsdMesh");
 }
