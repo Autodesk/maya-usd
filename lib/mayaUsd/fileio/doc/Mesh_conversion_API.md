@@ -18,14 +18,15 @@ For each mesh, the converter writes:
   interpolation and creases (subdivision surfaces);
 - holes (Maya invisible faces);
 - UV sets, color sets, display color and opacity;
-- component tags, as GeomSubsets;
+- component tags, as GeomSubsets (`familyName = "componentTag"`);
 - `doubleSided`, `orientation` and the reference object (pref), at the default
   time only.
 
 It does not write:
 - transforms: the Mesh prim has no xformOps, and its points are in the mesh's
   object space;
-- materials, material bindings or per-face material GeomSubsets;
+- materials or material bindings, including the per-face material binding
+  GeomSubsets (`familyName = "materialBind"`) that shading export writes;
 - skinning (UsdSkel) or blend shape data;
 - visibility, instancing, user-tagged attributes or Maya custom data.
 

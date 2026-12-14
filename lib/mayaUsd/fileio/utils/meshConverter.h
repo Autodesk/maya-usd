@@ -35,32 +35,16 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 struct UsdMayaJobExportArgs;
 
-/// Converts Maya meshes to UsdGeomMesh prims.
-///
-/// The same code is used by the mayaUSDExport mesh writer, so a converted mesh
-/// carries the same geometry data as an exported one with the same arguments.
-///
-/// The conversion is configured with export job arguments. Only those that
-/// affect a single mesh are used: exportUVs, preserveUVSetNames, remapUVSetsTo,
-/// exportColorSets, exportDisplayColor, exportComponentTags, defaultMeshScheme,
-/// referenceObjectMode, geomSidedness, restPose, writeDefaults, and unit /
-/// metersPerUnit. Build them with UsdMayaJobExportArgs::CreateFromDictionary(),
-/// using the mayaUSDExport flag names as keys.
-///
-/// The converter writes no transforms, no material bindings and no skinning or
-/// blend shape data.
+/// Converts Maya meshes to UsdGeomMesh.
+/// See ./lib/mayaUsd/fileio/doc/Mesh_conversion_API.md for more details.
 namespace UsdMayaMeshConverter {
 
-/// Converts the Maya mesh at \p meshDagPath (a mesh shape or its transform)
-/// into a UsdGeomMesh defined at \p path in the current edit target of
-/// \p stage, at time \p time.
+/// Defines a UsdGeomMesh at \p path on \p stage and writes the Maya mesh
+/// \p meshDagPath (a shape or its transform) at \p time. No transform,
+/// material or skinning data is written.
 ///
-/// With the restPose argument on, the same rest points are written at every
-/// time.
-///
-/// Returns an invalid UsdGeomMesh and issues a runtime error on failure. If
-/// the edit target had no prim spec at \p path before the call, the prim
-/// spec created by the call is removed on failure.
+/// On failure, issues a runtime error, removes the prim spec it created and
+/// returns an invalid mesh.
 MAYAUSD_CORE_PUBLIC
 UsdGeomMesh convertToUsdMesh(
     const MDagPath&             meshDagPath,
@@ -70,24 +54,20 @@ UsdGeomMesh convertToUsdMesh(
     const UsdTimeCode&          time = UsdTimeCode::Default(),
     FlexibleSparseValueWriter*  valueWriter = nullptr);
 
-/// \name For prim writers
-/// Used by the export mesh writer. Not meant to be called directly: use
-/// convertToUsdMesh() instead.
+/// \name For the mesh writer
+/// Use convertToUsdMesh() instead.
 /// @{
 
-/// Geometry sources that override what the converter would pick itself, for
-/// skinning and blend shapes.
+/// Meshes to read geometry from instead of the final mesh, for skinning and
+/// blend shapes.
 struct GeometrySources
 {
-    /// Faces, face-vertex indices and normals. Null: decided by the converter.
-    MObject topologyMesh;
-    /// Points and extents. Null: same as topologyMesh.
-    MObject pointsMesh;
+    MObject topologyMesh; ///< Faces, indices and normals. Null: the converter decides.
+    MObject pointsMesh;   ///< Points and extent. Null: same as topologyMesh.
 };
 
-/// Writes the mesh attributes of the Maya mesh shape \p meshDagPath onto
-/// the existing \p usdMesh at time \p time. The color sets named in
-/// \p excludeColorSets are not written.
+/// Writes the attributes of the mesh shape \p meshDagPath onto \p usdMesh,
+/// skipping the color sets in \p excludeColorSets.
 MAYAUSD_CORE_PUBLIC
 bool writeMeshAttrs(
     const MDagPath&              meshDagPath,
