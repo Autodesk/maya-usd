@@ -21,6 +21,7 @@ import mayaUtils
 
 from maya import cmds
 from maya.api import OpenMaya
+from maya.api import OpenMayaRender
 import mayaUsd.lib as mayaUsdLib
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
@@ -283,8 +284,20 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             wireframeOnShaded=cmds.modelEditor(panel, query=True, wireframeOnShaded=True))
         self._setDisplayStyle('smoothShaded')
 
+        # Multisampling blends partly covered pixels; the tests count kept/dropped pixels.
+        for attribute in ('multiSampleEnable', 'multiSampleCount'):
+            name = 'hardwareRenderingGlobals.' + attribute
+            self.addCleanup(cmds.setAttr, name, cmds.getAttr(name))
+        self._setMultisample(None)
+
         self._snapshotCount = 0
         self._center = (SNAPSHOT_WIDTH // 2, SNAPSHOT_HEIGHT // 2)
+
+    def _setMultisample(self, count):
+        """Set the number of samples of the viewport, or turn multisampling off with None."""
+        cmds.setAttr('hardwareRenderingGlobals.multiSampleEnable', count is not None)
+        if count is not None:
+            cmds.setAttr('hardwareRenderingGlobals.multiSampleCount', count)
 
     def _setDisplayStyle(self, appearance, textures=False, wireframeOnShaded=False):
         """
@@ -513,6 +526,29 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             fractions.append(sum(1 for p in pixels if isCovered(p)) / float(len(pixels)))
         return fractions
 
+    def _ringAlpha(self, sigmas):
+        """
+        The mean alpha, and the fraction of partly covered pixels (alpha neither 0 nor 1), of the
+        last snapshot's pixels at the given distance from its center, in sigmas of a unit scale
+        splat.
+        """
+        image = self._image
+        self.assertTrue(image.hasAlphaChannel())
+        cx, cy = self._center
+        inner = (sigmas - 0.05) * PIXELS_PER_UNIT
+        outer = (sigmas + 0.05) * PIXELS_PER_UNIT
+        total = partial = count = 0
+        for y in range(int(cy - outer), int(cy + outer) + 1):
+            for x in range(int(cx - outer), int(cx + outer) + 1):
+                if not inner ** 2 <= (x - cx) ** 2 + (y - cy) ** 2 <= outer ** 2:
+                    continue
+                alpha = ((image.pixel(x, y) >> 24) & 255) / 255.0
+                total += alpha
+                partial += 0.0 < alpha < 1.0
+                count += 1
+        self.assertGreater(count, 1000)
+        return total / count, partial / float(count)
+
     def _boxEdgePixels(self):
         """
         The number of drawn pixels in the strips above and below the splats of _defineRgbRow, where
@@ -653,6 +689,33 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         blobs = self._snapshotBlobs(box=box, step=1)
         self.assertAlmostEqual(red, blobs['red'].count / 400.0)
         self.assertAlmostEqual(blue, blobs['blue'].count / 400.0)
+
+    def _assertGaussianFalloff(self):
+        """
+        An opaque unit scale splat has the opacity exp(-d^2 / 2) at d sigmas: 0.61 at 1, 0.14 at 2.
+        Returns the fraction of partly covered pixels at 1 sigma.
+        """
+        stage = self._createStage()
+        self._defineSplats(stage, positions=[(0.0, 0.0, 0.0)], sh=shCoefficients([RED]))
+        self._takeSnapshot()
+
+        alpha1, partial1 = self._ringAlpha(1.0)
+        alpha2, _ = self._ringAlpha(2.0)
+        self.assertAlmostEqual(alpha1, math.exp(-0.5), delta=0.12)
+        self.assertAlmostEqual(alpha2, math.exp(-2.0), delta=0.08)
+        return partial1
+
+    def testOneSampleFollowsTheGaussianFalloff(self):
+        """Without multisampling no pixel is partly covered."""
+        self.assertEqual(self._assertGaussianFalloff(), 0.0)
+
+    def testMultisampleAveragesTheNoise(self):
+        """With multisampling the mean opacity is unchanged and most pixels are partial."""
+        # The HLSL pixel stage has no per-sample coverage.
+        if OpenMayaRender.MRenderer.drawAPI() == OpenMayaRender.MRenderer.kDirectX11:
+            self.skipTest('Per-sample coverage is only in the GLSL pixel stage')
+        self._setMultisample(8)
+        self.assertGreater(self._assertGaussianFalloff(), 0.5)
 
     def testPositionsOnlyUsesDefaults(self):
         """
