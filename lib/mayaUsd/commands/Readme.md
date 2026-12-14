@@ -352,7 +352,9 @@ deformer chain has a cycle, a warning is issued and the deformed mesh is used
 instead.
 
 In an export:
-- The meshes are written at the default time only.
+- Meshes that get a rest pose are written at the default time only. Meshes
+  without deformers, or that fall back to the deformed mesh, are exported as
+  without `-restPose`, animation included.
 - Skinned meshes and meshes with exported blend shapes keep the input mesh of
   their skinCluster or blendShape. The skinning and blend shape data are bound
   to that mesh, so points from further up the chain wouldn't match them, and

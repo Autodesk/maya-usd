@@ -181,6 +181,21 @@ class testUsdExportMeshRestPose(unittest.TestCase):
         plain = self._exportMesh('noDeformersPlain', 'plainCube', restPose=False)
         self.assertEqual(list(rest.GetPointsAttr().Get()), list(plain.GetPointsAttr().Get()))
 
+    def testNoDeformersHistoryAnimationKept(self):
+        # Without deformers there is no rest pose to take, so animated
+        # mesh-editing history exports as it does without restPose.
+        cube = cmds.polyCube(name='bevelCube')[0]
+        bevel = cmds.polyBevel3(cube + '.e[0]', offset=0.1)[0]
+        cmds.setKeyframe(bevel, attribute='offset', time=1, value=0.1)
+        cmds.setKeyframe(bevel, attribute='offset', time=10, value=0.4)
+
+        plain = self._exportMesh('bevelPlain', 'bevelCube', frameRange=(1, 10))
+        rest = self._exportMesh('bevelRest', 'bevelCube', frameRange=(1, 10), restPose=True)
+        points = rest.GetPointsAttr()
+        self.assertEqual(points.GetNumTimeSamples(), plain.GetPointsAttr().GetNumTimeSamples())
+        self.assertGreater(points.GetNumTimeSamples(), 1)
+        self.assertNotEqual(list(points.Get(1)), list(points.Get(10)))
+
     def testUnits(self):
         rp.buildTube()
         restCm = self._exportMesh('unitsRestCm', 'tube', restPose=True, unit='cm')

@@ -43,8 +43,8 @@ namespace UsdMayaMeshConverter {
 /// \p meshDagPath (a shape or its transform) at \p time. No transform,
 /// material or skinning data is written.
 ///
-/// On failure, issues a runtime error, removes the prim spec it created and
-/// returns an invalid mesh.
+/// On failure, issues a runtime error and returns an invalid mesh. The input
+/// is validated before anything is authored; there is no rollback after that.
 MAYAUSD_CORE_PUBLIC
 UsdGeomMesh convertToUsdMesh(
     const MDagPath&             meshDagPath,
@@ -57,6 +57,12 @@ UsdGeomMesh convertToUsdMesh(
 /// \name For the mesh writer
 /// Use convertToUsdMesh() instead.
 /// @{
+
+/// Returns the mesh at the start of the deformer chain of \p meshDagPath, or a
+/// null object when there are no deformers or no usable rest pose (a warning
+/// is issued in the latter case).
+MAYAUSD_CORE_PUBLIC
+MObject getRestPoseMesh(const MDagPath& meshDagPath);
 
 /// Meshes to read geometry from instead of the final mesh, for skinning and
 /// blend shapes.

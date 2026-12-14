@@ -502,17 +502,22 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
         }
     }
 
+    // The rest pose replaces the deformed mesh only when there are deformers to
+    // walk past. The skinning and blend shape data are bound to the input of the
+    // skinCluster or blendShape, so those meshes keep it: points from further up
+    // the deformer chain would not match the binding.
+    if (usdTime.IsDefault()) {
+        _restPoseMesh = exportArgs.restPose && !shouldExportBlendShapes && _skelInputMesh.isNull()
+            ? UsdMayaMeshConverter::getRestPoseMesh(GetDagPath())
+            : MObject();
+    }
+
     // NOTE: (yliangsiew) Write out the final deformed mesh extents for each frame here.
-    // The rest pose is static, so only its default time is written, unless the
-    // mesh is skinned or has blend shapes: their animation is still exported and
-    // the SkelRoot bounds must follow it.
     MDagPath deformedMeshDagPath = this->GetDagPath();
     MObject  deformedMesh = deformedMeshDagPath.node();
-    if (usdTime.IsDefault() || !exportArgs.restPose || !_skelInputMesh.isNull()) {
-        bStat = this->writeAnimatedMeshExtents(deformedMesh, usdTime);
-        if (!bStat) {
-            return false;
-        }
+    bStat = this->writeAnimatedMeshExtents(deformedMesh, usdTime);
+    if (!bStat) {
+        return false;
     }
 
     // Return if usdTime does not match if shape is animated.
@@ -526,18 +531,9 @@ bool PxrUsdTranslators_MeshWriter::writeMeshAttrs(
     // Set mesh attrs ==========
     // The geometry (points, topology, normals) and all the other per-mesh data
     // are written by the shared mesh converter. Here we only pick the geometry
-    // sources needed for skinning and blend shapes.
-    //
-    // The skinning and blend shape data are bound to the input of the skinCluster
-    // or blendShape, so their meshes are kept even with the rest pose: points from
-    // further up the deformer chain would not match the binding, and UsdSkel
-    // would not reproduce the Maya deformation. With the rest pose, deformers
-    // upstream of them stay baked in the points, as without it. Only meshes with
-    // neither are left to the converter's rest pose.
+    // sources needed for the rest pose, skinning and blend shapes.
     UsdMayaMeshConverter::GeometrySources sources;
-    if (!exportArgs.restPose || shouldExportBlendShapes || !_skelInputMesh.isNull()) {
-        sources.topologyMesh = geomMeshObj;
-    }
+    sources.topologyMesh = _restPoseMesh.isNull() ? geomMeshObj : _restPoseMesh;
 
     /*
      NOTE: (yliangsiew) Because we cannot assume that the first frame of export
@@ -620,7 +616,7 @@ bool PxrUsdTranslators_MeshWriter::isMeshAnimated() const
     // Note that _HasAnimCurves() as computed by UsdMayaTransformWriter is
     // whether the finalMesh is animated.
     // The rest pose is static: it is written at the default time only.
-    if (_GetExportArgs().restPose) {
+    if (!_restPoseMesh.isNull()) {
         return false;
     }
     return _skelInputMesh.isNull() ? _HasAnimCurves() : false;

@@ -19,8 +19,8 @@ For each mesh, the converter writes:
 - holes (Maya invisible faces);
 - UV sets, color sets, display color and opacity;
 - component tags, as GeomSubsets (`familyName = "componentTag"`);
-- `doubleSided`, `orientation` and the reference object (pref), at the default
-  time only.
+- `doubleSided`, `orientation` and the reference object (pref). These can't be
+  animated, so they are written at the default time whatever time you pass.
 
 It does not write:
 - transforms: the Mesh prim has no xformOps, and its points are in the mesh's
@@ -67,9 +67,8 @@ for shape in cmds.ls(selection=True, dag=True, type='mesh', noIntermediate=True,
 
 - `convertToUsdMesh(mayaPath, stage, path, options={}, time=Default)` returns
   the `UsdGeom.Mesh`, written in the stage's current edit target. Ancestor
-  prims missing on the stage are defined as typeless prims. On failure, it
-  raises `Tf.ErrorException` and removes the prim it created. It never removes
-  a prim spec that was already in the edit target.
+  prims missing on the stage are defined as typeless prims. If the Maya path
+  or mesh is invalid, it raises `Tf.ErrorException` before authoring anything.
 - `convertToUsdMesh()` authors no stage metadata. Set `metersPerUnit` and
   `upAxis` with `UsdGeom.SetStageMetersPerUnit()` and
   `UsdGeom.SetStageUpAxis()`. The points are in Maya's working unit

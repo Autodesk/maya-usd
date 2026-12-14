@@ -24,7 +24,7 @@ from maya import standalone
 import maya.internal.common.utils.componenttag as ctag_utils
 import maya.internal.common.utils.geometry as geo_utils
 
-from pxr import Sdf, Tf, Usd, UsdGeom
+from pxr import Sdf, Tf, Usd, UsdGeom, UsdUtils
 
 from mayaUsd import lib as mayaUsdLib
 
@@ -197,6 +197,23 @@ class testMeshConverter(unittest.TestCase):
             mayaUsdLib.MeshConverter.convertToUsdMesh('doesNotExist', stage, '/missing')
         self.assertFalse(stage.GetPrimAtPath('/missing'))
 
+    def testFailureAuthorsNothing(self):
+        # The input is validated before anything is authored: no ancestor is
+        # left behind, and a spec that was already there is untouched.
+        group = cmds.group(empty=True, name='emptyGroup')
+
+        stage = Usd.Stage.CreateInMemory()
+        with self.assertRaises(Tf.ErrorException):
+            mayaUsdLib.MeshConverter.convertToUsdMesh(group, stage, '/a/b/m')
+        self.assertFalse(stage.GetRootLayer().GetPrimAtPath('/a'))
+
+        stage = Usd.Stage.CreateInMemory()
+        stage.DefinePrim('/a', 'Xform')
+        layerBefore = stage.GetRootLayer().ExportToString()
+        with self.assertRaises(Tf.ErrorException):
+            mayaUsdLib.MeshConverter.convertToUsdMesh(group, stage, '/a/b/m')
+        self.assertEqual(stage.GetRootLayer().ExportToString(), layerBefore)
+
     def testMissingParents(self):
         cmds.polyCylinder(name='tube')
         stage = Usd.Stage.CreateInMemory()
@@ -206,6 +223,28 @@ class testMeshConverter(unittest.TestCase):
         self.assertEqual(prim.GetTypeName(), 'Mesh')
         self.assertEqual(UsdGeom.Xformable(prim).GetOrderedXformOps(), [])
         self.assertFalse(prim.GetAttribute('xformOpOrder').HasAuthoredValue())
+
+    def testTimeSampleOnlyWritesGprimAttrs(self):
+        # A call that never passes the default time still gets the attributes
+        # that can't be animated. Maya meshes are double-sided by default, and
+        # the USD fallback is single-sided.
+        cube = cmds.polyCube(name='cube')[0]
+        flipped = cmds.polyCube(name='flipped')[0]
+        flippedShape = cmds.listRelatives(flipped, shapes=True)[0]
+        cmds.setAttr(flippedShape + '.doubleSided', 0)
+        cmds.setAttr(flippedShape + '.opposite', 1)
+
+        stage = Usd.Stage.CreateInMemory()
+        mesh = mayaUsdLib.MeshConverter.convertToUsdMesh(
+            cube, stage, '/cube', {'referenceObjectMode': 'defaultToMesh'},
+            time=Usd.TimeCode(1))
+        self.assertTrue(mesh.GetDoubleSidedAttr().Get(Usd.TimeCode.Default()))
+        self.assertTrue(mesh.GetPrim().HasAttribute('primvars:' + UsdUtils.GetPrefName()))
+
+        mesh = mayaUsdLib.MeshConverter.convertToUsdMesh(
+            flipped, stage, '/flipped', time=Usd.TimeCode(1))
+        self.assertEqual(mesh.GetOrientationAttr().Get(Usd.TimeCode.Default()),
+                         UsdGeom.Tokens.leftHanded)
 
     # -------------------------------------------------------------- rest pose
 

@@ -86,6 +86,10 @@ private:
     /// Input mesh before any skeletal deformations, cached between iterations.
     MObject _skelInputMesh;
 
+    /// Rest pose mesh, found at the default time. Null unless restPose is on
+    /// and the mesh has deformers but no skinning or blend shapes.
+    MObject _restPoseMesh;
+
     /// The previous sample for the mesh extents. Cached between iterations.
     VtVec3fArray _prevMeshExtentsSample;
 

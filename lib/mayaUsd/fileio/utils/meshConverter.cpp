@@ -75,10 +75,16 @@ bool _ResolveMeshShape(const MDagPath& inputPath, MDagPath* meshPath)
     return true;
 }
 
-// Returns the mesh at the start of the deformer chain, or a null object to use
-// the final mesh. Warns when a full rest pose cannot be found.
-MObject _GetRestPoseMesh(const MDagPath& meshDagPath, const MFnMesh& finalMesh)
+} // namespace
+
+MObject UsdMayaMeshConverter::getRestPoseMesh(const MDagPath& meshDagPath)
 {
+    MStatus       status;
+    const MFnMesh finalMesh(meshDagPath, &status);
+    if (!status) {
+        return MObject();
+    }
+
     bool          deformersRemain = false;
     const MObject restMesh = UsdMayaMeshWriteUtils::getRestPoseMesh(meshDagPath, &deformersRemain);
     if (deformersRemain) {
@@ -93,7 +99,6 @@ MObject _GetRestPoseMesh(const MDagPath& meshDagPath, const MFnMesh& finalMesh)
 
     // UVs, color sets and component tags come from the final mesh, so the rest
     // mesh must have the same topology.
-    MStatus       status;
     const MFnMesh restFn(restMesh, &status);
     if (!status || restFn.numVertices() != finalMesh.numVertices()
         || restFn.numPolygons() != finalMesh.numPolygons()
@@ -106,8 +111,6 @@ MObject _GetRestPoseMesh(const MDagPath& meshDagPath, const MFnMesh& finalMesh)
     }
     return restMesh;
 }
-
-} // namespace
 
 UsdGeomMesh UsdMayaMeshConverter::convertToUsdMesh(
     const MDagPath&             meshDagPath,
@@ -126,24 +129,13 @@ UsdGeomMesh UsdMayaMeshConverter::convertToUsdMesh(
         return UsdGeomMesh();
     }
 
+    // Validate before authoring anything: nothing is rolled back once writing
+    // starts. The helpers issue their own errors.
     MDagPath meshPath;
     if (!_ResolveMeshShape(meshDagPath, &meshPath))
         return UsdGeomMesh();
-
-    if (!UsdMayaMeshWriteUtils::isMeshValid(meshPath)) {
-        TF_RUNTIME_ERROR("Cannot convert invalid mesh '%s'.", meshPath.fullPathName().asChar());
+    if (!UsdMayaMeshWriteUtils::isMeshValid(meshPath))
         return UsdGeomMesh();
-    }
-
-    // Remove what this call authored if the conversion fails, but never a prim
-    // spec that was there before.
-    const bool hadPrimSpec = bool(stage->GetEditTarget().GetPrimSpecForScenePath(path));
-    const auto fail = [&]() {
-        if (!hadPrimSpec) {
-            stage->RemovePrim(path);
-        }
-        return UsdGeomMesh();
-    };
 
     UsdGeomMesh usdMesh = UsdGeomMesh::Define(stage, path);
     if (!usdMesh) {
@@ -151,34 +143,26 @@ UsdGeomMesh UsdMayaMeshConverter::convertToUsdMesh(
         return UsdGeomMesh();
     }
 
-    if (time.IsDefault()) {
-        // Gprim attributes (doubleSided, orientation), as the export prim writer
-        // writes them.
-        UsdMayaTranslatorGprim::Write(
-            meshPath.node(),
+    // Attributes that can't be animated go to the default time whatever the
+    // time code, so that a caller writing only time samples still gets them.
+    UsdMayaTranslatorGprim::Write(
+        meshPath.node(),
+        usdMesh,
+        nullptr,
+        UsdMayaTranslatorGprim::GetSidedness(args.geomSidedness));
+    if (args.referenceObjectMode != UsdMayaJobExportArgsTokens->none) {
+        UsdMayaMeshWriteUtils::exportReferenceMesh(
             usdMesh,
-            nullptr,
-            UsdMayaTranslatorGprim::GetSidedness(args.geomSidedness));
-
-        // Exporting the reference object only once, at the default time.
-        if (args.referenceObjectMode != UsdMayaJobExportArgsTokens->none) {
-            UsdMayaMeshWriteUtils::exportReferenceMesh(
-                usdMesh,
-                meshPath.node(),
-                args.referenceObjectMode == UsdMayaJobExportArgsTokens->defaultToMesh);
-        }
+            meshPath.node(),
+            args.referenceObjectMode == UsdMayaJobExportArgsTokens->defaultToMesh);
     }
 
     FlexibleSparseValueWriter localValueWriter(args.writeDefaults);
     if (!valueWriter)
         valueWriter = &localValueWriter;
 
-    if (!writeMeshAttrs(meshPath, usdMesh, args, time, valueWriter)) {
-        TF_RUNTIME_ERROR("Failed to convert mesh '%s'.", meshPath.fullPathName().asChar());
-        return fail();
-    }
-
-    return usdMesh;
+    // writeMeshAttrs() issues its own error.
+    return writeMeshAttrs(meshPath, usdMesh, args, time, valueWriter) ? usdMesh : UsdGeomMesh();
 }
 
 bool UsdMayaMeshConverter::writeMeshAttrs(
@@ -208,7 +192,7 @@ bool UsdMayaMeshConverter::writeMeshAttrs(
     // skinning, blend shapes or the rest pose.
     MObject topologyObj = sources.topologyMesh;
     if (topologyObj.isNull() && args.restPose) {
-        topologyObj = _GetRestPoseMesh(meshDagPath, finalMesh);
+        topologyObj = getRestPoseMesh(meshDagPath);
     }
     if (topologyObj.isNull()) {
         topologyObj = finalMesh.object();
