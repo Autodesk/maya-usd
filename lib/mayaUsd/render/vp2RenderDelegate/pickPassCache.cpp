@@ -29,11 +29,11 @@ void HdVP2PickPassCache::clear()
 
 const SdfPath& HdVP2PickPassCache::rprimIdOf(const MHWRender::MRenderItem& renderItem)
 {
-    const auto rprimId = _rprimIds.try_emplace(renderItem.InternalObjectId()).first;
-    if (rprimId->second.IsEmpty()) {
-        rprimId->second = HdVP2DrawItem::RenderItemToPrimPath(renderItem);
+    SdfPath& rprimId = _rprimIds[renderItem.InternalObjectId()];
+    if (rprimId.IsEmpty()) {
+        rprimId = HdVP2DrawItem::RenderItemToPrimPath(renderItem);
     }
-    return rprimId->second;
+    return rprimId;
 }
 
 UsdPrim
@@ -43,12 +43,13 @@ HdVP2PickPassCache::outermostInstanceOf(const UsdStageRefPtr& stage, const UsdPr
     // the outermost one. Each path is looked up on the stage only once per
     // pass.
     for (const SdfPath& prefix : instanceProxy.GetPath().GetPrefixes()) {
-        auto [instance, inserted] = _instancesOnPaths.try_emplace(prefix);
-        if (inserted) {
-            const UsdPrim prim = stage->GetPrimAtPath(prefix);
-            if (prim.IsInstance() && !prim.IsInstanceProxy()) {
-                instance->second = prim;
+        auto instance = _instancesOnPaths.find(prefix);
+        if (instance == _instancesOnPaths.end()) {
+            UsdPrim prim = stage->GetPrimAtPath(prefix);
+            if (!prim.IsInstance() || prim.IsInstanceProxy()) {
+                prim = UsdPrim();
             }
+            instance = _instancesOnPaths.emplace(prefix, std::move(prim)).first;
         }
         if (instance->second) {
             return instance->second;
