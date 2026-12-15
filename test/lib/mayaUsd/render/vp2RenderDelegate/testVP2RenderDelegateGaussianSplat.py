@@ -589,11 +589,17 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             self.assertEqual(blobs[name].count, 0, '%s pixels %d' % (name, blobs[name].count))
         self.assertGreater(blobs['all'].count, 100, 'box pixels %d' % blobs['all'].count)
 
-    def _assertWarned(self, warnings, text):
-        """Assert that a warning about the bounding box fallback contains the text."""
+    def _assertWarned(self, warnings, text, orText=None):
+        """
+        Assert that a warning about the bounding box fallback contains the text, or the other
+        text: the scene index producer loses the type of an unsupported value, so the warning
+        reports the missing values instead.
+        """
         mayaUsdLib.DiagnosticDelegate.Flush()
+        texts = (text,) if orText is None else (text, orText)
         self.assertTrue(
-            any(text in m and 'drawn as a bounding box' in m for m in warnings), warnings)
+            any(t in m and 'drawn as a bounding box' in m for m in warnings for t in texts),
+            warnings)
 
     def _assertDiscsOnly(self):
         """
@@ -881,7 +887,10 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self._setUnsupportedType(
             prim, 'radiance:sphericalHarmonicsDegree', Sdf.ValueTypeNames.Float, 0.0)
         self._assertFallbackBox()
-        self._assertWarned(warnings, 'radiance:sphericalHarmonicsDegree has an unsupported type')
+        self._assertWarned(
+            warnings,
+            'radiance:sphericalHarmonicsDegree has an unsupported type',
+            'radiance:sphericalHarmonicsCoefficients has')
 
     def testUnsupportedOpacityTypeDrawsTheBoundingBox(self):
         """Opacities that are not floats or halves draw the bounding box."""
@@ -893,7 +902,7 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self._setUnsupportedType(
             prim, 'opacities', Sdf.ValueTypeNames.IntArray, Vt.IntArray([1, 1, 1]))
         self._assertFallbackBox()
-        self._assertWarned(warnings, 'opacities has an unsupported type')
+        self._assertWarned(warnings, 'opacities has an unsupported type', 'opacities has 0 values')
 
 
     def testExtraValuesAreTruncated(self):

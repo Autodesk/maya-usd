@@ -1044,6 +1044,14 @@ void HdVP2SceneIndexProducer::PopulateSelection(
         }
     }
 
+    // UsdImagingSelectionSceneIndex only selects the prim types on its internal whitelist, which
+    // has no particleField, so the splats under the selected path are added here.
+    for (const SdfPath& path : HdSceneIndexPrimView(_selectionSceneIndex, usdPath)) {
+        if (_selectionSceneIndex->GetPrim(path).primType == HdPrimTypeTokens->particleField) {
+            result->AddRprim(HdSelection::HighlightModeSelect, ToIndexPath(path));
+        }
+    }
+
     _selectionSceneIndex->ClearSelection();
 }
 
