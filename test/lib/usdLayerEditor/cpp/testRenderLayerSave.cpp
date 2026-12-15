@@ -21,11 +21,18 @@
 #include <usdLayerEditor/lib/utilSerialization.h>
 #include <usdLayerEditor/ui/saveLayersDialog.h>
 
+#include <usdUfe/ufe/Utils.h>
+
+#include <pxr/base/tf/errorMark.h>
 #include <pxr/base/vt/dictionary.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
+#include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/stage.h>
+
+#include <ufe/pathString.h>
+#include <ufe/runTimeMgr.h>
 
 #include <QtWidgets/QLineEdit>
 #include <ghc/fs_std.hpp>
@@ -83,22 +90,12 @@ size_t countDirtyLayer(
         layersInfo._dirtyFileBackedLayers.begin(), layersInfo._dirtyFileBackedLayers.end(), layer));
 }
 
-#if PXR_VERSION >= 2408
-// Composes the layer the way Render Setup does for its active render layer: through a sub-layer
-// expression on the session layer, which a walk of the sub-layer paths cannot resolve.
-void setActiveRenderLayerExpression(
-    const PXR_NS::UsdStageRefPtr& stage,
-    const std::string&            identifier)
+// Composes the layer the way Render Setup does for its active render layer: as a sub-layer of
+// the session layer.
+void setActiveRenderLayer(const PXR_NS::UsdStageRefPtr& stage, const std::string& identifier)
 {
-    auto                 session = stage->GetSessionLayer();
-    PXR_NS::VtDictionary variables;
-    variables["adskActiveRenderLayer"] = PXR_NS::VtValue(identifier);
-    session->SetExpressionVariables(variables);
-    if (session->GetNumSubLayerPaths() == 0) {
-        session->InsertSubLayerPath("`${adskActiveRenderLayer}`", 0);
-    }
+    stage->GetSessionLayer()->InsertSubLayerPath(identifier, 0);
 }
-#endif
 
 } // namespace
 
@@ -178,14 +175,13 @@ TEST(RenderLayerSave, GetLayersToSaveFromStage_WithoutRenderLayerFns_IsUnchanged
     EXPECT_EQ(layersInfo._anonLayers.size(), 2u);
 }
 
-#if PXR_VERSION >= 2408
 TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveRenderLayerOnce)
 {
     ScopedLayerEditorDCCFunctions guard;
 
     auto stage = PXR_NS::UsdStage::CreateInMemory();
     auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
-    setActiveRenderLayerExpression(stage, renderLayer->GetIdentifier());
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
     ASSERT_TRUE(stage->HasLocalLayer(renderLayer));
     stubRenderLayers({ renderLayer });
 
@@ -193,6 +189,10 @@ TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveRenderLayerOnce)
     Serialization::getLayersToSaveFromStage(stage, "test_obj", layersInfo);
 
     EXPECT_EQ(countAnonLayer(layersInfo, renderLayer), 1u);
+    ASSERT_FALSE(layersInfo._anonLayers.empty());
+    EXPECT_EQ(layersInfo._anonLayers.front().layer, renderLayer);
+    EXPECT_EQ(layersInfo._anonLayers.front().parent._layerParent, nullptr);
+    EXPECT_TRUE(layersInfo._anonLayers.front().parent._objectPath.empty());
 }
 
 TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveDirtyFileBackedRenderLayerOnce)
@@ -203,7 +203,7 @@ TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveDirtyFileBackedRend
     auto stage = PXR_NS::UsdStage::CreateInMemory();
     auto renderLayer = PXR_NS::SdfLayer::CreateNew(tempDir.file("renderLayer1.usda"));
     ASSERT_TRUE(renderLayer);
-    setActiveRenderLayerExpression(stage, renderLayer->GetIdentifier());
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
     ASSERT_TRUE(stage->HasLocalLayer(renderLayer));
     renderLayer->SetComment("dirty");
     stubRenderLayers({ renderLayer });
@@ -212,8 +212,8 @@ TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveDirtyFileBackedRend
     Serialization::getLayersToSaveFromStage(stage, "test_obj", layersInfo);
 
     EXPECT_EQ(countDirtyLayer(layersInfo, renderLayer), 1u);
+    EXPECT_EQ(countAnonLayer(layersInfo, renderLayer), 0u);
 }
-#endif
 
 TEST(RenderLayerSave, GetSaveableRenderLayers_IncludesLayersInTheLayerStack)
 {
@@ -342,6 +342,68 @@ void stubSaveCallRecording(
     setSerializationFns(serialization);
 }
 
+// Installs renderLayerFns with the given render layers and a renderLayerSaved callback
+// standing in for the render layer manager, which swaps the session sub-layer.
+void stubRenderLayersWithSessionSwap(const std::vector<PXR_NS::SdfLayerRefPtr>& renderLayers)
+{
+    stubRenderLayers(renderLayers);
+    RenderLayerFns fns = layerEditorDCCFunctions().renderLayer;
+    fns.renderLayerSaved
+        = [](const PXR_NS::UsdStageRefPtr& s, const std::string& oldId, const std::string& newId) {
+              s->GetSessionLayer()->GetSubLayerPaths().Replace(oldId, newId);
+          };
+    setRenderLayerFns(fns);
+}
+
+// Exposes protected onSaveAll for direct invocation in headless tests.
+class TestableSaveLayersDialog : public SaveLayersDialog
+{
+public:
+    using SaveLayersDialog::SaveLayersDialog;
+    void callOnSaveAll() { onSaveAll(); }
+};
+
+// Minimal UFE runtime and stage accessor so updateTargetLayer(objectPath, ...) resolves the
+// stage during SaveLayersDialog::onSaveAll when saving an anonymous root.
+struct ScopedTestUfeStage
+{
+    explicit ScopedTestUfeStage(PXR_NS::UsdStageRefPtr& activeStage)
+        : _rtId(Ufe::RunTimeMgr::instance().register_("TestDCC", Ufe::RunTimeMgr::Handlers {}))
+    {
+        sActiveStage = &activeStage;
+        Ufe::PathString::registerPathComponentSeparator(_rtId, '|');
+        UsdUfe::setStageAccessorFn(&stageAccessor);
+    }
+
+    ~ScopedTestUfeStage()
+    {
+        sActiveStage = nullptr;
+        Ufe::PathString::unregisterPathComponentSeparator(_rtId, '|');
+        Ufe::RunTimeMgr::instance().unregister(_rtId);
+    }
+
+    static PXR_NS::UsdStageWeakPtr stageAccessor(const Ufe::Path&)
+    {
+        return sActiveStage ? PXR_NS::UsdStageWeakPtr(*sActiveStage) : PXR_NS::UsdStageWeakPtr {};
+    }
+
+    static PXR_NS::UsdStageRefPtr* sActiveStage;
+    Ufe::Rtid                      _rtId;
+};
+
+PXR_NS::UsdStageRefPtr* ScopedTestUfeStage::sActiveStage = nullptr;
+
+std::vector<fs::filesystem::path> usdFilesInDir(const std::string& dir)
+{
+    std::vector<fs::filesystem::path> files;
+    for (const auto& entry : fs::filesystem::directory_iterator(dir)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".usd") {
+            files.push_back(entry.path());
+        }
+    }
+    return files;
+}
+
 } // namespace
 
 TEST(RenderLayerSave, SaveAnonymousLayer_RenderLayer_RepointsRegistry)
@@ -369,6 +431,46 @@ TEST(RenderLayerSave, SaveAnonymousLayer_RenderLayer_RepointsRegistry)
     EXPECT_NE(record.newIdentifier.find("renderLayer1.usd"), std::string::npos);
     EXPECT_EQ(record.updateRootLayerCalls, 0)
         << "a render layer is never the DCC object's root layer";
+}
+
+TEST(RenderLayerSave, SaveAnonymousLayer_TargetedRenderLayer_EditTargetFollows)
+{
+    ScopedLayerEditorDCCFunctions guard;
+    ScopedTempDir                 tempDir("le_render_layer_target_test");
+
+    auto stage = PXR_NS::UsdStage::CreateInMemory();
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
+    stage->SetEditTarget(PXR_NS::UsdEditTarget(renderLayer));
+    stubRenderLayersWithSessionSwap({ renderLayer });
+
+    Serialization::PathInfo pathInfo;
+    pathInfo.absolutePath = tempDir.file("renderLayer1.usd");
+    auto newLayer = Serialization::saveAnonymousLayer(
+        stage, renderLayer, pathInfo, Serialization::LayerParent {});
+
+    ASSERT_TRUE(newLayer);
+    EXPECT_EQ(stage->GetEditTarget().GetLayer(), newLayer);
+}
+
+TEST(RenderLayerSave, SaveAnonymousLayer_UntargetedRenderLayer_EditTargetUnchanged)
+{
+    ScopedLayerEditorDCCFunctions guard;
+    ScopedTempDir                 tempDir("le_render_layer_untargeted_test");
+
+    auto stage = PXR_NS::UsdStage::CreateInMemory();
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
+    stage->SetEditTarget(PXR_NS::UsdEditTarget(stage->GetRootLayer()));
+    stubRenderLayersWithSessionSwap({ renderLayer });
+
+    Serialization::PathInfo pathInfo;
+    pathInfo.absolutePath = tempDir.file("renderLayer1.usd");
+    auto newLayer = Serialization::saveAnonymousLayer(
+        stage, renderLayer, pathInfo, Serialization::LayerParent {});
+
+    ASSERT_TRUE(newLayer);
+    EXPECT_EQ(stage->GetEditTarget().GetLayer(), stage->GetRootLayer());
 }
 
 // --- asset paths on save ------------------------------------------------------
@@ -583,6 +685,85 @@ TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_CollidingSuggestedPathsAreDis
 
     EXPECT_GE(rowCount, 2) << "the stub stage's anonymous layer plus the render layer";
     EXPECT_EQ(paths.size(), static_cast<size_t>(rowCount)) << "suggested paths must be unique";
+}
+
+TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_ActiveRenderLayerIsListedOnce)
+{
+    auto stage = _sessionState.stageEntry()._stage;
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
+    stubRenderLayers({ renderLayer });
+
+    PXR_NS::TfErrorMark mark;
+    SaveLayersDialog    dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
+
+    EXPECT_EQ(dlg.stageLayers().count(renderLayer), 1u);
+    EXPECT_NE(dlg.findEntry(renderLayer), nullptr);
+    EXPECT_TRUE(mark.IsClean()) << "no 'Failed verification' from SaveLayerPathRow";
+}
+
+TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_SaveAll_SavesTargetedRenderLayerOnce)
+{
+    for (const bool anonymousRoot : { false, true }) {
+        SCOPED_TRACE(anonymousRoot ? "anonymous root" : "file-backed root");
+
+        ScopedTempDir saveDir(anonymousRoot ? "le_save_all_anon_root" : "le_save_all_file_root");
+        FileSystemFns fsFns = layerEditorDCCFunctions().fileSystem;
+        fsFns.getDCCSceneDir = [&saveDir]() { return saveDir.path(); };
+        setFileSystemFns(fsFns);
+
+        ScopedTempDir          rootDir("le_save_all_root_backing");
+        PXR_NS::UsdStageRefPtr stage = anonymousRoot
+            ? PXR_NS::UsdStage::CreateInMemory()
+            : PXR_NS::UsdStage::CreateNew(rootDir.file("root.usda"));
+        ASSERT_TRUE(stage);
+
+        ScopedTestUfeStage ufeStage(stage);
+        if (anonymousRoot) {
+            // Reopen on the saved root keeping the session layer, matching Maya's proxy shape.
+            SerializationFns serialization = layerEditorDCCFunctions().serialization;
+            serialization.updateDCCObjectRootLayer = [&stage](
+                                                         const std::string&,
+                                                         const std::string&,
+                                                         const PXR_NS::SdfLayerRefPtr& newRoot,
+                                                         bool,
+                                                         DccObjectRootLayerPathMode) {
+                stage = PXR_NS::UsdStage::Open(newRoot, stage->GetSessionLayer());
+            };
+            setSerializationFns(serialization);
+        }
+
+        SessionState::StageEntry entry;
+        entry._id = "custom_stage";
+        entry._stage = stage;
+        entry._displayName = "custom_stage";
+        entry._dccObjectPath = "|custom_stage";
+        _sessionState.setStageEntry(entry);
+
+        auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+        setActiveRenderLayer(stage, renderLayer->GetIdentifier());
+        stage->SetEditTarget(PXR_NS::UsdEditTarget(renderLayer));
+        stubRenderLayersWithSessionSwap({ renderLayer });
+
+        PXR_NS::TfErrorMark      mark;
+        TestableSaveLayersDialog dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
+        dlg.callOnSaveAll();
+
+        EXPECT_TRUE(mark.IsClean());
+        EXPECT_TRUE(dlg.layersWithErrorPairs().isEmpty());
+        EXPECT_TRUE(dlg.layersNotSaved().isEmpty());
+
+        const auto   usdFiles = usdFilesInDir(saveDir.path());
+        const size_t expectedFiles = anonymousRoot ? 2u : 1u;
+        EXPECT_EQ(usdFiles.size(), expectedFiles);
+
+        const auto subPaths = stage->GetSessionLayer()->GetSubLayerPaths();
+        ASSERT_EQ(subPaths.size(), 1u);
+        auto savedLayer = PXR_NS::SdfLayer::Find(subPaths[0]);
+        ASSERT_TRUE(savedLayer);
+        EXPECT_TRUE(fs::filesystem::exists(savedLayer->GetRealPath()));
+        EXPECT_EQ(stage->GetEditTarget().GetLayer(), savedLayer);
+    }
 }
 
 } // namespace UsdLayerEditor

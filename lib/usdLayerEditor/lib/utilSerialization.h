@@ -198,6 +198,7 @@ LAYEREDITOR_PUBLIC void getLayersToSaveFromStage(
 
 /*! \brief Adds the render layers of the stage to the layers to save. Already done by
     getLayersToSaveFromStage, for callers that gather the other layers some other way.
+    An entry already collected for the same render layer is replaced.
  */
 LAYEREDITOR_PUBLIC void
 appendRenderLayers(const PXR_NS::UsdStageRefPtr& stage, StageLayersToSave& layersInfo);
