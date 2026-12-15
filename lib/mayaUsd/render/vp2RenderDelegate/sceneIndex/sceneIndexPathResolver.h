@@ -33,8 +33,8 @@ PXR_NAMESPACE_OPEN_SCOPE
     HdxPrimOriginInfo::FromPickHits handles each hit separately. It caches the
     rprim's instancers, but for every hit it reads the instance prim at each
     nesting level again, even though many hits share them. For n instances
-    nested d levels deep, that is about n * (d + 1) GetPrim calls: 1,000,000
-    calls and ~11 s for the 200,000 instances of StressTest_HierarchyRefs.usda.
+    nested d levels deep, that is about n * (d + 1) GetPrim calls; for a stress
+    scene with 200,000 instances, about 1,000,000 calls and ~11 s.
 
     This class reads the rprim, its instancers and each instance prim only once
     per call.

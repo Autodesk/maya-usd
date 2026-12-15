@@ -19,8 +19,10 @@
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
 
+#include <algorithm>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -49,6 +51,8 @@ SdfPathVector HdVP2SceneIndexPathResolver::resolve(
 
     SdfPath                     path = chainPath;
     HdContainerDataSourceHandle source = primSource;
+
+    std::vector<SdfPath> visited { chainPath };
     for (;;) {
         const HdPathArrayDataSourceHandle instancedBy
             = HdInstancedBySchema::GetFromParent(source).GetPaths();
@@ -57,7 +61,11 @@ SdfPathVector HdVP2SceneIndexPathResolver::resolve(
         if (instancers.empty() || instancers.AsConst()[0].IsEmpty()) {
             break;
         }
-        const SdfPath                     instancer = instancers.AsConst()[0];
+        const SdfPath instancer = instancers.AsConst()[0];
+        if (std::find(visited.begin(), visited.end(), instancer) != visited.end()) {
+            break;
+        }
+        visited.push_back(instancer);
         const HdContainerDataSourceHandle instancerSource
             = sceneIndex.GetPrim(instancer).dataSource;
 
