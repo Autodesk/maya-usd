@@ -26,6 +26,7 @@
 # MAYA_HAS_DISPLAY_STYLE_ALL_VIEWPORTS Presence of MFrameContext::getDisplayStyleOfAllViewports.
 # MAYA_ARRAY_ITERATOR_DIFFERENCE_TYPE_SUPPORT Presence of maya array iterator difference_type trait
 # MAYA_HAS_GET_MEMBER_PATHS Presence of MFnSet::getMemberPaths
+# MAYA_HAS_GAUSSIAN_SPLATS_API Presence of MFnGaussianSplats
 # MAYA_HAS_DISPLAY_LAYER_API Presence of MFnDisplayLayer
 # MAYA_HAS_NEW_DISPLAY_LAYER_MESSAGING_API Presence of MDisplayLayerMemberChangedFunction
 # MAYA_HAS_RENDER_ITEM_HIDE_ON_PLAYBACK_API Presence of MRenderItem has HideOnPlayback API
@@ -432,6 +433,15 @@ if(MAYA_INCLUDE_DIRS AND EXISTS "${MAYA_INCLUDE_DIR}/maya/MFnSet.h")
     if(MAYA_HAS_API)
         set(MAYA_HAS_GET_MEMBER_PATHS TRUE CACHE INTERNAL "hasGetMemberPaths")
         message(STATUS "Maya MFnSet has getMemberPaths function")
+    endif()
+endif()
+
+set(MAYA_HAS_GAUSSIAN_SPLATS_API FALSE CACHE INTERNAL "hasGaussianSplatsAPI")
+if(MAYA_INCLUDE_DIRS AND EXISTS "${MAYA_INCLUDE_DIR}/maya/MFnGaussianSplats.h")
+    file(STRINGS ${MAYA_INCLUDE_DIR}/maya/MFnGaussianSplats.h MAYA_HAS_API REGEX "getBaseColorCoefficients")
+    if(MAYA_HAS_API)
+        set(MAYA_HAS_GAUSSIAN_SPLATS_API TRUE CACHE INTERNAL "hasGaussianSplatsAPI")
+        message(STATUS "Maya has MFnGaussianSplats API")
     endif()
 endif()
 

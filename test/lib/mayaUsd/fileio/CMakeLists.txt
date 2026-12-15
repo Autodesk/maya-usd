@@ -36,6 +36,13 @@ if(CMAKE_UFE_V3_FEATURES_AVAILABLE)
     )
 endif()
 
+# Edit as Maya of a Gaussian splat prim needs the MFnGaussianSplats API to read the splats.
+if(CMAKE_UFE_V3_FEATURES_AVAILABLE AND MAYA_HAS_GAUSSIAN_SPLATS_API)
+    list(APPEND TEST_SCRIPT_FILES
+        testEditAsMayaGaussianSplat.py
+    )
+endif()
+
 if(UFE_TRIE_NODE_HAS_CHILDREN_COMPONENTS_ACCESSOR)
     list(APPEND TEST_SCRIPT_FILES
         testHideOrphanedNodes.py

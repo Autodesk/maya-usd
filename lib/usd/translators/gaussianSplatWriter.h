@@ -30,12 +30,13 @@
 
 namespace MAYAUSD_NS_DEF {
 
-/// Exports a Maya gaussianSplat node as a UsdVolParticleField3DGaussianSplat prim.
+/// Exports a Maya gaussianSplatShape as a UsdVolParticleField3DGaussianSplat prim.
 ///
-/// The node's splats can only be read from its .ply file, which is not done, so only the prim
-/// type is defined. The point edits made in Maya are authored as sparse array edits by the
-/// GaussianSplatUpdater when an edited USD prim is merged back, since that is the only case
-/// where the base arrays they apply to exist.
+/// The splats are read with MFnGaussianSplats, so with their point edits and without the deleted
+/// splats, and written in the order of their point index: positions, orientations, scales,
+/// opacities, the spherical harmonics (with the exact base color) and the extent. The positions,
+/// scales and extent are converted to the units of the USD stage. If the splats cannot be read,
+/// an error is reported and only the prim is exported.
 class GaussianSplatWriter : public PXR_NS::UsdMayaPrimWriter
 {
 public:

@@ -45,16 +45,23 @@ target_sources(${TARGET_NAME}
 if(USD_VERSION VERSION_GREATER_EQUAL "0.26.05")
     target_sources(${TARGET_NAME}
         PRIVATE
-            gaussianSplatPointEdits.cpp
-            gaussianSplatReader.cpp
-            gaussianSplatWriter.cpp
+            gaussianSplatData.cpp
     )
-    # Edit as Maya requires UFE path mapping.
-    if(CMAKE_UFE_V3_FEATURES_AVAILABLE)
+    # Creating and reading the splats of a shape needs MFnGaussianSplats.
+    if(MAYA_HAS_GAUSSIAN_SPLATS_API)
         target_sources(${TARGET_NAME}
             PRIVATE
-                gaussianSplatUpdater.cpp
+                gaussianSplatReader.cpp
+                gaussianSplatWriter.cpp
         )
+        # Edit as Maya requires UFE path mapping.
+        if(CMAKE_UFE_V3_FEATURES_AVAILABLE)
+            target_sources(${TARGET_NAME}
+                PRIVATE
+                    gaussianSplatPointEdits.cpp
+                    gaussianSplatUpdater.cpp
+            )
+        endif()
     endif()
 endif()
 
@@ -80,6 +87,13 @@ if (MAYA_HAS_OPENPBR_SURFACE_SHADER)
     target_compile_definitions(${TARGET_NAME}
         PRIVATE
         MAYA_HAS_OPENPBR_SURFACE_SHADER=1
+    )
+endif()
+
+if (MAYA_HAS_GAUSSIAN_SPLATS_API)
+    target_compile_definitions(${TARGET_NAME}
+        PRIVATE
+        MAYA_HAS_GAUSSIAN_SPLATS_API=1
     )
 endif()
 

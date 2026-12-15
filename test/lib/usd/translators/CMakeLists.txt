@@ -17,7 +17,6 @@ set(TEST_SCRIPT_FILES
     testUsdExportFileFormat.py
     testUsdExportFilterTypes.py
     testUsdExportFrameOffset.py
-    testUsdExportGaussianSplat.py
     testUsdExportGeomSubset.py
     testUsdExportInstances.py
     testUsdExportLayerAttributes.py
@@ -74,7 +73,6 @@ set(TEST_SCRIPT_FILES
     testUsdImportColorSets.py
     testUsdImportDisplacement.py
     testUsdImportExportScope.py
-    testUsdImportGaussianSplat.py
     testUsdImportExportTypelessDefs.py
 
     # To investigate: following test asserts in TDNshapeEditorManager.cpp, but
@@ -109,6 +107,14 @@ set(TEST_SCRIPT_FILES
     testUsdMayaAdaptorMetadata.py
     testUsdMayaAdaptorUndoRedo.py
 )
+
+# The Gaussian splat tests need the MFnGaussianSplats API to create and read the splats.
+if(MAYA_HAS_GAUSSIAN_SPLATS_API)
+    list(APPEND TEST_SCRIPT_FILES
+        testUsdExportGaussianSplat.py
+        testUsdImportGaussianSplat.py
+    )
+endif()
 
 # This test is disabled by default since it requires the LookdevX plugin
 #if(MAYA_APP_VERSION VERSION_GREATER_EQUAL 2025)

@@ -32,10 +32,17 @@ namespace MAYAUSD_NS_DEF {
 
 /// Merges an edited Gaussian splat prim back to USD.
 ///
-/// The prim is merged as usual, then the point edits of the Maya gaussianSplat node are authored
-/// as sparse array edits over the prim's arrays in the destination layer. This is done here and
-/// not in the GaussianSplatWriter because the writer exports to a new stage, which does not have
-/// the arrays the edits apply to.
+/// Merges an edited Gaussian splat prim back to USD.
+///
+/// When the splats of the Maya gaussianSplatShape are the particles of the prim, as for shapes
+/// created by the reader, only the changes are authored: the splats with a new position,
+/// rotation, scale, opacity or color are written and the deleted ones erased, as sparse array
+/// edits (VtArrayEdit) over the prim's arrays in the destination layer. The deleted splats are
+/// the particles whose point index is missing, including the last ones. Otherwise, for a shape
+/// loaded by a creator node (which may reorder its splats), a prim in a variant, a stage which
+/// is not in centimeters, or arrays which cannot be edited, the arrays exported by the
+/// GaussianSplatWriter are merged in full. The edits are found by comparing the splats read
+/// with MFnGaussianSplats to the particles of the prim.
 class GaussianSplatUpdater : public PXR_NS::UsdMayaPrimUpdater
 {
 public:

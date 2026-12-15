@@ -21,6 +21,7 @@ import struct
 import unittest
 
 from maya import cmds
+from maya.api import OpenMaya as om
 
 from pxr import Gf
 from pxr import Usd
@@ -33,15 +34,47 @@ import fixturesUtils
 # Exactly representable in half precision, so float and half inputs give the same result.
 _POSITIONS = [(0.0, 0.0, 0.0), (1.0, 2.0, 3.0), (-0.5, 0.25, -4.0)]
 
+# The spherical harmonics constant of degree 0: the color of a base coefficient c is 0.5 + _SH_C0 * c.
+_SH_C0 = 0.28209479177387814
+
 _SAMPLES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'testSamples', '3dgs')
 
-def _hasGaussianSplatNode():
+def _hasGaussianSplatShape():
     try:
-        return cmds.attributeQuery('fileName', type='gaussianSplat', exists=True)
+        return (hasattr(om, 'MFnGaussianSplats')
+                and cmds.attributeQuery('inSplat', type='gaussianSplatShape', exists=True))
     except RuntimeError:
         # The node type is not known to this Maya.
         return False
+
+def readSplats(shape):
+    """
+    Returns the splats of a gaussianSplatShape, read with MFnGaussianSplats, as a dictionary of
+    per splat lists: 'positions', 'orientations' (x, y, z, w), 'scales', 'opacities', 'base' (the
+    exact base color coefficients), 'color' (the first 3 coefficients of getSphericalHarmonics,
+    clamped) and 'rest' (the other coefficients: all the red, then the green, then the blue).
+    'indices' and 'degree' are the point indices and the spherical harmonics degree.
+    """
+    fn = om.MFnGaussianSplats(om.MSelectionList().add(shape).getDagPath(0))
+    count = fn.numPoints
+    degree = fn.shDegree
+    perSplat = 3 * (degree + 1) ** 2
+    orientations = fn.getOrientations()
+    scales = fn.getScales()
+    base = fn.getBaseColorCoefficients()
+    harmonics = fn.getSphericalHarmonics()
+    return {
+        'indices': list(fn.getPointIndices()),
+        'degree': degree,
+        'positions': [tuple(p)[:3] for p in fn.getPositions()],
+        'orientations': [tuple(orientations[4 * i:4 * i + 4]) for i in range(count)],
+        'scales': [tuple(v)[:3] for v in scales],
+        'opacities': list(fn.getOpacities()),
+        'base': [tuple(base[3 * i:3 * i + 3]) for i in range(count)],
+        'color': [tuple(harmonics[perSplat * i:perSplat * i + 3]) for i in range(count)],
+        'rest': [tuple(harmonics[perSplat * i + 3:perSplat * (i + 1)]) for i in range(count)],
+    }
 
 def _readPlyVertices(plyPath):
     """Returns (propertyNames, vertices) of a binary .ply file with only float properties."""
@@ -60,11 +93,6 @@ def _readPlyVertices(plyPath):
                 for i in range(count)]
     return names, vertices
 
-def _readPly(plyPath):
-    """Returns (vertexCount, propertyNames, firstVertexValues) of a binary .ply file."""
-    names, vertices = _readPlyVertices(plyPath)
-    return len(vertices), names, tuple(vertices[0][n] for n in names)
-
 class testUsdImportGaussianSplat(unittest.TestCase):
 
     @classmethod
@@ -73,8 +101,8 @@ class testUsdImportGaussianSplat(unittest.TestCase):
         cls._outputDir = os.path.abspath('.')
 
     def setUp(self):
-        if not _hasGaussianSplatNode():
-            self.skipTest("the gaussianSplat node is not available")
+        if not _hasGaussianSplatShape():
+            self.skipTest("the gaussianSplatShape node is not available")
         cmds.file(new=True, force=True)
         cmds.workspace(self._outputDir, openWorkspace=True)
 
@@ -102,33 +130,147 @@ class testUsdImportGaussianSplat(unittest.TestCase):
         stage.GetRootLayer().Save()
         return usdFile
 
-    def _assertDefaults(self, plyPath, kinds):
-        """Asserts the .ply holds the schema defaults for the given kinds of data."""
-        _, vertices = _readPlyVertices(plyPath)
-        for vertex in vertices:
-            if 'scale' in kinds:
-                for i in range(3):
-                    self.assertAlmostEqual(vertex['scale_%d' % i], 0.0, places=4)  # log(1)
-            if 'rot' in kinds:
-                self.assertEqual([vertex['rot_%d' % i] for i in range(4)], [1.0, 0.0, 0.0, 0.0])
-            if 'opacity' in kinds:
-                self.assertGreater(vertex['opacity'], 10.0)  # logit(1), clamped
-            if 'color' in kinds:
-                for i in range(3):
-                    self.assertEqual(vertex['f_dc_%d' % i], 0.0)
-                self.assertFalse([n for n in vertex if n.startswith('f_rest_')])
+    def _importSingleSplat(self, usdFile):
+        """Imports the stage and returns the only splat shape and its splats."""
+        cmds.usdImport(file=usdFile, primPath='/')
+        shapes = cmds.ls(type='gaussianSplatShape', long=True)
+        self.assertEqual(len(shapes), 1)
+        splats = readSplats(shapes[0])
+        # No splat is deleted, and the splat k is the particle k.
+        self.assertEqual(splats['indices'], list(range(len(splats['positions']))))
+        return shapes[0], splats
+
+    def _assertClose(self, actual, expected, msg=None):
+        if isinstance(expected, (tuple, list)):
+            self.assertEqual(len(actual), len(expected), msg)
+            for a, e in zip(actual, expected):
+                self.assertAlmostEqual(a, e, places=5, msg=msg)
+        else:
+            self.assertAlmostEqual(actual, expected, places=5, msg=msg)
+
+    def _assertSplats(self, splats, degree, scale=(0.5, 0.5, 0.5),
+                      orientation=(0.0, 0.0, 0.0, 1.0), opacity=0.5, dc=(0.5, 0.25, -0.5)):
+        """Asserts the splats hold _POSITIONS and the given per splat values."""
+        self.assertEqual(splats['degree'], degree)
+        self.assertEqual(splats['positions'], _POSITIONS)
+        restCount = 3 * ((degree + 1) ** 2 - 1)
+        clamped = tuple(min(max(c, -0.5 / _SH_C0), 0.5 / _SH_C0) for c in dc)
+        for i in range(len(_POSITIONS)):
+            self._assertClose(splats['scales'][i], scale)
+            self._assertClose(splats['orientations'][i], orientation)
+            self._assertClose(splats['opacities'][i], opacity)
+            # The base color is exact, the one of getSphericalHarmonics is clamped so that its color is in 0 to 1.
+            self._assertClose(splats['base'][i], dc)
+            self._assertClose(splats['color'][i], clamped)
+            self.assertEqual(len(splats['rest'][i]), restCount)
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportSetsLoadOptions(self):
-        """The node loads the .ply as written: no preset conversion, up axis or unit change."""
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_LoadOptions.usda")
-        node, _ = self._importSingleSplat(usdFile)
-        self.assertEqual(cmds.getAttr(node + '.preset'), 1)  # Postshot
-        self.assertEqual(cmds.getAttr(node + '.sourceUpAxis'), 1)  # +Y
-        self.assertEqual(cmds.getAttr(node + '.fileUnits'), 1)  # cm
-        for name in ('pointEditIndices', 'pointEditOffsets'):
-            self.assertFalse(cmds.getAttr(node + '.' + name))
+    def testImportFloat(self):
+        """The splats are set on a shape, without a creator node or a .ply file."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Float.usda")
+        shape, splats = self._importSingleSplat(usdFile)
+
+        self.assertEqual(shape.split('|')[-1], 'SplatShape')
+        self.assertEqual(cmds.ls(type='gaussianSplat'), [])
+        self.assertFalse(cmds.listConnections(shape + '.inSplat', source=True, destination=False))
+        self.assertFalse(os.path.exists(os.path.join(self._outputDir, 'data',
+            'UsdImportGaussianSplatTest_Float_Splat.ply')))
+        self._assertSplats(splats, 0)
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportHalf(self):
+        usdFile = self._createSplatStage(
+            "UsdImportGaussianSplatTest_Half.usda", halfPrecision=True, degree=1)
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 1)
+        for rest in splats['rest']:
+            # The other coefficients are channel major: the 3 red ones, then green, then blue.
+            for k, value in enumerate(rest):
+                self._assertClose(value, (0.5, 0.25, -0.5)[k // 3])
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportSphericalHarmonicsLayout(self):
+        """The coefficients of USD (per coefficient: red, green, blue) are given to Maya per channel."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Layout.usda", degree=1)
+        stage = Usd.Stage.Open(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
+        coeffs = [(i + 0.25 * k, i + 0.25 * k + 0.0625, i + 0.25 * k + 0.125)
+                  for i in range(len(_POSITIONS)) for k in range(4)]
+        splat.GetRadianceSphericalHarmonicsCoefficientsAttr().Set(Vt.Vec3fArray(coeffs))
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        for i in range(len(_POSITIONS)):
+            self._assertClose(splats['base'][i], coeffs[4 * i])
+            for c in range(3):
+                for k in range(1, 4):
+                    self._assertClose(splats['rest'][i][c * 3 + k - 1], coeffs[4 * i + k][c])
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportPositionsOnly(self):
+        """
+        Only the positions are required. The other attributes use the schema defaults, and
+        the default color is degree 0 even though the degree attribute falls back to 3.
+        """
+        usdFile = os.path.join(self._outputDir, "UsdImportGaussianSplatTest_PositionsOnly.usda")
+        stage = Usd.Stage.CreateNew(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, '/Splat')
+        splat.CreatePositionsAttr(Vt.Vec3fArray(_POSITIONS))
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 0, scale=(1.0, 1.0, 1.0), opacity=1.0, dc=(0.0, 0.0, 0.0))
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportShortArraysAreDiscarded(self):
+        """
+        An optional array shorter than the positions is discarded entirely, not padded: the
+        authored values (which differ from the defaults) must not show up in the splats.
+        """
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Short.usda")
+        stage = Usd.Stage.Open(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
+        short = len(_POSITIONS) - 1
+        splat.GetScalesAttr().Set(Vt.Vec3fArray([(2.0, 2.0, 2.0)] * short))
+        splat.GetOrientationsAttr().Set(Vt.QuatfArray([Gf.Quatf(0.0, 1.0, 0.0, 0.0)] * short))
+        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.25] * short))
+        splat.GetRadianceSphericalHarmonicsCoefficientsAttr().Set(
+            Vt.Vec3fArray([(0.5, 0.25, -0.5)] * short))
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 0, scale=(1.0, 1.0, 1.0), opacity=1.0, dc=(0.0, 0.0, 0.0))
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportOneShortArrayKeepsOthers(self):
+        """A short opacities array falls back to the default without affecting the other data."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_OneShort.usda")
+        stage = Usd.Stage.Open(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
+        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.25]))
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 0, opacity=1.0)
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportTruncatesLongerArrays(self):
+        """Per-particle arrays longer than the positions are truncated, not rejected."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Truncate.usda")
+        stage = Usd.Stage.Open(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
+        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.25] * (len(_POSITIONS) + 2)))
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 0, opacity=0.25)
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
@@ -139,29 +281,109 @@ class testUsdImportGaussianSplat(unittest.TestCase):
         splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
         splat.GetRadianceSphericalHarmonicsCoefficientsAttr().SetColorSpace('lin_rec709')
         stage.GetRootLayer().Save()
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertPly(plyPath, 0)
+        _, splats = self._importSingleSplat(usdFile)
+        self._assertSplats(splats, 0)
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportLeavesNoNodesWhenPlyCannotBeWritten(self):
-        """If the .ply cannot be written, no empty splat node or transform is left behind."""
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Unwritable.usda")
+    def testImportSaveAndReopen(self):
+        """The splats are stored in the Maya scene file, with their spherical harmonics."""
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Reopen.usda", degree=2)
+        shape, splats = self._importSingleSplat(usdFile)
 
-        # A regular file where the diskCache folder should be: the folder cannot be created.
-        blocker = os.path.join(self._outputDir, 'UsdImportGaussianSplatTest_blocker')
-        with open(blocker, 'w') as f:
-            f.write('not a folder')
-        originalRule = cmds.workspace(fileRuleEntry='diskCache')
-        cmds.workspace(fileRule=['diskCache', blocker])
+        mayaFile = os.path.join(self._outputDir, 'UsdImportGaussianSplatTest_Reopen.ma')
+        cmds.file(rename=mayaFile)
+        cmds.file(save=True, type='mayaAscii', force=True)
+        cmds.file(mayaFile, open=True, force=True)
+
+        reopened = readSplats(shape)
+        self.assertEqual(reopened['degree'], 2)
+        for name in splats:
+            if name in ('indices', 'degree'):
+                self.assertEqual(reopened[name], splats[name], name)
+                continue
+            for actual, expected in zip(reopened[name], splats[name]):
+                self._assertClose(actual, expected, msg=name)
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportOutOfRangeValues(self):
+        """
+        Maya rejects a shape with a value out of range, so such values are clamped or replaced
+        and the import still works, with the splats in the same order.
+        """
+        nan = float('nan')
+        usdFile = os.path.join(self._outputDir, "UsdImportGaussianSplatTest_OutOfRange.usda")
+        stage = Usd.Stage.CreateNew(usdFile)
+        splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, '/Splat')
+        positions = [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0), (4.0, 0.0, 0.0),
+                     (5.0, 0.0, 0.0), (nan, 0.0, 0.0), (7.0, 0.0, 0.0)]
+        scales = [(0.5, 0.5, 0.5)] * 7
+        scales[2] = (0.0, -2.0, 1.0)
+        orientations = [Gf.Quatf(1.0)] * 7
+        orientations[3] = Gf.Quatf(0.0, 0.0, 0.0, 0.0)
+        coeffs = [(0.5, 0.25, -0.5)] * 7
+        coeffs[4] = (nan, 0.25, -0.5)
+        splat.CreatePositionsAttr(Vt.Vec3fArray(positions))
+        splat.CreateScalesAttr(Vt.Vec3fArray(scales))
+        splat.CreateOrientationsAttr(Vt.QuatfArray(orientations))
+        splat.CreateOpacitiesAttr(Vt.FloatArray([1.5, -0.25, 0.5, 0.5, 0.5, 0.5, 0.5]))
+        splat.CreateRadianceSphericalHarmonicsCoefficientsAttr(Vt.Vec3fArray(coeffs))
+        splat.CreateRadianceSphericalHarmonicsDegreeAttr(0)
+        stage.GetRootLayer().Save()
+
+        _, splats = self._importSingleSplat(usdFile)
+        self.assertEqual(len(splats['positions']), 7)
+        # Opacities outside 0 to 1 are clamped.
+        self._assertClose(splats['opacities'][0], 1.0)
+        self._assertClose(splats['opacities'][1], 0.0)
+        # A negative scale is its absolute value, and a zero one becomes tiny but positive.
+        self.assertGreater(splats['scales'][2][0], 0.0)
+        self.assertLess(splats['scales'][2][0], 1e-3)
+        self._assertClose(splats['scales'][2][1:], (2.0, 1.0))
+        # A rotation without length is the identity (x, y, z, w).
+        self._assertClose(splats['orientations'][3], (0.0, 0.0, 0.0, 1.0))
+        # A coefficient which is not finite is 0.
+        self._assertClose(splats['base'][4], (0.0, 0.25, -0.5))
+        # A position which is not finite is the origin, and the splat is transparent.
+        self._assertClose(splats['positions'][5], (0.0, 0.0, 0.0))
+        self._assertClose(splats['opacities'][5], 0.0)
+        # The other splats are unchanged and keep their index.
+        self._assertClose(splats['positions'][6], (7.0, 0.0, 0.0))
+        self._assertClose(splats['opacities'][6], 0.5)
+
+    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
+        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
+    def testImportUndoRedo(self):
+        """
+        MFnGaussianSplats.create() is not undoable: the import is undone by deleting the nodes
+        it registered, and redone by bringing them back with their splats.
+        """
+        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Undo.usda", degree=1)
+        undoWasOn = cmds.undoInfo(query=True, state=True)
+        cmds.undoInfo(state=True)
         try:
-            cmds.usdImport(file=usdFile, primPath='/')
-        finally:
-            cmds.workspace(fileRule=['diskCache', originalRule or 'data'])
-            os.remove(blocker)
+            cmds.undoInfo(openChunk=True)
+            try:
+                shape, splats = self._importSingleSplat(usdFile)
+            finally:
+                cmds.undoInfo(closeChunk=True)
 
-        self.assertEqual(cmds.ls(type='gaussianSplat'), [])
-        self.assertFalse(cmds.objExists('Splat'))
+            transform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
+            cmds.undo()
+            self.assertEqual(cmds.ls(type='gaussianSplatShape'), [])
+            self.assertFalse(cmds.objExists(transform))
+
+            cmds.redo()
+            self.assertEqual(cmds.ls(type='gaussianSplatShape', long=True), [shape])
+            redone = readSplats(shape)
+            self.assertEqual(redone['positions'], splats['positions'])
+            self.assertEqual(redone['degree'], 1)
+            for name in ('opacities', 'base', 'rest'):
+                for actual, expected in zip(redone[name], splats[name]):
+                    self._assertClose(actual, expected, msg=name)
+        finally:
+            cmds.undoInfo(state=undoWasOn)
 
     def _assertWorldMatrixMatchesUsd(self, usdFile, usdPrimPath, mayaTransform):
         """
@@ -237,162 +459,45 @@ class testUsdImportGaussianSplat(unittest.TestCase):
         transform = cmds.listRelatives(node, parent=True, fullPath=True)[0]
         self._assertWorldMatrixMatchesUsd(usdFile, '/Splat', transform)
 
-    def _importSingleSplat(self, usdFile):
-        cmds.usdImport(file=usdFile, primPath='/')
-        nodes = cmds.ls(type='gaussianSplat', long=True)
-        self.assertEqual(len(nodes), 1)
-        plyPath = cmds.getAttr(nodes[0] + '.fileName')
-        self.assertTrue(os.path.isabs(plyPath))
-        self.assertTrue(os.path.isfile(plyPath))
-        return nodes[0], plyPath
-
-    def _assertPly(self, plyPath, degree):
-        count, names, firstVertex = _readPly(plyPath)
-        self.assertEqual(count, len(_POSITIONS))
-        restCount = 3 * ((degree + 1) ** 2 - 1)
-        self.assertEqual(len([n for n in names if n.startswith('f_rest_')]), restCount)
-        self.assertEqual(names[:3], ['x', 'y', 'z'])
-        self.assertEqual(tuple(firstVertex[:3]), _POSITIONS[0])
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportFloat(self):
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Float.usda")
-        node, plyPath = self._importSingleSplat(usdFile)
-
-        self.assertEqual(node.split('|')[-1], 'SplatShape')
-        self.assertEqual(os.path.basename(plyPath), 'UsdImportGaussianSplatTest_Float_Splat.ply')
-        self.assertEqual(os.path.normpath(os.path.dirname(plyPath)),
-            os.path.normpath(os.path.join(self._outputDir, 'data')))
-        self._assertPly(plyPath, 0)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportHalf(self):
-        usdFile = self._createSplatStage(
-            "UsdImportGaussianSplatTest_Half.usda", halfPrecision=True, degree=1)
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertPly(plyPath, 1)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportPositionsOnly(self):
-        """
-        Only the positions are required. The other attributes use the schema defaults, and
-        the default color is degree 0 even though the degree attribute falls back to 3.
-        """
-        usdFile = os.path.join(self._outputDir, "UsdImportGaussianSplatTest_PositionsOnly.usda")
-        stage = Usd.Stage.CreateNew(usdFile)
-        splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, '/Splat')
-        splat.CreatePositionsAttr(Vt.Vec3fArray(_POSITIONS))
-        stage.GetRootLayer().Save()
-
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertPly(plyPath, 0)
-        self._assertDefaults(plyPath, ['scale', 'rot', 'opacity', 'color'])
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportShortArraysAreDiscarded(self):
-        """
-        An optional array shorter than the positions is discarded entirely, not padded: the
-        authored values (which differ from the defaults) must not show up in the .ply.
-        """
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Short.usda")
-        stage = Usd.Stage.Open(usdFile)
-        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
-        short = len(_POSITIONS) - 1
-        splat.GetScalesAttr().Set(Vt.Vec3fArray([(2.0, 2.0, 2.0)] * short))
-        splat.GetOrientationsAttr().Set(Vt.QuatfArray([Gf.Quatf(0.0, 1.0, 0.0, 0.0)] * short))
-        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.25] * short))
-        splat.GetRadianceSphericalHarmonicsCoefficientsAttr().Set(
-            Vt.Vec3fArray([(0.5, 0.25, -0.5)] * short))
-        stage.GetRootLayer().Save()
-
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertPly(plyPath, 0)
-        self._assertDefaults(plyPath, ['scale', 'rot', 'opacity', 'color'])
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportOneShortArrayKeepsOthers(self):
-        """A short opacities array falls back to the default without affecting the other data."""
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_OneShort.usda")
-        stage = Usd.Stage.Open(usdFile)
-        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
-        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.25]))
-        stage.GetRootLayer().Save()
-
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertDefaults(plyPath, ['opacity'])
-        _, vertices = _readPlyVertices(plyPath)
-        for vertex, position in zip(vertices, _POSITIONS):
-            self.assertEqual((vertex['x'], vertex['y'], vertex['z']), position)
-            for i in range(3):
-                # Scales are authored as 0.5 and stored as log(0.5).
-                self.assertAlmostEqual(vertex['scale_%d' % i], math.log(0.5), places=4)
-                self.assertAlmostEqual(vertex['f_dc_%d' % i], (0.5, 0.25, -0.5)[i], places=4)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testImportTruncatesLongerArrays(self):
-        """Per-particle arrays longer than the positions are truncated, not rejected."""
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Truncate.usda")
-        stage = Usd.Stage.Open(usdFile)
-        splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
-        splat.GetOpacitiesAttr().Set(Vt.FloatArray([0.5] * (len(_POSITIONS) + 2)))
-        stage.GetRootLayer().Save()
-
-        _, plyPath = self._importSingleSplat(usdFile)
-        self._assertPly(plyPath, 0)
-        _, vertices = _readPlyVertices(plyPath)
-        for vertex in vertices:
-            self.assertAlmostEqual(vertex['opacity'], 0.0, places=4)  # logit(0.5)
-
-    @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
-        "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")
-    def testReimportDoesNotOverwritePly(self):
-        usdFile = self._createSplatStage("UsdImportGaussianSplatTest_Reimport.usda")
-        _, firstPly = self._importSingleSplat(usdFile)
-
-        cmds.file(new=True, force=True)
-        _, secondPly = self._importSingleSplat(usdFile)
-
-        self.assertNotEqual(firstPly, secondPly)
-        self.assertTrue(os.path.isfile(firstPly))
-        self.assertTrue(os.path.basename(secondPly).startswith(
-            'UsdImportGaussianSplatTest_Reimport_Splat'))
-        self.assertTrue(os.path.basename(secondPly).endswith('.ply'))
-
     def _assertRoundTrip(self, usdName, plyName, expectedFirstPosition):
         """
-        The imported .ply must hold the same splats as the .ply the sample .usda was generated
-        from by testSamples/3dgs/generateUsdSamples.py.
+        The splats must hold the values of the .ply the sample .usda was generated from by
+        testSamples/3dgs/generateUsdSamples.py, activated like Maya does: exp of the scales,
+        sigmoid of the opacities, and normalized rotations.
         """
         usdFile = os.path.join(_SAMPLES_DIR, 'usd', usdName)
-        _, plyPath = self._importSingleSplat(usdFile)
+        _, splats = self._importSingleSplat(usdFile)
 
         sourceNames, sourceVertices = _readPlyVertices(os.path.join(_SAMPLES_DIR, 'ply', plyName))
-        names, vertices = _readPlyVertices(plyPath)
-        self.assertEqual(len(vertices), len(sourceVertices))
-        self.assertTrue(set(sourceNames).issubset(names), set(sourceNames) - set(names))
-        self.assertEqual(len([n for n in names if n.startswith('f_rest_')]),
-            len([n for n in sourceNames if n.startswith('f_rest_')]))
+        self.assertEqual(len(splats['positions']), len(sourceVertices))
 
         # Values straight from the source file, so the check does not rely on the helpers above.
-        for actual, expected in zip(
-                (vertices[0]['x'], vertices[0]['y'], vertices[0]['z']), expectedFirstPosition):
+        for actual, expected in zip(splats['positions'][0], expectedFirstPosition):
             self.assertAlmostEqual(actual, expected, places=4)
 
-        for i, (source, actual) in enumerate(zip(sourceVertices, vertices)):
+        # The other coefficients keep the order of the .ply: all the red, the green, then the blue.
+        restNames = [n for n in sourceNames if n.startswith('f_rest_')]
+        self.assertEqual(len(splats['rest'][0]), len(restNames))
+        for i, source in enumerate(sourceVertices):
+            msg = 'vertex %d' % i
             rot = [source['rot_%d' % j] for j in range(4)]
             length = math.sqrt(sum(r * r for r in rot))
-            for name in sourceNames:
-                expected = source[name]
-                if name.startswith('rot_'):
-                    expected /= length
-                self.assertAlmostEqual(actual[name], expected, places=4,
-                    msg='vertex %d, property %s' % (i, name))
+            # The .ply rotations are (w, x, y, z), the Maya ones (x, y, z, w).
+            expectedRot = tuple(r / length for r in rot[1:] + rot[:1])
+            for a, e in zip(splats['orientations'][i], expectedRot):
+                self.assertAlmostEqual(a, e, places=4, msg=msg)
+            for j in range(3):
+                self.assertAlmostEqual(splats['positions'][i][j],
+                    source['xyz'[j]], places=4, msg=msg)
+                self.assertAlmostEqual(splats['scales'][i][j],
+                    math.exp(source['scale_%d' % j]), places=5, msg=msg)
+                self.assertAlmostEqual(splats['base'][i][j],
+                    source['f_dc_%d' % j], places=4, msg=msg)
+            self.assertAlmostEqual(splats['opacities'][i],
+                1.0 / (1.0 + math.exp(-source['opacity'])), places=4, msg=msg)
+            for k, name in enumerate(restNames):
+                self.assertAlmostEqual(splats['rest'][i][k], source[name], places=4,
+                    msg='%s, %s' % (msg, name))
 
     @unittest.skipUnless(Usd.GetVersion() >= (0, 26, 5),
         "requires USD 0.26.5+ for UsdVol.ParticleField3DGaussianSplat")

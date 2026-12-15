@@ -13,247 +13,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#include "gaussianSplatPointEdits.h"
+#include "gaussianSplatData.h"
 
 #include <mayaUsd/fileio/primReaderRegistry.h>
 #include <mayaUsd/fileio/translators/translatorUtil.h>
 #include <mayaUsd/fileio/utils/gaussianSplatPly.h>
-#include <mayaUsd/undo/OpUndoItems.h>
-#include <mayaUsd/utils/util.h>
 
-#include <usdUfe/utils/fileSystem.h>
-
-#include <pxr/base/gf/quatf.h>
-#include <pxr/base/gf/quath.h>
-#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/diagnostic.h>
-#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/token.h>
-#include <pxr/base/vt/array.h>
-#include <pxr/base/vt/types.h>
-#include <pxr/base/vt/value.h>
 #include <pxr/pxr.h>
-#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/attribute.h>
 #include <pxr/usd/usd/prim.h>
-#include <pxr/usd/usd/stage.h>
-#include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdVol/particleField3DGaussianSplat.h>
 
-#include <maya/MDagModifier.h>
 #include <maya/MFnDependencyNode.h>
-#include <maya/MGlobal.h>
-#include <maya/MNodeClass.h>
 #include <maya/MObject.h>
-#include <maya/MPlug.h>
-#include <maya/MString.h>
-#include <maya/MTypeId.h>
-
-#include <ghc/fs_std.hpp>
 
 #include <string>
-#include <system_error>
-#include <utility>
-#include <vector>
 
 namespace MAYAUSD_NS_DEF {
 
 namespace {
 
-// Load options that make the node load the .ply written by saveSplatPly() unchanged: the
-// preset that matches its conventions (log scale, logit opacity, raw SH), +Y up so that no up
-// axis conversion is done, and centimeters, which the node does not scale.
-constexpr short kPresetPostshot = 1;
-constexpr short kUpAxisPosY = 1;
-constexpr short kFileUnitsCentimeters = 1;
-
 const char* const _kShapeNameSuffix = "Shape";
-
-bool isGaussianSplatNodeAvailable()
-{
-    MNodeClass nodeClass(GaussianSplatMayaNames::kNodeType);
-    return nodeClass.typeId() != MTypeId();
-}
-
-// Reads per-particle data the way the UsdVol schema specifies: an array longer than expected is
-// truncated, and a missing or shorter one is ignored, in which case the caller uses the default.
-template <typename T>
-bool fitToParticleCount(const PXR_NS::UsdAttribute& attr, size_t expectedSize, T* array)
-{
-    if (array->empty()) {
-        return false;
-    }
-    if (array->size() < expectedSize) {
-        TF_WARN(
-            "%s: has %zu elements but %zu are expected; using the default value instead.",
-            attr.GetPath().GetText(),
-            array->size(),
-            expectedSize);
-        return false;
-    }
-    array->resize(expectedSize);
-    return true;
-}
-
-// Reads an attribute into a fresh array. The result is empty if the attribute is invalid, has no
-// value, or its value cannot be converted to the array type.
-template <typename T> T readArray(const PXR_NS::UsdAttribute& attr, const PXR_NS::UsdTimeCode& time)
-{
-    PXR_NS::VtValue value;
-    if (!attr || !attr.Get(&value, time)) {
-        return T();
-    }
-    return PXR_NS::VtValue::Cast<T>(value).template GetWithDefault<T>();
-}
-
-void fill(const PXR_NS::VtVec3fArray& array, std::vector<float>* out)
-{
-    static_assert(
-        sizeof(PXR_NS::GfVec3f) == 3 * sizeof(float), "PXR_NS::GfVec3f must be tightly packed");
-    const float* data = array.empty() ? nullptr : array.cdata()->data();
-    out->assign(data, data + 3 * array.size());
-}
-
-// GfQuat stores (imaginary, real); SplatCloud stores (w, x, y, z).
-void fill(const PXR_NS::VtQuatfArray& array, std::vector<float>* out)
-{
-    out->clear();
-    out->reserve(4 * array.size());
-    for (const PXR_NS::GfQuatf& q : array) {
-        const PXR_NS::GfVec3f& im = q.GetImaginary();
-        out->push_back(q.GetReal());
-        out->insert(out->end(), im.data(), im.data() + 3);
-    }
-}
-
-// The positions define the particle count. The other attributes are optional and fall back to
-// the schema defaults when they are missing or too short.
-bool fillSplatCloud(
-    const PXR_NS::UsdVolParticleField3DGaussianSplat& splat,
-    MayaUsd::utils::SplatCloud*                       cloud,
-    PXR_NS::UsdAttribute*                             radianceAttr)
-{
-    // The UsesFloat* methods pick the float or half attribute, whichever is authored. Values
-    // are read as PXR_NS::VtValue and cast, so the half arrays are converted to float.
-    const PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default();
-    PXR_NS::UsdAttribute      attr;
-
-    splat.UsesFloatPositions(&attr);
-    const PXR_NS::VtVec3fArray positions = readArray<PXR_NS::VtVec3fArray>(attr, time);
-    if (positions.empty()) {
-        TF_WARN("%s: could not read the Gaussian splat positions.", splat.GetPath().GetText());
-        return false;
-    }
-    const size_t count = positions.size();
-    fill(positions, &cloud->_positions);
-
-    splat.UsesFloatScales(&attr);
-    PXR_NS::VtVec3fArray scales = readArray<PXR_NS::VtVec3fArray>(attr, time);
-    if (!fitToParticleCount(attr, count, &scales)) {
-        scales.assign(count, PXR_NS::GfVec3f(1.0f));
-    }
-    fill(scales, &cloud->_scales);
-
-    // PXR_NS::VtValue has no half to float cast for quaternions, so convert them here.
-    PXR_NS::VtQuatfArray orientations;
-    if (splat.UsesFloatOrientations(&attr)) {
-        orientations = readArray<PXR_NS::VtQuatfArray>(attr, time);
-    } else {
-        const PXR_NS::VtQuathArray halfOrientations = readArray<PXR_NS::VtQuathArray>(attr, time);
-        orientations.assign(halfOrientations.cbegin(), halfOrientations.cend());
-    }
-    if (!fitToParticleCount(attr, count, &orientations)) {
-        orientations.assign(count, PXR_NS::GfQuatf::GetIdentity());
-    }
-    fill(orientations, &cloud->_rotations);
-
-    splat.UsesFloatOpacities(&attr);
-    PXR_NS::VtFloatArray opacities = readArray<PXR_NS::VtFloatArray>(attr, time);
-    if (!fitToParticleCount(attr, count, &opacities)) {
-        opacities.assign(count, 1.0f);
-    }
-    cloud->_opacities.assign(opacities.cbegin(), opacities.cend());
-
-    // The schema fallback for the degree is 3.
-    int shDegree = 3;
-    splat.GetRadianceSphericalHarmonicsDegreeAttr().Get(&shDegree, time);
-    splat.UsesFloatRadianceCoefficients(radianceAttr);
-    PXR_NS::VtVec3fArray coeffs = readArray<PXR_NS::VtVec3fArray>(*radianceAttr, time);
-    if (shDegree < 0 || shDegree > 3) {
-        TF_WARN(
-            "%s: spherical harmonics degree %d is not supported; using the default color.",
-            splat.GetPath().GetText(),
-            shDegree);
-        coeffs.clear();
-    } else if (!fitToParticleCount(
-                   *radianceAttr, count * MayaUsd::utils::splatShCoeffCount(shDegree), &coeffs)) {
-        coeffs.clear();
-    }
-    if (coeffs.empty() && count > 0) {
-        // The schema default is a DC signal of (0.5, 0.5, 0.5). The color is
-        // 0.5 + C0 * coefficient, so that is a zero coefficient at degree 0.
-        shDegree = 0;
-        coeffs.assign(count, PXR_NS::GfVec3f(0.0f));
-        *radianceAttr = PXR_NS::UsdAttribute();
-    }
-    cloud->_shDegree = shDegree;
-    fill(coeffs, &cloud->_shCoeffs);
-    return true;
-}
-
-// The .ply goes in the Maya workspace "diskCache" file rule folder, falling back to "data":
-//     <workspace>/<diskCache rule>/<usdStem>_<primPath>.ply
-// A suffix is added to get a unique name. This only builds the path: it creates nothing on disk.
-std::string getSplatPlyPath(const PXR_NS::UsdPrim& prim, fs::filesystem::path* dataDir)
-{
-    const std::string workspace = PXR_NS::UsdMayaUtil::GetCurrentMayaWorkspacePath().asChar();
-
-    std::string dataRule
-        = MGlobal::executeCommandStringResult("workspace -q -fileRuleEntry \"diskCache\"").asChar();
-    if (dataRule.empty()) {
-        dataRule = "data";
-    }
-
-    *dataDir = fs::filesystem::path(dataRule);
-    if (!dataDir->is_absolute()) {
-        *dataDir = fs::filesystem::path(workspace) / *dataDir;
-    }
-
-    std::string stem;
-    if (const PXR_NS::SdfLayerHandle rootLayer = prim.GetStage()->GetRootLayer()) {
-        stem = fs::filesystem::path(rootLayer->GetRealPath()).stem().generic_string();
-    }
-    if (stem.empty()) {
-        stem = "anon";
-    }
-
-    const std::string baseName
-        = stem + PXR_NS::TfStringReplace(prim.GetPath().GetString(), "/", "_");
-    return UsdUfe::FileSystem::ensureUniqueFileName(
-        (*dataDir / (baseName + ".ply")).generic_string());
-}
-
-bool writeSplatPly(
-    const MayaUsd::utils::SplatCloud& cloud,
-    const fs::filesystem::path&       dataDir,
-    const std::string&                plyPath,
-    std::string*                      errorMsg)
-{
-    std::error_code ec;
-    fs::filesystem::create_directories(dataDir, ec);
-    if (ec) {
-        *errorMsg
-            = "Could not create directory '" + dataDir.generic_string() + "': " + ec.message();
-        return false;
-    }
-
-    if (!MayaUsd::utils::saveSplatPly(cloud, plyPath, errorMsg)) {
-        fs::filesystem::remove(fs::filesystem::path(plyPath), ec);
-        return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -266,19 +49,11 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
     const UsdPrim& prim = args.GetUsdPrim();
     const SdfPath  primPath = prim.GetPath();
 
-    if (!MayaUsd::isGaussianSplatNodeAvailable()) {
-        TF_WARN(
-            "%s: the %s node type is not available in this version of Maya; skipping.",
-            primPath.GetText(),
-            MayaUsd::GaussianSplatMayaNames::kNodeType);
-        return false;
-    }
-
     const UsdVolParticleField3DGaussianSplat splat(prim);
 
     MayaUsd::utils::SplatCloud cloud;
     UsdAttribute               radianceAttr;
-    if (!MayaUsd::fillSplatCloud(splat, &cloud, &radianceAttr)) {
+    if (!MayaUsd::readSplatCloudFromPrim(splat, &cloud, &radianceAttr)) {
         TF_WARN("%s: could not read the Gaussian splat data; skipping.", primPath.GetText());
         return false;
     }
@@ -287,14 +62,16 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
         return false;
     }
 
-    // Write the .ply first so that no node is left behind if it cannot be written. The node can
-    // only load its data from a file, so the splats have to be saved to disk.
-    fs::filesystem::path dataDir;
-    const std::string    plyPath = MayaUsd::getSplatPlyPath(prim, &dataDir);
-    std::string          errorMsg;
-    if (!MayaUsd::writeSplatPly(cloud, dataDir, plyPath, &errorMsg)) {
-        TF_RUNTIME_ERROR("%s: %s", primPath.GetText(), errorMsg.c_str());
-        return false;
+    // Maya rejects the whole shape if a single value is out of range, so such values are replaced
+    // rather than skipping the prim. The splats keep their index.
+    const size_t fixedCount = MayaUsd::fixSplatCloudForMaya(&cloud);
+    if (fixedCount > 0) {
+        TF_WARN(
+            "%s: %zu splats had values Maya does not accept (an opacity outside 0 to 1, a scale "
+            "that is not above 0, a rotation without length, or a value that is not finite); the "
+            "values were clamped or replaced.",
+            primPath.GetText(),
+            fixedCount);
     }
 
     MStatus status;
@@ -305,13 +82,15 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
         return false;
     }
 
-    MDagModifier& dagMod = MayaUsd::MDagModifierUndoItem::create("Gaussian splat creation");
-    MObject       shapeObj
-        = dagMod.createNode(MayaUsd::GaussianSplatMayaNames::kNodeType, transformObj, &status);
+    // MFnGaussianSplats::create() is not undoable, so no undo item is recorded for it. The read
+    // job does not use the undo items anyway: it deletes the nodes registered with the context
+    // on undo, and brings them back on redo, so the shape only has to be registered below.
+    MObject shapeObj = MayaUsd::createSplatShape(cloud, transformObj, &status);
     CHECK_MSTATUS_AND_RETURN(status, false);
-    status = dagMod.doIt();
-    CHECK_MSTATUS_AND_RETURN(status, false);
-    TF_VERIFY(!shapeObj.isNull());
+    if (shapeObj.isNull()) {
+        TF_RUNTIME_ERROR("%s: could not create the Gaussian splat shape.", primPath.GetText());
+        return false;
+    }
 
     MFnDependencyNode depFn(shapeObj, &status);
     CHECK_MSTATUS_AND_RETURN(status, false);
@@ -320,31 +99,12 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
     CHECK_MSTATUS_AND_RETURN(status, false);
     context.RegisterNewMayaNode(primPath.AppendChild(TfToken(shapeName)).GetString(), shapeObj);
 
-    const std::pair<const char*, short> loadOptions[] = {
-        { MayaUsd::GaussianSplatMayaNames::kPresetAttr, MayaUsd::kPresetPostshot },
-        { MayaUsd::GaussianSplatMayaNames::kSourceUpAxisAttr, MayaUsd::kUpAxisPosY },
-        { MayaUsd::GaussianSplatMayaNames::kFileUnitsAttr, MayaUsd::kFileUnitsCentimeters },
-    };
-    for (const auto& option : loadOptions) {
-        MPlug plug = depFn.findPlug(option.first, true, &status);
-        CHECK_MSTATUS_AND_RETURN(status, false);
-        status = plug.setShort(option.second);
-        CHECK_MSTATUS_AND_RETURN(status, false);
-    }
-
-    // Set the file last, so that the node loads it only once, with the options above.
-    MPlug fileNamePlug
-        = depFn.findPlug(MayaUsd::GaussianSplatMayaNames::kFileNameAttr, true, &status);
-    CHECK_MSTATUS_AND_RETURN(status, false);
-    status = fileNamePlug.setString(plyPath.c_str());
-    CHECK_MSTATUS_AND_RETURN(status, false);
-
     // The node has no color space attribute, so the color space of the radiance is lost.
     if (radianceAttr && radianceAttr.HasColorSpace()) {
         TF_WARN(
             "%s: the color space of the radiance is not supported by the %s node and is ignored.",
             primPath.GetText(),
-            MayaUsd::GaussianSplatMayaNames::kNodeType);
+            MayaUsd::GaussianSplatMayaNames::kShapeNodeType);
     }
 
     return true;

@@ -15,7 +15,9 @@
 //
 #include "gaussianSplatPointEdits.h"
 
-#include <pxr/base/gf/quatf.h>
+#include <mayaUsd/fileio/utils/gaussianSplatPly.h>
+
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/quath.h>
 #include <pxr/base/gf/vec3h.h>
 #include <pxr/base/tf/diagnostic.h>
@@ -30,14 +32,11 @@
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdVol/particleField3DGaussianSplat.h>
 
-#include <maya/MFloatVectorArray.h>
+#include <maya/MDagPath.h>
 #include <maya/MFnDagNode.h>
 #include <maya/MFnDependencyNode.h>
-#include <maya/MFnFloatVectorArrayData.h>
-#include <maya/MFnIntArrayData.h>
-#include <maya/MIntArray.h>
-#include <maya/MPlug.h>
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -52,110 +51,120 @@ bool isGaussianSplatShape(const MObject& node)
 {
     MStatus                 status;
     const MFnDependencyNode depFn(node, &status);
-    return status == MS::kSuccess && depFn.typeName() == GaussianSplatMayaNames::kNodeType;
+    return status == MS::kSuccess && depFn.typeName() == GaussianSplatMayaNames::kShapeNodeType;
 }
 
-// Returns the MObject held by a typed plug. It is null if the plug has never been set.
-MObject plugData(const MFnDependencyNode& depFn, const char* name, MStatus* status)
+// Number of elements of the attribute's composed value, or 0 if it has none.
+size_t arraySize(const UsdAttribute& attr)
 {
-    const MPlug plug = depFn.findPlug(name, true, status);
-    if (*status != MS::kSuccess) {
-        return MObject();
+    VtValue value;
+    if (!attr || !attr.Get(&value, UsdTimeCode::Default()) || !value.IsArrayValued()) {
+        return 0;
     }
-    return plug.asMObject(status);
+    return value.GetArraySize();
 }
 
-bool readVectors(
-    const MFnDependencyNode&      depFn,
-    const char*                   name,
-    std::vector<PXR_NS::GfVec3f>* out)
+// The per-particle arrays of a splat prim, the float or half attribute, whichever is authored.
+struct SplatAttrs
 {
-    out->clear();
-    MStatus       status;
-    const MObject data = plugData(depFn, name, &status);
-    if (status != MS::kSuccess) {
-        return false;
-    }
-    if (data.isNull()) {
-        return true;
-    }
-    MFnFloatVectorArrayData fn(data, &status);
-    if (status != MS::kSuccess) {
-        return false;
-    }
-    const MFloatVectorArray array = fn.array();
-    out->reserve(array.length());
-    for (unsigned int i = 0; i < array.length(); ++i) {
-        out->emplace_back(array[i].x, array[i].y, array[i].z);
-    }
-    return true;
-}
+    UsdAttribute positions;
+    UsdAttribute orientations;
+    UsdAttribute scales;
+    UsdAttribute opacities;
+    UsdAttribute coefficients;
+    bool         floatPositions = true;
+    bool         floatOrientations = true;
+    bool         floatScales = true;
+    bool         floatOpacities = true;
+    bool         floatCoefficients = true;
+    // Number of SH coefficients per particle.
+    size_t coefficientsPerParticle = 1;
+};
 
-// Reads an attribute into a fresh array, converting half values to float. The result is empty
-// if the attribute is invalid, has no value, or its value cannot be converted.
-template <typename T> T readArray(const PXR_NS::UsdAttribute& attr)
+SplatAttrs splatAttrs(const UsdVolParticleField3DGaussianSplat& splat)
 {
-    PXR_NS::VtValue value;
-    if (!attr || !attr.Get(&value, PXR_NS::UsdTimeCode::Default())) {
-        return T();
-    }
-    return PXR_NS::VtValue::Cast<T>(value).template GetWithDefault<T>();
+    SplatAttrs attrs;
+    attrs.floatPositions = splat.UsesFloatPositions(&attrs.positions);
+    attrs.floatOrientations = splat.UsesFloatOrientations(&attrs.orientations);
+    attrs.floatScales = splat.UsesFloatScales(&attrs.scales);
+    attrs.floatOpacities = splat.UsesFloatOpacities(&attrs.opacities);
+    attrs.floatCoefficients = splat.UsesFloatRadianceCoefficients(&attrs.coefficients);
+    // The schema fallback for the degree is 3.
+    int degree = 3;
+    splat.GetRadianceSphericalHarmonicsDegreeAttr().Get(&degree, UsdTimeCode::Default());
+    attrs.coefficientsPerParticle = size_t(utils::splatShCoeffCount(degree));
+    return attrs;
 }
 
-// The quaternion of a rotation vector (axis * angle in radians), as the node computes it.
-PXR_NS::GfQuatf rotationToQuat(const PXR_NS::GfVec3f& rotation)
-{
-    const double angle = std::sqrt(
-        double(rotation[0]) * rotation[0] + double(rotation[1]) * rotation[1]
-        + double(rotation[2]) * rotation[2]);
-    if (angle < 1e-12) {
-        return PXR_NS::GfQuatf::GetIdentity();
-    }
-    const double s = std::sin(angle * 0.5) / angle;
-    return PXR_NS::GfQuatf(
-        float(std::cos(angle * 0.5)),
-        float(rotation[0] * s),
-        float(rotation[1] * s),
-        float(rotation[2] * s));
-}
-
-// Converts the final float values to the attribute's element type and authors them as an
-// array edit, composed over the layer's existing opinion if there is one. Composing over an
-// array edit keeps its writes, and composing over a dense array gives an updated dense array.
+// Authors an array edit which writes the values at their indices, then erases the deleted
+// particles, of stride elements each. The indices are the ones of the particles. It is composed
+// over the layer's existing opinion if there is one: composing over an array edit keeps its edits,
+// and composing over a dense array gives an updated dense array.
 template <typename ELEM, typename FLOAT_ELEM>
 void authorArrayEdit(
-    const PXR_NS::UsdAttribute&                    attr,
-    const PXR_NS::SdfPrimSpecHandle&               primSpec,
-    const std::vector<std::pair<int, FLOAT_ELEM>>& writes)
+    const UsdAttribute&            attr,
+    const SdfPrimSpecHandle&       primSpec,
+    const std::vector<int>&        indices,
+    const std::vector<FLOAT_ELEM>& values,
+    const std::vector<int>&        deleted,
+    size_t                         stride)
 {
-    PXR_NS::VtArrayEditBuilder<ELEM> builder;
-    for (const auto& write : writes) {
-        builder.Write(ELEM(write.second), write.first);
+    VtArrayEditBuilder<ELEM> builder;
+    // The values have stride elements for each index.
+    for (size_t i = 0; i < indices.size() && (i + 1) * stride <= values.size(); ++i) {
+        for (size_t k = 0; k < stride; ++k) {
+            builder.Write(ELEM(values[i * stride + k]), int64_t(indices[i]) * int64_t(stride) + k);
+        }
     }
-    const PXR_NS::VtArrayEdit<ELEM> edit = builder.FinalizeAndReset();
+    // From the last to the first, so that the indices still to erase don't move.
+    for (auto it = deleted.rbegin(); it != deleted.rend(); ++it) {
+        for (size_t k = stride; k > 0; --k) {
+            builder.EraseRef(int64_t(*it) * int64_t(stride) + int64_t(k - 1));
+        }
+    }
+    const VtArrayEdit<ELEM> edit = builder.FinalizeAndReset();
 
-    PXR_NS::SdfAttributeSpecHandle attrSpec = primSpec->GetLayer()->GetAttributeAtPath(
+    SdfAttributeSpecHandle attrSpec = primSpec->GetLayer()->GetAttributeAtPath(
         primSpec->GetPath().AppendProperty(attr.GetName()));
     if (!attrSpec) {
-        attrSpec = PXR_NS::SdfAttributeSpec::New(
-            primSpec, attr.GetName().GetString(), attr.GetTypeName());
+        attrSpec = SdfAttributeSpec::New(primSpec, attr.GetName().GetString(), attr.GetTypeName());
     }
     if (!attrSpec) {
         TF_WARN("%s: could not create the attribute to edit.", attr.GetPath().GetText());
         return;
     }
 
-    const PXR_NS::VtValue existing = attrSpec->GetDefaultValue();
-    PXR_NS::VtValue       value;
-    if (existing.IsHolding<PXR_NS::VtArray<ELEM>>()) {
-        value = edit.ComposeOver(existing.UncheckedGet<PXR_NS::VtArray<ELEM>>());
-    } else if (existing.IsHolding<PXR_NS::VtArrayEdit<ELEM>>()) {
-        value = edit.ComposeOver(existing.UncheckedGet<PXR_NS::VtArrayEdit<ELEM>>());
+    const VtValue existing = attrSpec->GetDefaultValue();
+    VtValue       value;
+    if (existing.IsHolding<VtArray<ELEM>>()) {
+        value = edit.ComposeOver(existing.UncheckedGet<VtArray<ELEM>>());
+    } else if (existing.IsHolding<VtArrayEdit<ELEM>>()) {
+        value = edit.ComposeOver(existing.UncheckedGet<VtArrayEdit<ELEM>>());
     } else {
         value = edit;
     }
     if (!attrSpec->SetDefaultValue(value)) {
-        TF_WARN("%s: could not author the point edits.", attr.GetPath().GetText());
+        TF_WARN("%s: could not author the splat edits.", attr.GetPath().GetText());
+    }
+}
+
+// Authors the edits of an attribute, if it has values to edit.
+template <typename FLOAT_ELEM, typename HALF_ELEM, typename VALUE>
+void authorAttrEdits(
+    const UsdAttribute&            attr,
+    bool                           isFloat,
+    const SdfPrimSpecHandle&       primSpec,
+    const GaussianSplatShapeEdits& edits,
+    const std::vector<VALUE>&      values,
+    size_t                         stride)
+{
+    if (arraySize(attr) == 0 || (values.empty() && edits.deleted.empty())) {
+        return;
+    }
+    if (isFloat) {
+        authorArrayEdit<FLOAT_ELEM>(attr, primSpec, edits.indices, values, edits.deleted, stride);
+    } else {
+        authorArrayEdit<HALF_ELEM>(attr, primSpec, edits.indices, values, edits.deleted, stride);
     }
 }
 
@@ -180,164 +189,231 @@ MObject findGaussianSplatShape(const MObject& node)
     return MObject();
 }
 
-bool readGaussianSplatPointEdits(const MObject& shape, GaussianSplatPointEdits* edits)
+bool readGaussianSplatShapeEdits(
+    const MObject&           shape,
+    const UsdPrim&           prim,
+    GaussianSplatShapeEdits* edits,
+    std::string*             reason)
 {
-    *edits = GaussianSplatPointEdits();
+    *edits = GaussianSplatShapeEdits();
 
-    MStatus                 status;
-    const MFnDependencyNode depFn(shape, &status);
-    if (status != MS::kSuccess) {
+    // What the reader loaded from the prim, which the splats of an unedited shape equal. The
+    // values Maya does not accept were replaced when the shape was created, so they are here too.
+    const UsdVolParticleField3DGaussianSplat splat(prim);
+    utils::SplatCloud                        original;
+    UsdAttribute                             radianceAttr;
+    if (!splat || !readSplatCloudFromPrim(splat, &original, &radianceAttr)) {
+        *reason = "the particles of the prim could not be read";
+        return false;
+    }
+    fixSplatCloudForMaya(&original);
+    edits->numPoints = original.count();
+    edits->coefficientsPerParticle = size_t(original.shCoeffCount());
+
+    MDagPath shapePath;
+    if (MDagPath::getAPathTo(shape, shapePath) != MS::kSuccess) {
+        *reason = "the splat shape is not in the DAG";
+        return false;
+    }
+    utils::SplatCloud         current;
+    std::vector<unsigned int> pointIndices;
+    std::string               error;
+    if (!getSplatCloudFromShape(shapePath, &current, &pointIndices, &error)) {
+        *reason = error;
+        return false;
+    }
+    if (!pointIndices.empty() && pointIndices.back() >= edits->numPoints) {
+        *reason = "the splats of the shape don't match the particles of the prim";
+        return false;
+    }
+    if (!pointIndices.empty() && current._shDegree != original._shDegree) {
+        *reason = "the spherical harmonics degree of the shape is not the one of the prim";
         return false;
     }
 
-    const MObject indices = plugData(depFn, GaussianSplatMayaNames::kPointEditIndicesAttr, &status);
-    if (status != MS::kSuccess) {
-        return false;
-    }
-    if (!indices.isNull()) {
-        MFnIntArrayData fn(indices, &status);
-        if (status != MS::kSuccess) {
-            return false;
+    // Maya may normalize the quaternions, and q and -q are the same rotation.
+    const auto sameRotation = [](const float* a, const float* b) {
+        const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+        const float lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
+        const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        return std::fabs(dot) >= (1.0f - 1e-6f) * la * lb;
+    };
+    const auto same3 = [](const float* a, const float* b) {
+        return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+    };
+    // Maya stores the base color as a color, so it comes back with a rounding error.
+    const auto sameBase = [](const float* a, const float* b) {
+        for (int c = 0; c < 3; ++c) {
+            const float scale = std::max(1.0f, std::max(std::fabs(a[c]), std::fabs(b[c])));
+            if (std::fabs(a[c] - b[c]) > 1e-5f * scale) {
+                return false;
+            }
         }
-        const MIntArray array = fn.array();
-        edits->indices.assign(array.begin(), array.end());
+        return true;
+    };
+
+    const size_t perSplat = 3 * size_t(original.shCoeffCount());
+    struct Edited
+    {
+        size_t slot, index;
+        bool   position, orientation, scale, opacity, color;
+    };
+    std::vector<Edited> edited;
+    size_t              nextDeleted = 0;
+    for (size_t slot = 0; slot < pointIndices.size(); ++slot) {
+        const size_t index = pointIndices[slot];
+        for (; nextDeleted < index; ++nextDeleted) {
+            edits->deleted.push_back(int(nextDeleted));
+        }
+        nextDeleted = index + 1;
+
+        const float* currentColor = &current._shCoeffs[perSplat * slot];
+        const float* originalColor = &original._shCoeffs[perSplat * index];
+        const Edited e = {
+            slot,
+            index,
+            !same3(&current._positions[3 * slot], &original._positions[3 * index]),
+            !sameRotation(&current._rotations[4 * slot], &original._rotations[4 * index]),
+            !same3(&current._scales[3 * slot], &original._scales[3 * index]),
+            current._opacities[slot] != original._opacities[index],
+            !sameBase(currentColor, originalColor)
+                || !std::equal(currentColor + 3, currentColor + perSplat, originalColor + 3),
+        };
+        if (e.position || e.orientation || e.scale || e.opacity || e.color) {
+            edited.push_back(e);
+            edits->indices.push_back(int(index));
+        }
+    }
+    // The splats after the last one listed are deleted: a shape created by the reader has all the
+    // particles, and deleting splats does not renumber the others.
+    for (; nextDeleted < edits->numPoints; ++nextDeleted) {
+        edits->deleted.push_back(int(nextDeleted));
     }
 
-    return readVectors(depFn, GaussianSplatMayaNames::kPointEditOffsetsAttr, &edits->offsets)
-        && readVectors(depFn, GaussianSplatMayaNames::kPointEditRotationsAttr, &edits->rotations)
-        && readVectors(depFn, GaussianSplatMayaNames::kPointEditScalesAttr, &edits->scales);
+    // A channel is written for all the edited splats if any of them changed it, as the edits of
+    // a channel have one value per index.
+    const auto any = [&edited](bool Edited::* member) {
+        return std::any_of(
+            edited.begin(), edited.end(), [member](const Edited& e) { return e.*member; });
+    };
+    const bool positionsEdited = any(&Edited::position);
+    const bool orientationsEdited = any(&Edited::orientation);
+    const bool scalesEdited = any(&Edited::scale);
+    const bool opacitiesEdited = any(&Edited::opacity);
+    const bool colorsEdited = any(&Edited::color);
+    for (const Edited& e : edited) {
+        if (positionsEdited) {
+            const float* p = &current._positions[3 * e.slot];
+            edits->positions.emplace_back(p[0], p[1], p[2]);
+        }
+        if (orientationsEdited) {
+            // SplatCloud stores the rotations as (w, x, y, z).
+            const float* q = &current._rotations[4 * e.slot];
+            edits->orientations.emplace_back(q[0], q[1], q[2], q[3]);
+        }
+        if (scalesEdited) {
+            const float* s = &current._scales[3 * e.slot];
+            edits->scales.emplace_back(s[0], s[1], s[2]);
+        }
+        if (opacitiesEdited) {
+            edits->opacities.push_back(current._opacities[e.slot]);
+        }
+        if (colorsEdited) {
+            // The color of a splat that was not edited is the one of the prim, not the one read
+            // back from Maya with its rounding error.
+            const float* c = e.color ? &current._shCoeffs[perSplat * e.slot]
+                                     : &original._shCoeffs[perSplat * e.index];
+            for (size_t k = 0; k < perSplat; k += 3) {
+                edits->coefficients.emplace_back(c[k], c[k + 1], c[k + 2]);
+            }
+        }
+    }
+    return true;
 }
 
-void authorGaussianSplatPointEdits(
-    const GaussianSplatPointEdits& edits,
-    const PXR_NS::UsdPrim&         prim,
-    const PXR_NS::SdfLayerHandle&  layer,
-    const PXR_NS::SdfPath&         primSpecPath)
+bool canAuthorGaussianSplatEditsSparsely(
+    const GaussianSplatShapeEdits& edits,
+    const UsdPrim&                 prim,
+    std::string*                   reason)
 {
-    if (edits.indices.empty()) {
-        return;
-    }
-
-    const PXR_NS::UsdVolParticleField3DGaussianSplat splat(prim);
+    const UsdVolParticleField3DGaussianSplat splat(prim);
     if (!splat) {
-        TF_WARN(
-            "%s: is not a Gaussian splat prim; the point edits are not exported.",
-            prim.GetPath().GetText());
+        *reason = "the prim is not a Gaussian splat prim";
+        return false;
+    }
+
+    const SplatAttrs attrs = splatAttrs(splat);
+    const size_t     count = arraySize(attrs.positions);
+    if (count != edits.numPoints) {
+        *reason = "the particles of the prim changed since the splats were read";
+        return false;
+    }
+    // Every array with values must hold one value per particle, so that the deleted particles
+    // can be erased from it, and the edited channels must have values to write to.
+    const std::pair<const UsdAttribute*, size_t> perParticle[] = {
+        { &attrs.orientations, count },
+        { &attrs.scales, count },
+        { &attrs.opacities, count },
+        { &attrs.coefficients, count * attrs.coefficientsPerParticle },
+    };
+    for (const auto& entry : perParticle) {
+        const size_t size = arraySize(*entry.first);
+        if (size != 0 && size != entry.second) {
+            *reason = "the per-particle arrays of the prim have different sizes";
+            return false;
+        }
+    }
+    if ((!edits.orientations.empty() && arraySize(attrs.orientations) == 0)
+        || (!edits.scales.empty() && arraySize(attrs.scales) == 0)
+        || (!edits.opacities.empty() && arraySize(attrs.opacities) == 0)
+        || (!edits.coefficients.empty() && arraySize(attrs.coefficients) == 0)) {
+        *reason = "an edited channel has no values in the prim";
+        return false;
+    }
+    if (!edits.coefficients.empty()
+        && edits.coefficientsPerParticle != attrs.coefficientsPerParticle) {
+        *reason = "the spherical harmonics degree of the prim is not the one of the splats";
+        return false;
+    }
+    return true;
+}
+
+void authorGaussianSplatShapeEdits(
+    const GaussianSplatShapeEdits& edits,
+    const UsdPrim&                 prim,
+    const SdfLayerHandle&          layer,
+    const SdfPath&                 primSpecPath)
+{
+    if (edits.indices.empty() && edits.deleted.empty()) {
         return;
     }
-
-    // The UsesFloat* methods pick the float or half attribute, whichever is authored.
-    PXR_NS::UsdAttribute positionsAttr;
-    PXR_NS::UsdAttribute orientationsAttr;
-    PXR_NS::UsdAttribute scalesAttr;
-    const bool           floatPositions = splat.UsesFloatPositions(&positionsAttr);
-    const bool           floatOrientations = splat.UsesFloatOrientations(&orientationsAttr);
-    const bool           floatScales = splat.UsesFloatScales(&scalesAttr);
-
-    const PXR_NS::VtVec3fArray positions = readArray<PXR_NS::VtVec3fArray>(positionsAttr);
-    if (positions.empty()) {
-        TF_WARN(
-            "%s: has no positions to apply the point edits to; they are not exported.",
-            prim.GetPath().GetText());
+    const UsdVolParticleField3DGaussianSplat splat(prim);
+    if (!splat) {
         return;
     }
-    const size_t count = positions.size();
-
-    // PXR_NS::VtValue has no half to float cast for quaternions, so convert them here.
-    PXR_NS::VtQuatfArray orientations;
-    if (floatOrientations) {
-        orientations = readArray<PXR_NS::VtQuatfArray>(orientationsAttr);
-    } else {
-        const PXR_NS::VtQuathArray halfOrientations
-            = readArray<PXR_NS::VtQuathArray>(orientationsAttr);
-        orientations.assign(halfOrientations.cbegin(), halfOrientations.cend());
-    }
-    const PXR_NS::VtVec3fArray scales = readArray<PXR_NS::VtVec3fArray>(scalesAttr);
-
-    const size_t editCount = edits.indices.size();
-    if (edits.offsets.size() > editCount || edits.rotations.size() > editCount
-        || edits.scales.size() > editCount) {
-        TF_WARN(
-            "%s: some point edit arrays are longer than the edited indices; the extra values "
-            "are ignored.",
-            prim.GetPath().GetText());
-    }
-
-    std::vector<std::pair<int, PXR_NS::GfVec3f>> positionWrites;
-    std::vector<std::pair<int, PXR_NS::GfQuatf>> orientationWrites;
-    std::vector<std::pair<int, PXR_NS::GfVec3f>> scaleWrites;
-    bool                                         outOfRange = false;
-    bool                                         missingChannel = false;
-    for (size_t e = 0; e < editCount; ++e) {
-        const int index = edits.indices[e];
-        if (index < 0 || size_t(index) >= count) {
-            outOfRange = true;
-            continue;
-        }
-        if (e < edits.offsets.size()) {
-            positionWrites.emplace_back(index, positions[index] + edits.offsets[e]);
-        }
-        if (e < edits.rotations.size()) {
-            if (orientations.size() == count) {
-                const PXR_NS::GfQuatf rotated
-                    = rotationToQuat(edits.rotations[e]) * orientations[index];
-                orientationWrites.emplace_back(index, rotated.GetNormalized());
-            } else {
-                missingChannel = true;
-            }
-        }
-        if (e < edits.scales.size()) {
-            if (scales.size() == count) {
-                scaleWrites.emplace_back(index, PXR_NS::GfCompMult(scales[index], edits.scales[e]));
-            } else {
-                missingChannel = true;
-            }
-        }
-    }
-    if (outOfRange) {
-        TF_WARN(
-            "%s: some edited point indices are out of range; they are ignored.",
-            prim.GetPath().GetText());
-    }
-    if (missingChannel) {
-        TF_WARN(
-            "%s: the orientations or scales are missing or do not match the positions; their "
-            "point edits are not exported.",
-            prim.GetPath().GetText());
-    }
-
-    if (positionWrites.empty() && orientationWrites.empty() && scaleWrites.empty()) {
-        return;
-    }
-
-    const PXR_NS::SdfPrimSpecHandle primSpec = PXR_NS::SdfCreatePrimInLayer(layer, primSpecPath);
+    const SdfPrimSpecHandle primSpec = SdfCreatePrimInLayer(layer, primSpecPath);
     if (!primSpec) {
         TF_WARN(
-            "%s: could not create the prim to author the point edits on.", primSpecPath.GetText());
+            "%s: could not create the prim to author the splat edits on.", primSpecPath.GetText());
         return;
     }
 
-    if (!positionWrites.empty()) {
-        if (floatPositions) {
-            authorArrayEdit<PXR_NS::GfVec3f>(positionsAttr, primSpec, positionWrites);
-        } else {
-            authorArrayEdit<PXR_NS::GfVec3h>(positionsAttr, primSpec, positionWrites);
-        }
-    }
-    if (!orientationWrites.empty()) {
-        if (floatOrientations) {
-            authorArrayEdit<PXR_NS::GfQuatf>(orientationsAttr, primSpec, orientationWrites);
-        } else {
-            authorArrayEdit<PXR_NS::GfQuath>(orientationsAttr, primSpec, orientationWrites);
-        }
-    }
-    if (!scaleWrites.empty()) {
-        if (floatScales) {
-            authorArrayEdit<PXR_NS::GfVec3f>(scalesAttr, primSpec, scaleWrites);
-        } else {
-            authorArrayEdit<PXR_NS::GfVec3h>(scalesAttr, primSpec, scaleWrites);
-        }
-    }
+    const SplatAttrs attrs = splatAttrs(splat);
+    authorAttrEdits<GfVec3f, GfVec3h>(
+        attrs.positions, attrs.floatPositions, primSpec, edits, edits.positions, 1);
+    authorAttrEdits<GfQuatf, GfQuath>(
+        attrs.orientations, attrs.floatOrientations, primSpec, edits, edits.orientations, 1);
+    authorAttrEdits<GfVec3f, GfVec3h>(
+        attrs.scales, attrs.floatScales, primSpec, edits, edits.scales, 1);
+    authorAttrEdits<float, GfHalf>(
+        attrs.opacities, attrs.floatOpacities, primSpec, edits, edits.opacities, 1);
+    authorAttrEdits<GfVec3f, GfVec3h>(
+        attrs.coefficients,
+        attrs.floatCoefficients,
+        primSpec,
+        edits,
+        edits.coefficients,
+        attrs.coefficientsPerParticle);
 }
 
 } // namespace MAYAUSD_NS_DEF

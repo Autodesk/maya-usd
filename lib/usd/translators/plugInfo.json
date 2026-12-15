@@ -41,7 +41,7 @@
                 "camera",
                 "directionalLight",
                 "file",
-                "gaussianSplat",
+                "gaussianSplatShape",
                 "instancer",
                 "joint",
                 "locator",
