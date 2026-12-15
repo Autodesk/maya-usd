@@ -16,7 +16,9 @@
 
 #include "renderSetupTestUtils.h"
 
+#include <mayaUsd/base/tokens.h>
 #include <mayaUsdUI/ui/childProcesses.h>
+#include <mayaUsdUI/ui/mayaBatchRender.h>
 #include <mayaUsdUI/ui/mayaBatchRenderAllHandler.h>
 #include <mayaUsdUI/ui/mayaBatchRenderHandler.h>
 #include <mayaUsdUI/ui/mayaBatchRenderQueue.h>
@@ -674,3 +676,186 @@ TEST_F(ChildProcessesTest, ZombieChildStopsRunning)
     MayaUsdRenderSetup::releaseProcess(process);
 }
 #endif
+
+namespace {
+
+MStatus installSaveChangesStub()
+{
+    return MGlobal::executeCommand("global int $gSfbrPrompts;\n"
+                                   "global string $gSfbrAnswer;\n"
+                                   "$gSfbrPrompts = 0;\n"
+                                   "$gSfbrAnswer = \"save\";\n"
+                                   "global proc int sfbrPrompts() {\n"
+                                   "    global int $gSfbrPrompts;\n"
+                                   "    return $gSfbrPrompts;\n"
+                                   "}\n"
+                                   "global proc int saveChanges(string $action) {\n"
+                                   "    global int $gSfbrPrompts;\n"
+                                   "    global string $gSfbrAnswer;\n"
+                                   "    if (`file -q -modified`) {\n"
+                                   "        $gSfbrPrompts++;\n"
+                                   "        if ($gSfbrAnswer == \"cancel\")\n"
+                                   "            return 0;\n"
+                                   "        if ($gSfbrAnswer == \"save\")\n"
+                                   "            file -save;\n"
+                                   "    }\n"
+                                   "    if ($action != \"\")\n"
+                                   "        eval($action);\n"
+                                   "    return 1;\n"
+                                   "}\n");
+}
+
+void setSaveChangesAnswer(const char* answer)
+{
+    MGlobal::executeCommand(
+        MString("global string $gSfbrAnswer; $gSfbrAnswer = \"") + answer + "\";");
+}
+
+int sfbrPrompts()
+{
+    int count = 0;
+    MGlobal::executeCommand("sfbrPrompts()", count);
+    return count;
+}
+
+int sceneModified()
+{
+    int modified = 0;
+    MGlobal::executeCommand("file -q -modified", modified);
+    return modified;
+}
+
+} // namespace
+
+class SaveForBatchRenderTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        previousEditsLocation
+            = MGlobal::optionVarIntValue(kEditsLocationOptionVar, &hadEditsLocation);
+        // kIgnoreUSDEdits (3): Maya saves write no USD files or dialogs during the test.
+        MGlobal::setOptionVarValue(kEditsLocationOptionVar, 3);
+
+        resetScene();
+        stage = createProxyShapeStage();
+        ASSERT_TRUE(stage);
+
+        sceneFile = std::filesystem::temp_directory_path() / "testSaveForBatchRender.ma";
+        const std::string scenePath = sceneFile.generic_u8string();
+        MString           scene;
+        scene.setUTF8(scenePath.c_str());
+        ASSERT_TRUE(MFileIO::setCurrentFile(scene));
+        ASSERT_TRUE(MGlobal::executeCommand("file -type \"mayaAscii\""));
+
+        ASSERT_TRUE(installSaveChangesStub());
+
+        MStatus status;
+        saveCallbackId = MSceneMessage::addCallback(
+            MSceneMessage::kBeforeSave,
+            [](void* clientData) { ++(*static_cast<int*>(clientData)); },
+            &saveCount,
+            &status);
+        ASSERT_TRUE(status);
+    }
+
+    void TearDown() override
+    {
+        if (saveCallbackId != 0) {
+            MMessage::removeCallback(saveCallbackId);
+        }
+        if (hadEditsLocation) {
+            MGlobal::setOptionVarValue(kEditsLocationOptionVar, previousEditsLocation);
+        } else {
+            MGlobal::removeOptionVar(kEditsLocationOptionVar);
+        }
+        std::error_code ignored;
+        std::filesystem::remove(sceneFile, ignored);
+        MGlobal::executeCommand("catchQuiet(eval(\"source \\\"saveChanges.mel\\\"\"))");
+    }
+
+    const MString kEditsLocationOptionVar {
+        MayaUsdOptionVars->SerializedUsdEditsLocation.GetText()
+    };
+    UsdStageRefPtr        stage;
+    std::filesystem::path sceneFile;
+    bool                  hadEditsLocation { false };
+    int                   previousEditsLocation { 0 };
+    MCallbackId           saveCallbackId { 0 };
+    int                   saveCount { 0 };
+};
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSkipsACleanStage)
+{
+    ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
+    ASSERT_FALSE(stage->GetSessionLayer()->IsDirty());
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 0);
+    EXPECT_EQ(saveCount, 0);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderIgnoresDirtySessionLayer)
+{
+    ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
+    stage->GetSessionLayer()->SetComment("edited");
+    ASSERT_TRUE(stage->GetSessionLayer()->IsDirty());
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 0);
+    EXPECT_EQ(saveCount, 0);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderPromptsOnDirtySessionSubLayer)
+{
+    ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
+    auto subLayer = SdfLayer::CreateAnonymous("sessionSubLayer");
+    stage->GetSessionLayer()->InsertSubLayerPath(subLayer->GetIdentifier(), 0);
+    subLayer->SetComment("edited");
+    ASSERT_TRUE(subLayer->IsDirty());
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 1);
+    EXPECT_EQ(saveCount, 1);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSavesAtMostOnce)
+{
+    stage->GetRootLayer()->SetComment("edited");
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 1);
+    EXPECT_EQ(saveCount, 1);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderDoesNotSaveOnDontSave)
+{
+    stage->GetRootLayer()->SetComment("edited");
+    setSaveChangesAnswer("dontSave");
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 1);
+    EXPECT_EQ(saveCount, 0);
+    EXPECT_EQ(sceneModified(), 1);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderStopsOnCancel)
+{
+    stage->GetRootLayer()->SetComment("edited");
+    setSaveChangesAnswer("cancel");
+
+    EXPECT_FALSE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 1);
+    EXPECT_EQ(saveCount, 0);
+    EXPECT_EQ(sceneModified(), 1);
+}
+
+TEST_F(SaveForBatchRenderTest, SaveForBatchRenderAsksWhenOnlyUsdIsModified)
+{
+    stage->GetRootLayer()->SetComment("edited");
+    ASSERT_TRUE(MGlobal::executeCommand("file -modified 0"));
+
+    EXPECT_TRUE(MayaUsdRenderSetup::saveForBatchRender(stage));
+    EXPECT_EQ(sfbrPrompts(), 1);
+    EXPECT_EQ(saveCount, 1);
+}
