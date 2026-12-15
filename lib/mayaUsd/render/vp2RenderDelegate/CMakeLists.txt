@@ -14,6 +14,7 @@ target_sources(${PROJECT_NAME}
         mayaPrimCommon.cpp
         mesh.cpp
         meshViewportCompute.cpp
+        pickPassCache.cpp
         points.cpp
         proxyRenderDelegate.cpp
         colorManagementPreferences.cpp

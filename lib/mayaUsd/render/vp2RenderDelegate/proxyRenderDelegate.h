@@ -56,6 +56,7 @@ class HdRenderDelegate;
 class HdRenderIndex;
 class HdRprimCollection;
 class HdSceneDelegate;
+class HdVP2PickPassCache;
 class HdVP2UsdProducer;
 class UsdImagingDelegate;
 class MayaUsdProxyShapeBase;
@@ -546,6 +547,9 @@ private:
 
     //! Pick resolution behavior to use when the picked object is a point instance.
     UsdPointInstancesPickMode _pointInstancesPickMode;
+
+    //! What the pick hits of one selection pass share.
+    std::unique_ptr<HdVP2PickPassCache> _pickPassCache;
 
     //! Per-pass cache of native-instancing scene-path resolution (instance ->
     //! USD path, per Rprim). First hit caches only that instance; a 2nd distinct
