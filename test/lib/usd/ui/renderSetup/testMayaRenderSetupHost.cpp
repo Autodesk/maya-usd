@@ -17,6 +17,7 @@
 #include "renderSetupTestUtils.h"
 
 #include <mayaUsd/ufe/Utils.h>
+#include <mayaUsdUI/ui/mayaEditCommitter.h>
 #include <mayaUsdUI/ui/mayaRenderSetupHost.h>
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
@@ -26,14 +27,20 @@
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdRender/tokens.h>
 
 #include <maya/MGlobal.h>
 #include <maya/MString.h>
 #include <maya/MStringArray.h>
 #include <ufe/pathString.h>
 
+#include <AdskUsdRenderSetup/Host.h>
+#include <AdskUsdRenderSetup/RenderLayerManager.h>
+#include <AdskUsdRenderSetup/RenderSetupUtils.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -57,6 +64,7 @@ namespace {
 using RenderSetupTest::createProxyShapeStage;
 using RenderSetupTest::flushUndo;
 using RenderSetupTest::redo;
+using RenderSetupTest::resetScene;
 using RenderSetupTest::undo;
 using RenderSetupTest::undoName;
 
@@ -223,6 +231,7 @@ TEST_F(MayaRenderSetupHostTest, DeleteIsUndoable)
 
     EXPECT_TRUE(host.deletePrim(stage->GetPrimAtPath(SdfPath("/Cube"))));
     EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/Cube")));
+    EXPECT_EQ(undoName(), "Delete_Cube");
 
     undo();
     EXPECT_TRUE(stage->GetPrimAtPath(SdfPath("/Cube")));
@@ -487,4 +496,264 @@ TEST_F(MayaRenderSetupHostTest, RenderingColorSpacesIncludeTheCurrentRenderingSp
 
     const std::vector<std::string> spaces = host.renderingColorSpaces();
     EXPECT_NE(std::find(spaces.begin(), spaces.end(), renderingSpace), spaces.end());
+}
+
+class MayaDefaultRenderSettingsTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        resetScene();
+        AdskUsdRenderSetup::Host::setHost(&host);
+    }
+
+    void TearDown() override
+    {
+        if (attached) {
+            AdskUsdRenderSetup::RenderLayerManager::instance().detach(stage);
+        }
+        AdskUsdRenderSetup::Host::setHost(nullptr);
+        flushUndo();
+    }
+
+    void createDefaultSettingsPrim()
+    {
+        committer.commit("Create", [&]() {
+            settingsPath = AdskUsdRenderSetup::RenderSetupUtils::CreateRenderPrim(
+                stage, UsdRenderTokens->RenderSettings);
+        });
+        committer.commit("Default", [&]() {
+            AdskUsdRenderSetup::RenderSetupUtils::SetActiveRenderSettings(stage, settingsPath);
+        });
+        ASSERT_EQ(rootMetadata(), settingsPath.GetString());
+    }
+
+    // Proxy-shape stage, a render layer targeted, and a default settings prim
+    // defined in that render layer, authored the way the Render Setup UI does.
+    void setUpProxyStageWithTargetedRenderLayer()
+    {
+        stage = createProxyShapeStage();
+        ASSERT_TRUE(stage);
+        committer.setStages({ { stage, "stage", "stageId" } });
+        auto& manager = AdskUsdRenderSetup::RenderLayerManager::instance();
+        manager.attach(stage);
+        attached = true;
+        const std::string name = manager.createRenderLayer(stage, "Beauty", committer);
+        manager.setTargetRenderLayer(stage, name, committer);
+        ASSERT_NE(stage->GetEditTarget().GetLayer(), stage->GetRootLayer());
+        ASSERT_NO_FATAL_FAILURE(createDefaultSettingsPrim());
+        flushUndo();
+    }
+
+    // No proxy shape (like the Maya Settings stage): the host's non-UFE route,
+    // with a sublayer edit target so the root layer is never tracked implicitly.
+    void setUpInMemoryStageWithSublayerTarget()
+    {
+        stage = UsdStage::CreateInMemory();
+        sublayer = SdfLayer::CreateAnonymous();
+        stage->GetRootLayer()->InsertSubLayerPath(sublayer->GetIdentifier());
+        stage->SetEditTarget(UsdEditTarget(sublayer));
+        settingsPath = SdfPath("/Render/RenderSettings1");
+        stage->DefinePrim(settingsPath, UsdRenderTokens->RenderSettings);
+        ASSERT_TRUE(
+            AdskUsdRenderSetup::RenderSetupUtils::SetActiveRenderSettings(stage, settingsPath));
+        ASSERT_EQ(rootMetadata(), settingsPath.GetString());
+        flushUndo();
+    }
+
+    void checkDeleteIsOneUndoStep()
+    {
+        ASSERT_TRUE(AdskUsdRenderSetup::DeletePrim(stage->GetPrimAtPath(settingsPath)));
+        EXPECT_FALSE(stage->GetPrimAtPath(settingsPath));
+        EXPECT_TRUE(rootMetadata().empty());
+        EXPECT_EQ(undoName(), "Delete_RenderSettings1");
+
+        for (int i = 0; i < 2; ++i) {
+            undo();
+            EXPECT_TRUE(stage->GetPrimAtPath(settingsPath)) << i;
+            EXPECT_EQ(rootMetadata(), settingsPath.GetString()) << i;
+            redo();
+            EXPECT_FALSE(stage->GetPrimAtPath(settingsPath)) << i;
+            EXPECT_TRUE(rootMetadata().empty()) << i;
+        }
+    }
+
+    void checkRenameIsOneUndoStep(const SdfPath& newPath)
+    {
+        ASSERT_FALSE(newPath.IsEmpty());
+        EXPECT_NE(newPath, settingsPath);
+        EXPECT_FALSE(stage->GetPrimAtPath(settingsPath));
+        EXPECT_TRUE(stage->GetPrimAtPath(newPath));
+        EXPECT_EQ(rootMetadata(), newPath.GetString());
+        EXPECT_EQ(undoName(), "Rename_RenderSettings1");
+
+        for (int i = 0; i < 2; ++i) {
+            undo();
+            EXPECT_TRUE(stage->GetPrimAtPath(settingsPath)) << i;
+            EXPECT_FALSE(stage->GetPrimAtPath(newPath)) << i;
+            EXPECT_EQ(rootMetadata(), settingsPath.GetString()) << i;
+            redo();
+            EXPECT_FALSE(stage->GetPrimAtPath(settingsPath)) << i;
+            EXPECT_TRUE(stage->GetPrimAtPath(newPath)) << i;
+            EXPECT_EQ(rootMetadata(), newPath.GetString()) << i;
+        }
+    }
+
+    std::string rootMetadata() const
+    {
+        std::string value;
+        stage->GetRootLayer()->HasField(
+            SdfPath::AbsoluteRootPath(), UsdRenderTokens->renderSettingsPrimPath, &value);
+        return value;
+    }
+
+    MayaUsdRenderSetup::MayaRenderSetupHost host;
+    MayaUsdRenderSetup::MayaEditCommitter   committer;
+    UsdStageRefPtr                          stage;
+    SdfLayerRefPtr                          sublayer;
+    SdfPath                                 settingsPath;
+    bool                                    attached = false;
+};
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    DeleteOfTheDefaultRenderSettingsWithARenderLayerTargetedIsOneUndoStep)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpProxyStageWithTargetedRenderLayer());
+    ASSERT_NO_FATAL_FAILURE(checkDeleteIsOneUndoStep());
+}
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    RenameOfTheDefaultRenderSettingsWithARenderLayerTargetedIsOneUndoStep)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpProxyStageWithTargetedRenderLayer());
+    const SdfPath newPath
+        = AdskUsdRenderSetup::RenamePrim(stage->GetPrimAtPath(settingsPath), "Beauty");
+    ASSERT_NO_FATAL_FAILURE(checkRenameIsOneUndoStep(newPath));
+}
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    DeleteOfTheDefaultRenderSettingsOnStageWithoutProxyShapeIsOneUndoStep)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpInMemoryStageWithSublayerTarget());
+    ASSERT_NO_FATAL_FAILURE(checkDeleteIsOneUndoStep());
+}
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    RenameOfTheDefaultRenderSettingsOnStageWithoutProxyShapeIsOneUndoStep)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpInMemoryStageWithSublayerTarget());
+    const SdfPath newPath
+        = AdskUsdRenderSetup::RenamePrim(stage->GetPrimAtPath(settingsPath), "Beauty");
+    ASSERT_NO_FATAL_FAILURE(checkRenameIsOneUndoStep(newPath));
+}
+
+TEST_F(MayaDefaultRenderSettingsTest, DeleteOfANonDefaultPrimLeavesTheMetadata)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpProxyStageWithTargetedRenderLayer());
+    SdfPath otherPath;
+    committer.commit("CreateOther", [&]() {
+        otherPath = AdskUsdRenderSetup::RenderSetupUtils::CreateRenderPrim(
+            stage, UsdRenderTokens->RenderSettings);
+    });
+    ASSERT_FALSE(otherPath.IsEmpty());
+    ASSERT_NE(otherPath, settingsPath);
+
+    ASSERT_TRUE(AdskUsdRenderSetup::DeletePrim(stage->GetPrimAtPath(otherPath)));
+    EXPECT_FALSE(stage->GetPrimAtPath(otherPath));
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+
+    undo();
+    EXPECT_TRUE(stage->GetPrimAtPath(otherPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+}
+
+TEST_F(MayaDefaultRenderSettingsTest, RenameOfANonDefaultPrimLeavesTheMetadata)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpProxyStageWithTargetedRenderLayer());
+    SdfPath otherPath;
+    committer.commit("CreateOther", [&]() {
+        otherPath = AdskUsdRenderSetup::RenderSetupUtils::CreateRenderPrim(
+            stage, UsdRenderTokens->RenderSettings);
+    });
+    ASSERT_FALSE(otherPath.IsEmpty());
+    ASSERT_NE(otherPath, settingsPath);
+
+    const SdfPath newPath
+        = AdskUsdRenderSetup::RenamePrim(stage->GetPrimAtPath(otherPath), "Secondary");
+    ASSERT_FALSE(newPath.IsEmpty());
+    EXPECT_FALSE(stage->GetPrimAtPath(otherPath));
+    EXPECT_TRUE(stage->GetPrimAtPath(newPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+
+    undo();
+    EXPECT_TRUE(stage->GetPrimAtPath(otherPath));
+    EXPECT_FALSE(stage->GetPrimAtPath(newPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+}
+
+TEST_F(MayaDefaultRenderSettingsTest, RefusedDeleteLeavesTheMetadata)
+{
+    stage = createProxyShapeStage();
+    ASSERT_TRUE(stage);
+    sublayer = SdfLayer::CreateAnonymous();
+    stage->GetRootLayer()->InsertSubLayerPath(sublayer->GetIdentifier());
+    committer.setStages({ { stage, "stage", "stageId" } });
+    ASSERT_NO_FATAL_FAILURE(createDefaultSettingsPrim());
+    // Target a root-stack sublayer while the prim is defined in the root layer:
+    // UFE refuses the delete without throwing while the root layer remains editable.
+    stage->SetEditTarget(UsdEditTarget(sublayer));
+    flushUndo();
+
+    EXPECT_FALSE(AdskUsdRenderSetup::DeletePrim(stage->GetPrimAtPath(settingsPath)));
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+
+    undo();
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+    redo();
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+}
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    DeleteOnStageWithoutProxyShapeKeepsTheDefaultWhenThePrimSurvivesInAnotherLayer)
+{
+    stage = UsdStage::CreateInMemory();
+    settingsPath = SdfPath("/Render/RenderSettings1");
+    stage->DefinePrim(settingsPath, UsdRenderTokens->RenderSettings);
+    ASSERT_TRUE(AdskUsdRenderSetup::RenderSetupUtils::SetActiveRenderSettings(stage, settingsPath));
+    stage->SetEditTarget(UsdEditTarget(stage->GetSessionLayer()));
+    ASSERT_TRUE(SdfCreatePrimInLayer(stage->GetSessionLayer(), settingsPath));
+    flushUndo();
+
+    EXPECT_TRUE(AdskUsdRenderSetup::DeletePrim(stage->GetPrimAtPath(settingsPath)));
+    EXPECT_FALSE(stage->GetSessionLayer()->GetPrimAtPath(settingsPath));
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
+}
+
+TEST_F(
+    MayaDefaultRenderSettingsTest,
+    RenameOnStageWithoutProxyShapeKeepsTheDefaultWhenAStrongerDefSurvives)
+{
+    stage = UsdStage::CreateInMemory();
+    settingsPath = SdfPath("/Render/RenderSettings1");
+    stage->DefinePrim(settingsPath, UsdRenderTokens->RenderSettings);
+    ASSERT_TRUE(AdskUsdRenderSetup::RenderSetupUtils::SetActiveRenderSettings(stage, settingsPath));
+    stage->SetEditTarget(UsdEditTarget(stage->GetSessionLayer()));
+    ASSERT_TRUE(SdfCreatePrimInLayer(stage->GetSessionLayer(), settingsPath));
+    flushUndo();
+
+    const SdfPath newPath
+        = AdskUsdRenderSetup::RenamePrim(stage->GetPrimAtPath(settingsPath), "Beauty");
+    EXPECT_EQ(newPath, SdfPath("/Render/Beauty"));
+    EXPECT_TRUE(stage->GetPrimAtPath(settingsPath));
+    EXPECT_EQ(rootMetadata(), settingsPath.GetString());
 }

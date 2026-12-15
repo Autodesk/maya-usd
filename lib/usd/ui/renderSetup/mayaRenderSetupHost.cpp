@@ -24,11 +24,14 @@
 #include <usdUfe/ufe/UsdSceneItem.h>
 #include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
 #include <usdUfe/ufe/Utils.h>
+#include <usdUfe/undo/UsdUndoManager.h>
 #include <usdUfe/undo/UsdUndoUtils.h>
 #include <usdUfe/utils/Utils.h>
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
@@ -36,7 +39,6 @@
 #include <mayaUsd/ufe/Utils.h>
 
 #include <pxr/base/tf/weakPtr.h>
-#include <pxr/usd/sdf/path.h>
 
 #include <ufe/path.h>
 #include <ufe/pathString.h>
@@ -94,6 +96,56 @@ PXR_NS::UsdPrim ensureDefinedScope(const PXR_NS::UsdStageRefPtr& stage, const PX
         }
     }
     return stage->GetPrimAtPath(path);
+}
+
+// Spelled out so this file does not need usdRender.
+const PXR_NS::TfToken kRenderSettingsPrimPath("renderSettingsPrimPath");
+const PXR_NS::TfToken kRenderSettingsType("RenderSettings");
+
+// Stage metadata only lives on these two layers. Tracked before any edit that may touch
+// it, or the edit is not undoable when neither layer is the edit target.
+void trackStageMetadataLayers(const PXR_NS::UsdStageRefPtr& stage)
+{
+    auto& undoManager = UsdUfe::UsdUndoManager::instance();
+    if (const PXR_NS::SdfLayerHandle root = stage->GetRootLayer()) {
+        undoManager.trackLayerStates(root);
+    }
+    if (const PXR_NS::SdfLayerHandle session = stage->GetSessionLayer()) {
+        undoManager.trackLayerStates(session);
+    }
+}
+
+// Repoints renderSettingsPrimPath from oldPath to newPath, or clears it when newPath is
+// empty, wherever it names oldPath. After a UFE command, call at undo block depth 0 so
+// that command keeps its own undoable item.
+void retargetDefaultRenderSettings(
+    const PXR_NS::UsdStageRefPtr& stage,
+    const PXR_NS::SdfPath&        oldPath,
+    const PXR_NS::SdfPath&        newPath)
+{
+    std::vector<PXR_NS::SdfLayerHandle> layers;
+    for (const PXR_NS::SdfLayerHandle& layer :
+         { stage->GetSessionLayer(), stage->GetRootLayer() }) {
+        std::string value;
+        if (layer && layer->PermissionToEdit()
+            && layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), kRenderSettingsPrimPath, &value)
+            && value == oldPath.GetString()) {
+            layers.push_back(layer);
+        }
+    }
+    if (layers.empty()) {
+        return;
+    }
+    trackStageMetadataLayers(stage);
+    MayaUsd::MayaUsdUndoBlock block;
+    for (const PXR_NS::SdfLayerHandle& layer : layers) {
+        if (newPath.IsEmpty()) {
+            layer->EraseField(PXR_NS::SdfPath::AbsoluteRootPath(), kRenderSettingsPrimPath);
+        } else {
+            layer->SetField(
+                PXR_NS::SdfPath::AbsoluteRootPath(), kRenderSettingsPrimPath, newPath.GetString());
+        }
+    }
 }
 
 } // namespace
@@ -249,6 +301,9 @@ bool MayaRenderSetupHost::deletePrim(const PXR_NS::UsdPrim& prim)
     }
 
     try {
+        const PXR_NS::UsdStageRefPtr    stage = prim.GetStage();
+        const PXR_NS::SdfPath           path = prim.GetPath();
+        const MayaUsdUI::UndoChunkGuard undoChunkGuard("Delete " + prim.GetName().GetString());
         if (const UsdUfe::UsdSceneItem::Ptr sceneItem = sceneItemFor(prim)) {
             const Ufe::SceneItemOps::Ptr    ops = Ufe::SceneItemOps::sceneItemOps(sceneItem);
             const Ufe::UndoableCommand::Ptr cmd = ops ? ops->deleteItemCmdNoExecute() : nullptr;
@@ -260,13 +315,24 @@ bool MayaRenderSetupHost::deletePrim(const PXR_NS::UsdPrim& prim)
             Ufe::UndoableCommandMgr::instance().executeCmd(cmd);
 
             // A restricted delete is refused without throwing, leaving the prim.
-            return !prim.IsValid();
+            if (prim.IsValid()) {
+                return false;
+            }
+            retargetDefaultRenderSettings(stage, path, {});
+            return true;
         }
 
-        UsdUfe::trackStagesEditTargets({ prim.GetStage() });
-        const MayaUsdUI::UndoChunkGuard undoChunkGuard("Delete " + prim.GetName().GetString());
-        MayaUsd::MayaUsdUndoBlock       block;
-        return Host::deletePrim(prim);
+        UsdUfe::trackStagesEditTargets({ stage });
+        // Host::deletePrim may edit stage metadata, which must already be tracked.
+        trackStageMetadataLayers(stage);
+        MayaUsd::MayaUsdUndoBlock block;
+        if (!Host::deletePrim(prim)) {
+            return false;
+        }
+        if (!stage->GetPrimAtPath(path)) {
+            retargetDefaultRenderSettings(stage, path, {});
+        }
+        return true;
     } catch (const std::exception& ex) {
         // The command throws on a locked layer or a disallowed edit, and the
         // message names the reason, which is the useful half for the user.
@@ -283,7 +349,10 @@ MayaRenderSetupHost::renamePrim(const PXR_NS::UsdPrim& prim, const std::string& 
     }
 
     try {
+        const PXR_NS::UsdStageRefPtr    stage = prim.GetStage();
+        const PXR_NS::SdfPath           oldPath = prim.GetPath();
         const MayaUsdUI::UndoChunkGuard undoChunkGuard("Rename " + prim.GetName().GetString());
+        PXR_NS::SdfPath                 newPath;
         if (const UsdUfe::UsdSceneItem::Ptr sceneItem = sceneItemFor(prim)) {
             const Ufe::SceneItemOps::Ptr ops = Ufe::SceneItemOps::sceneItemOps(sceneItem);
             const Ufe::SceneItemResultUndoableCommand::Ptr cmd
@@ -296,12 +365,22 @@ MayaRenderSetupHost::renamePrim(const PXR_NS::UsdPrim& prim, const std::string& 
             // UFE sanitizes and uniquifies the name, so return the path the
             // rename actually produced.
             const UsdUfe::UsdSceneItem::Ptr renamedItem = UsdUfe::downcast(cmd->sceneItem());
-            return renamedItem ? renamedItem->prim().GetPath() : PXR_NS::SdfPath();
+            newPath = renamedItem ? renamedItem->prim().GetPath() : PXR_NS::SdfPath();
+        } else {
+            UsdUfe::trackStagesEditTargets({ stage });
+            // Host::renamePrim may edit stage metadata, which must already be tracked.
+            trackStageMetadataLayers(stage);
+            MayaUsd::MayaUsdUndoBlock block;
+            newPath = Host::renamePrim(prim, newName);
         }
 
-        UsdUfe::trackStagesEditTargets({ prim.GetStage() });
-        MayaUsd::MayaUsdUndoBlock block;
-        return Host::renamePrim(prim, newName);
+        if (!newPath.IsEmpty() && newPath != oldPath && !stage->GetPrimAtPath(oldPath)) {
+            const PXR_NS::UsdPrim newPrim = stage->GetPrimAtPath(newPath);
+            if (newPrim && newPrim.GetTypeName() == kRenderSettingsType) {
+                retargetDefaultRenderSettings(stage, oldPath, newPath);
+            }
+        }
+        return newPath;
     } catch (const std::exception& ex) {
         MGlobal::displayError(ex.what());
         return {};
