@@ -22,6 +22,7 @@
 #include <pxr/usd/usd/stage.h>
 
 #include <maya/MApiNamespace.h>
+#include <maya/MTypes.h>
 
 #include <unordered_map>
 
@@ -66,7 +67,7 @@ public:
 
 private:
     //! Rprim ids, by the render item's InternalObjectId.
-    std::unordered_map<int, SdfPath> _rprimIds;
+    std::unordered_map<MUint64, SdfPath> _rprimIds;
 
     //! Each path checked by outermostInstanceOf, mapped to its prim if that
     //! prim is a native instance, or to an invalid prim if it isn't.
