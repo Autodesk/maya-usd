@@ -20,6 +20,7 @@
 #include <mayaUsdUI/ui/api.h>
 
 #include <AdskUsdRenderSetup/Host.h>
+#include <AdskUsdRenderSetup/HostStage.h>
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
 #include <pxr/base/tf/hash.h>
@@ -31,6 +32,8 @@
 
 #include <unordered_map>
 #endif
+
+#include <vector>
 
 namespace MayaUsdRenderSetup {
 
@@ -60,6 +63,12 @@ private:
     CameraPathsByStage    _cameraPathsByStage;
 };
 #endif
+
+//! \return One HostStage per USD stage owned by proxy shapes, in label order.
+//! The label is the names of every proxy shape sharing that stage,
+//! sorted and joined with ", ", since proxy shapes on one file can share
+//! one stage.
+MAYAUSD_UI_PUBLIC std::vector<AdskUsdRenderSetup::HostStage> proxyShapeStages();
 
 //! MayaUSD implementation of AdskUsdRenderSetup::Host for the Render Setup UI.
 //! Reports Maya's current frame, playback range and cameras, persists the
@@ -127,8 +136,9 @@ public:
     duplicatePrim(const PXR_NS::UsdPrim& prim, const PXR_NS::UsdStageRefPtr& targetStage) override;
 
     //! \return Maya DAG cameras, then, when \p editedStage is the render
-    //!         description stage, every proxy shape's cameras with the proxy
-    //!         shape's name as groupLabel, one stage after another in label order.
+    //!         description stage, every proxy shape's cameras with the names of
+    //!         the proxy shapes sharing the stage as groupLabel, one stage after
+    //!         another in label order.
     std::vector<AdskUsdRenderSetup::ExternalCamera>
     externalCameras(const PXR_NS::UsdStageRefPtr& editedStage) const override;
 

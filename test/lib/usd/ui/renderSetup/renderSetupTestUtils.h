@@ -30,13 +30,26 @@
 
 namespace RenderSetupTest {
 
-inline PXR_NS::UsdStageRefPtr createProxyShapeStage(const std::string& name = {})
+//! Creates a proxy shape, named \p name when given, on \p filePath when given
+//! (an anonymous root layer otherwise). Pass \p filePath with forward slashes.
+//! Sets shareStage to 0 before \p filePath when \p shareStage is false.
+inline PXR_NS::UsdStageRefPtr createProxyShapeStage(
+    const std::string& name = {},
+    const std::string& filePath = {},
+    bool               shareStage = true)
 {
     MString shapeName;
     MGlobal::executeCommand(
         name.empty() ? MString("createNode mayaUsdProxyShape")
                      : MString("createNode mayaUsdProxyShape -name ") + name.c_str(),
         shapeName);
+    if (!shareStage) {
+        MGlobal::executeCommand("setAttr " + shapeName + ".shareStage 0");
+    }
+    if (!filePath.empty()) {
+        MGlobal::executeCommand(
+            "setAttr -type \"string\" " + shapeName + ".filePath \"" + filePath.c_str() + "\"");
+    }
     MGlobal::executeCommand("connectAttr time1.outTime " + shapeName + ".time");
 
     MStringArray longNames;

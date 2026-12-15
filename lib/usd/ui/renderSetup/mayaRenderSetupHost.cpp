@@ -17,6 +17,7 @@
 #include "mayaRenderSetupHost.h"
 
 #include <mayaUsd/render/vp2RenderDelegate/colorManagementPreferences.h>
+#include <mayaUsd/ufe/Utils.h>
 #include <mayaUsd/undo/MayaUsdUndoBlock.h>
 #include <mayaUsdUI/ui/fileDialogUtils.h>
 #include <mayaUsdUI/ui/undoChunkUtils.h>
@@ -29,25 +30,20 @@
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
 #include <mayaUsd/nodes/sceneRenderDescription.h>
-#include <mayaUsd/ufe/Utils.h>
 
 #include <pxr/base/tf/weakPtr.h>
 #include <pxr/usd/sdf/path.h>
 
-#include <ufe/path.h>
 #include <ufe/pathString.h>
 
 #include <AdskUsdRenderSetup/RenderSetupUtils.h>
 
-#include <algorithm>
 #include <iterator>
-#include <string>
-#include <utility>
-#include <vector>
 #endif
 
 #include <maya/MAnimControl.h>
@@ -58,12 +54,15 @@
 #include <maya/MQtUtil.h>
 #include <maya/MStringArray.h>
 #include <maya/MTime.h>
+#include <ufe/path.h>
 #include <ufe/pathComponent.h>
 #include <ufe/sceneItemOps.h>
 #include <ufe/undoableCommandMgr.h>
 
+#include <algorithm>
 #include <exception>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace MayaUsdRenderSetup {
@@ -97,6 +96,51 @@ PXR_NS::UsdPrim ensureDefinedScope(const PXR_NS::UsdStageRefPtr& stage, const PX
 }
 
 } // namespace
+
+std::vector<AdskUsdRenderSetup::HostStage> proxyShapeStages()
+{
+    std::vector<std::pair<std::string, PXR_NS::UsdStageRefPtr>> namedStages;
+    for (const Ufe::Path& path : MayaUsd::ufe::getAllStagesPaths()) {
+        // Null for a deleted proxy shape or one whose map entry is stale.
+        const PXR_NS::UsdStageRefPtr stage = MayaUsd::ufe::getStage(path);
+        if (!stage) {
+            continue;
+        }
+        namedStages.emplace_back(path.back().string(), stage);
+    }
+
+    std::sort(namedStages.begin(), namedStages.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.first < rhs.first;
+    });
+
+    std::vector<AdskUsdRenderSetup::HostStage> hostStages;
+    for (const auto& entry : namedStages) {
+        const auto found
+            = std::find_if(hostStages.begin(), hostStages.end(), [&entry](const auto& hostStage) {
+                  return hostStage.stage == entry.second;
+              });
+        if (found != hostStages.end()) {
+            found->displayName += ", ";
+            found->displayName += entry.first;
+        } else {
+            AdskUsdRenderSetup::HostStage hostStage;
+            hostStage.stage = entry.second;
+            hostStage.displayName = entry.first;
+            hostStages.push_back(std::move(hostStage));
+        }
+    }
+
+    std::stable_sort(hostStages.begin(), hostStages.end(), [](const auto& lhs, const auto& rhs) {
+        if (lhs.displayName != rhs.displayName) {
+            return lhs.displayName < rhs.displayName;
+        }
+        const auto lhsLayer = lhs.stage->GetRootLayer();
+        const auto rhsLayer = rhs.stage->GetRootLayer();
+        return (lhsLayer ? lhsLayer->GetIdentifier() : std::string())
+            < (rhsLayer ? rhsLayer->GetIdentifier() : std::string());
+    });
+    return hostStages;
+}
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
 StageCameraCache::StageCameraCache()
@@ -378,29 +422,25 @@ MayaRenderSetupHost::externalCameras(const PXR_NS::UsdStageRefPtr& editedStage) 
     // find() must gate getUsdStage(), which creates the node on first call.
     if (!MAYAUSD_NS_DEF::SceneRenderDescription::find().empty()
         && editedStage == MAYAUSD_NS_DEF::SceneRenderDescription::getUsdStage()) {
-        const auto stages = MayaUsd::ufe::getAllStages();
+        PXR_NS::TfHashSet<PXR_NS::UsdStageWeakPtr, PXR_NS::TfHash> liveStages;
 
-        // The picker heads each run of same-label cameras, and getAllStages()
-        // has no order, so sort by label for a stable, alphabetical list.
-        std::vector<std::pair<std::string, PXR_NS::UsdStageWeakPtr>> stagesByLabel;
-        for (const auto& stage : stages) {
-            stagesByLabel.emplace_back(MayaUsd::ufe::stagePath(stage).back().string(), stage);
-        }
-        std::sort(stagesByLabel.begin(), stagesByLabel.end(), [](const auto& lhs, const auto& rhs) {
-            return lhs.first < rhs.first;
-        });
-
-        for (const auto& [groupLabel, stage] : stagesByLabel) {
-            const Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(stage);
-            for (const PXR_NS::SdfPath& primPath : _cameraCache.cameraPaths(stage)) {
+        // The picker heads each run of same-label cameras, and proxyShapeStages()
+        // returns label order.
+        for (const AdskUsdRenderSetup::HostStage& hostStage : proxyShapeStages()) {
+            liveStages.insert(hostStage.stage);
+            const Ufe::Path proxyShapePath = MayaUsd::ufe::stagePath(hostStage.stage);
+            if (proxyShapePath.empty()) {
+                continue;
+            }
+            for (const PXR_NS::SdfPath& primPath : _cameraCache.cameraPaths(hostStage.stage)) {
                 cameras.push_back({ Ufe::PathString::string(
                                         proxyShapePath + UsdUfe::usdPathToUfePathSegment(primPath)),
                                     primPath.GetString(),
-                                    groupLabel });
+                                    hostStage.displayName });
             }
         }
 
-        _cameraCache.prune(stages);
+        _cameraCache.prune(liveStages);
     }
 #endif
 

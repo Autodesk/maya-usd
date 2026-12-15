@@ -37,6 +37,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <iterator>
 #include <ostream>
 #include <string>
@@ -94,6 +95,31 @@ const TfToken kCameraType("Camera");
 const TfToken kCubeType("Cube");
 const TfToken kScopeType("Scope");
 const TfToken kXformType("Xform");
+
+// Empty USD file on disk, removed on scope exit, so proxy shapes on it share one stage.
+struct TempUsdFile
+{
+    explicit TempUsdFile(const std::string& name)
+        : path(std::filesystem::temp_directory_path() / (name + ".usda"))
+    {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+        EXPECT_TRUE(SdfLayer::CreateNew(path.string())) << path.string();
+    }
+
+    ~TempUsdFile()
+    {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+
+    TempUsdFile(const TempUsdFile&) = delete;
+    TempUsdFile& operator=(const TempUsdFile&) = delete;
+
+    std::string genericPath() const { return path.generic_string(); }
+
+    std::filesystem::path path;
+};
 
 } // namespace
 
@@ -401,6 +427,34 @@ TEST_F(MayaRenderSetupHostTest, ExternalCamerasForRenderDescriptionStageGroupsPr
     EXPECT_EQ(groupedCameras(host.externalCameras(settingsStage)), expected);
 }
 
+TEST_F(MayaRenderSetupHostTest, ExternalCamerasGroupSharedStageCamerasUnderEveryProxyShapeName)
+{
+    const UsdStageRefPtr settingsStage = MayaUsd::SceneRenderDescription::getUsdStage();
+    ASSERT_TRUE(settingsStage);
+    const TempUsdFile    file("testMayaRenderSetupHost_ExternalCamerasShared");
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape", file.genericPath());
+    ASSERT_TRUE(stageB);
+    ASSERT_EQ(stageB, stageA);
+    stageA->DefinePrim(SdfPath("/Cam"), kCameraType);
+
+    const ExternalCameras grouped = groupedCameras(host.externalCameras(settingsStage));
+    ASSERT_EQ(grouped.size(), 1u);
+    EXPECT_EQ(grouped[0].groupLabel, "aShape, bShape");
+    EXPECT_EQ(grouped[0].displayName, "/Cam");
+
+    MStringArray pathsA;
+    MStringArray pathsB;
+    MGlobal::executeCommand("ls -long aShape", pathsA);
+    MGlobal::executeCommand("ls -long bShape", pathsB);
+    ASSERT_EQ(pathsA.length(), 1u);
+    ASSERT_EQ(pathsB.length(), 1u);
+    const std::string idA = std::string(pathsA[0].asChar()) + ",/Cam";
+    const std::string idB = std::string(pathsB[0].asChar()) + ",/Cam";
+    EXPECT_TRUE(grouped[0].identifier == idA || grouped[0].identifier == idB)
+        << grouped[0].identifier;
+}
+
 TEST_F(MayaRenderSetupHostTest, ExternalCamerasFollowCameraPrimEdits)
 {
     const UsdStageRefPtr settingsStage = MayaUsd::SceneRenderDescription::getUsdStage();
@@ -487,4 +541,180 @@ TEST_F(MayaRenderSetupHostTest, RenderingColorSpacesIncludeTheCurrentRenderingSp
 
     const std::vector<std::string> spaces = host.renderingColorSpaces();
     EXPECT_NE(std::find(spaces.begin(), spaces.end(), renderingSpace), spaces.end());
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesNameEveryProxyShapeOfASharedStage)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_SharedStage");
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape", file.genericPath());
+    ASSERT_TRUE(stageB);
+    ASSERT_EQ(stageB, stageA);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 1u);
+    EXPECT_EQ(hostStages[0].stage, stageA);
+    EXPECT_EQ(hostStages[0].displayName, "aShape, bShape");
+    EXPECT_TRUE(hostStages[0].supportsRenderLayers);
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesListSeparateStagesInLabelOrder)
+{
+    const UsdStageRefPtr zStage = createProxyShapeStage("zStage");
+    const UsdStageRefPtr aStage = createProxyShapeStage("aStage");
+    ASSERT_TRUE(zStage);
+    ASSERT_TRUE(aStage);
+    ASSERT_NE(zStage, aStage);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 2u);
+    EXPECT_EQ(hostStages[0].stage, aStage);
+    EXPECT_EQ(hostStages[0].displayName, "aStage");
+    EXPECT_EQ(hostStages[1].stage, zStage);
+    EXPECT_EQ(hostStages[1].displayName, "zStage");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesFollowProxyShapeRename)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_Rename");
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape", file.genericPath());
+    ASSERT_TRUE(stageB);
+    ASSERT_EQ(stageB, stageA);
+
+    MGlobal::executeCommand("rename aShape cShape");
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 1u);
+    EXPECT_EQ(hostStages[0].displayName, "bShape, cShape");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesDropADeletedProxyShape)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_Delete");
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape", file.genericPath());
+    ASSERT_TRUE(stageB);
+    ASSERT_EQ(stageB, stageA);
+
+    MGlobal::executeCommand("delete aShape", false, true);
+    const auto afterDelete = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(afterDelete.size(), 1u);
+    EXPECT_EQ(afterDelete[0].displayName, "bShape");
+
+    undo();
+    const auto afterUndo = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(afterUndo.size(), 1u);
+    EXPECT_EQ(afterUndo[0].displayName, "aShape, bShape");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesListUnsharedProxyShapesSeparately)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_Unshared");
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape", file.genericPath());
+    const UsdStageRefPtr stageC = createProxyShapeStage("cShape", file.genericPath(), false);
+    ASSERT_TRUE(stageA);
+    ASSERT_TRUE(stageC);
+    ASSERT_NE(stageA, stageC);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 2u);
+    EXPECT_EQ(hostStages[0].stage, stageA);
+    EXPECT_EQ(hostStages[0].displayName, "aShape");
+    EXPECT_EQ(hostStages[1].stage, stageC);
+    EXPECT_EQ(hostStages[1].displayName, "cShape");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesSeeSecondProxyWithoutStageMapLookup)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_StageMapGap");
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    ASSERT_TRUE(stageB);
+    ASSERT_EQ(MayaUsdRenderSetup::proxyShapeStages().size(), 1u);
+
+    MString shapeName;
+    MGlobal::executeCommand("createNode mayaUsdProxyShape -name aShape", shapeName);
+    MGlobal::executeCommand(
+        "setAttr -type \"string\" " + shapeName + ".filePath \"" + file.genericPath().c_str()
+        + "\"");
+    MGlobal::executeCommand("connectAttr time1.outTime " + shapeName + ".time");
+
+    // Force the stage to load through the proxy's own compute without calling getStage().
+    int stageCacheId = -1;
+    MGlobal::executeCommand("getAttr " + shapeName + ".outStageCacheId", stageCacheId);
+    ASSERT_GT(stageCacheId, 0);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 1u);
+    EXPECT_EQ(hostStages[0].stage, stageB);
+    EXPECT_EQ(hostStages[0].displayName, "aShape, bShape");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesListProxyShapeWithMissingFileSeparately)
+{
+    const std::filesystem::path missingPath
+        = std::filesystem::temp_directory_path() / "testMayaRenderSetupHost_DoesNotExist.usda";
+    std::error_code ignored;
+    std::filesystem::remove(missingPath, ignored);
+
+    // MayaUSD falls back to an anonymous in-memory stage when filePath does not exist.
+    const UsdStageRefPtr missingStage
+        = createProxyShapeStage("missingShape", missingPath.generic_string());
+    const UsdStageRefPtr otherStage
+        = createProxyShapeStage("otherShape", missingPath.generic_string());
+    ASSERT_TRUE(missingStage);
+    ASSERT_TRUE(otherStage);
+    ASSERT_NE(missingStage, otherStage);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 2u);
+    EXPECT_EQ(hostStages[0].stage, missingStage);
+    EXPECT_EQ(hostStages[0].displayName, "missingShape");
+    EXPECT_EQ(hostStages[1].stage, otherStage);
+    EXPECT_EQ(hostStages[1].displayName, "otherShape");
+    for (const auto& hostStage : hostStages) {
+        EXPECT_FALSE(hostStage.displayName.empty());
+    }
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesListInstancedProxyShapeOnce)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage("aShape");
+    ASSERT_TRUE(stage);
+
+    MStringArray parents;
+    MGlobal::executeCommand("listRelatives -parent -fullPath aShape", parents);
+    ASSERT_EQ(parents.length(), 1u);
+    MGlobal::executeCommand("instance " + parents[0]);
+
+    MStringArray allPaths;
+    MGlobal::executeCommand("ls -allPaths -type mayaUsdProxyShape", allPaths);
+    ASSERT_EQ(allPaths.length(), 2u);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 1u);
+    EXPECT_EQ(hostStages[0].stage, stage);
+    EXPECT_EQ(hostStages[0].displayName, "aShape");
+}
+
+TEST_F(MayaRenderSetupHostTest, ProxyShapeStagesSortSharedAndSeparateStagesByJoinedLabel)
+{
+    const TempUsdFile    file("testMayaRenderSetupHost_MixedOrder");
+    const UsdStageRefPtr stageD = createProxyShapeStage("dShape", file.genericPath());
+    const UsdStageRefPtr stageB = createProxyShapeStage("bShape", file.genericPath());
+    const UsdStageRefPtr stageC = createProxyShapeStage("cShape");
+    const UsdStageRefPtr stageA = createProxyShapeStage("aShape");
+    ASSERT_TRUE(stageD);
+    ASSERT_EQ(stageD, stageB);
+    ASSERT_TRUE(stageC);
+    ASSERT_TRUE(stageA);
+
+    const auto hostStages = MayaUsdRenderSetup::proxyShapeStages();
+    ASSERT_EQ(hostStages.size(), 3u);
+    EXPECT_EQ(hostStages[0].stage, stageA);
+    EXPECT_EQ(hostStages[0].displayName, "aShape");
+    EXPECT_EQ(hostStages[1].stage, stageB);
+    EXPECT_EQ(hostStages[1].displayName, "bShape, dShape");
+    EXPECT_EQ(hostStages[2].stage, stageC);
+    EXPECT_EQ(hostStages[2].displayName, "cShape");
 }

@@ -34,6 +34,7 @@
 #define MNoVersionString
 #include <maya/MArgParser.h>
 #include <maya/MFn.h>
+#include <maya/MFnDependencyNode.h>
 #include <maya/MFnPlugin.h>
 #include <maya/MGlobal.h>
 #include <maya/MMessage.h>
@@ -58,7 +59,6 @@
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QVBoxLayout>
 
-#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -324,16 +324,13 @@ void RenderSetupWindow::onStagesChanged(const PXR_NS::MayaUsdStagesChangedNotice
 /* static */
 void RenderSetupWindow::nodeRenamedCB(MObject& obj, const MString& oldName, void* clientData)
 {
-    if (oldName.length() != 0 && obj.hasFn(MFn::kShape)) {
-        auto* self = static_cast<RenderSetupWindow*>(clientData);
-
-        // We only need to refresh if the oldName was one we have in our list.
-        for (const auto& stage : self->_hostStages) {
-            if (stage.displayName == oldName.asChar()) {
-                QTimer::singleShot(0, self, &RenderSetupWindow::refreshStages);
-                break;
-            }
-        }
+    // An empty old name is a node being created, not renamed.
+    if (oldName.length() == 0 || !obj.hasFn(MFn::kPluginShape)) {
+        return;
+    }
+    MFnDependencyNode node(obj);
+    if (dynamic_cast<const PXR_NS::MayaUsdProxyShapeBase*>(node.userNode())) {
+        static_cast<RenderSetupWindow*>(clientData)->queueRefresh();
     }
 }
 
@@ -361,18 +358,7 @@ void RenderSetupWindow::refreshStages()
         ? _hostStages[static_cast<size_t>(currSel.stageIndex)].stage
         : nullptr;
 
-    _hostStages.clear();
-
-    // Add all the USD stages and sort them alphabetically by display name.
-    for (const auto& stage : MayaUsd::ufe::getAllStages()) {
-        AdskUsdRenderSetup::HostStage hostStage;
-        hostStage.stage = stage;
-        hostStage.displayName = MayaUsd::ufe::stagePath(stage).back().string();
-        _hostStages.push_back(hostStage);
-    }
-    std::sort(_hostStages.begin(), _hostStages.end(), [](const auto& a, const auto& b) {
-        return a.displayName < b.displayName;
-    });
+    _hostStages = MayaUsdRenderSetup::proxyShapeStages();
 
 #ifdef MAYA_HAS_USD_SETTINGS_NODES
     // Add default setting stage (from DG node) but put it first in the vector.
