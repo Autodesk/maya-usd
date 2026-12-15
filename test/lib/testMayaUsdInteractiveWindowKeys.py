@@ -44,13 +44,15 @@ class KeyPressRecorder(QtCore.QObject):
         return False
 
 
-class EnterKeyTestMixin(object):
+class WindowKeysTestMixin(object):
     '''Tests the key presses a window lets through to Maya.
 
-    Subclasses set the command that opens the window and its workspace control name.'''
+    Subclasses set the command that opens the window, its workspace control name and the
+    class name of the window content the key filter is installed on.'''
 
     windowCommand = None
     workspaceControl = None
+    contentClassName = None
 
     @classmethod
     def setUpClass(cls):
@@ -62,7 +64,8 @@ class EnterKeyTestMixin(object):
     def setUp(self):
         cmds.file(new=True, force=True)
         import mayaUsd_createStageWithNewLayer
-        cmds.select(mayaUsd_createStageWithNewLayer.createStageWithNewLayer())
+        self.proxyShape = mayaUsd_createStageWithNewLayer.createStageWithNewLayer()
+        cmds.select(self.proxyShape)
         mel.eval(self.windowCommand)
         self.addCleanup(cmds.workspaceControl, self.workspaceControl, edit=True, close=True)
         cmds.refresh(force=True)
@@ -70,22 +73,60 @@ class EnterKeyTestMixin(object):
         # The workspace control is an ancestor of the window content, so any key press the
         # window lets through reaches it on its way to Maya's hotkeys.
         self.control = wrapInstance(int(omui.MQtUtil.findControl(self.workspaceControl)), QtWidgets.QWidget)
-        self.treeView = next(
-            (view for view in self.control.findChildren(QtWidgets.QTreeView) if view.isVisible()), None)
+        self.content = next((widget for widget in self.control.findChildren(QtWidgets.QWidget)
+                             if widget.metaObject().className() == self.contentClassName), None)
+        self.assertIsNotNone(self.content)
+        self.treeView = self.findVisibleChild(QtWidgets.QTreeView)
         self.assertIsNotNone(self.treeView)
 
         self.recorder = KeyPressRecorder()
         self.control.installEventFilter(self.recorder)
         self.addCleanup(self.control.removeEventFilter, self.recorder)
 
-    def pressKey(self, key, modifiers=QtCore.Qt.NoModifier):
+    def findVisibleChild(self, widgetType, predicate=lambda widget: True):
+        return next((widget for widget in self.content.findChildren(widgetType)
+                     if widget.isVisible() and predicate(widget)), None)
+
+    def pressKey(self, key, modifiers=QtCore.Qt.NoModifier, widget=None):
         event = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, key, modifiers)
-        QtWidgets.QApplication.sendEvent(self.treeView, event)
+        QtWidgets.QApplication.sendEvent(widget if widget is not None else self.treeView, event)
 
     def testEnterDoesNotReachMaya(self):
         '''Maya's Enter hotkey would rename the item selected in the Outliner.'''
         self.pressKey(QtCore.Qt.Key_Return)
         self.pressKey(QtCore.Qt.Key_Enter, QtCore.Qt.KeypadModifier)
+        self.assertEqual(self.recorder.keys, [])
+
+    def testDeleteDoesNotReachMaya(self):
+        '''Maya's Delete and Backspace hotkeys would delete the item selected in the Outliner.'''
+        self.assertIn(self.proxyShape, cmds.ls(selection=True, long=True))
+        self.pressKey(QtCore.Qt.Key_Delete)
+        self.pressKey(QtCore.Qt.Key_Backspace)
+        QtWidgets.QApplication.processEvents()
+        self.assertEqual(self.recorder.keys, [])
+        self.assertTrue(cmds.objExists(self.proxyShape))
+
+    def testDeleteFromButtonDoesNotReachMaya(self):
+        '''Buttons ignore Delete and Backspace too, so they would let them through to Maya.'''
+        # A line edit's own clear or icon button would hand the key to the line edit.
+        button = self.findVisibleChild(
+            QtWidgets.QAbstractButton, lambda button: not isinstance(button.parentWidget(), QtWidgets.QLineEdit))
+        self.assertIsNotNone(button)
+        self.pressKey(QtCore.Qt.Key_Delete, widget=button)
+        self.pressKey(QtCore.Qt.Key_Backspace, widget=button)
+        self.assertEqual(self.recorder.keys, [])
+
+    def testDeleteStillEditsText(self):
+        '''Text fields keep Delete and Backspace for editing.'''
+        lineEdit = self.findVisibleChild(QtWidgets.QLineEdit, lambda edit: not edit.isReadOnly())
+        self.assertIsNotNone(lineEdit)
+        self.addCleanup(lineEdit.clear)
+        lineEdit.setText('abc')
+        lineEdit.setCursorPosition(3)
+        self.pressKey(QtCore.Qt.Key_Backspace, widget=lineEdit)
+        lineEdit.setCursorPosition(0)
+        self.pressKey(QtCore.Qt.Key_Delete, widget=lineEdit)
+        self.assertEqual(lineEdit.text(), 'b')
         self.assertEqual(self.recorder.keys, [])
 
     def testOtherKeysReachMaya(self):
@@ -94,14 +135,17 @@ class EnterKeyTestMixin(object):
         self.assertEqual(self.recorder.keys, [int(QtCore.Qt.Key_Z)])
 
 
-class MayaUsdInteractiveRenderSetupEnterKeyTestCase(EnterKeyTestMixin, unittest.TestCase):
+class MayaUsdInteractiveRenderSetupWindowKeysTestCase(WindowKeysTestMixin, unittest.TestCase):
     windowCommand = 'mayaUsdRenderSetupWindow'
     workspaceControl = 'mayaUsdRenderSetup'
+    # RenderSetupWindow has no Q_OBJECT, so Qt reports its base class.
+    contentClassName = 'QMainWindow'
 
 
-class MayaUsdInteractiveCompositionEditorEnterKeyTestCase(EnterKeyTestMixin, unittest.TestCase):
+class MayaUsdInteractiveCompositionEditorWindowKeysTestCase(WindowKeysTestMixin, unittest.TestCase):
     windowCommand = 'mayaUsdCompositionEditor'
     workspaceControl = 'mayaUsdCompositionEditor'
+    contentClassName = 'Adsk::UsdDebug::CompositionEditorWidget'
 
 
 if __name__ == '__main__':

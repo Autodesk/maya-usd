@@ -225,7 +225,7 @@ RenderSetupWindow::RenderSetupWindow(QWidget* parent)
     layout()->setContentsMargins(0, 0, 0, 0);
     layout()->setSpacing(0);
 
-    MayaUsdUI::keepEnterKeyInWidget(*this);
+    MayaUsdUI::keepEnterAndDeleteKeysInWidget(*this);
 
     // Observe proxy shape node additions and removals, which send no stage notice: undoing a
     // deletion restores a proxy shape that already has its stage.

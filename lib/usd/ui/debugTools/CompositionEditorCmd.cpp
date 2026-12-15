@@ -403,7 +403,7 @@ void buildWidgetIntoCurrentParent(const PXR_NS::UsdPrim& prim, const PXR_NS::Sdf
     // A brand new widget has no stage of its own yet.
     g_widgetStage = PXR_NS::UsdStageWeakPtr();
     g_compositionEditorWidget = new Adsk::UsdDebug::CompositionEditorWidget(nullptr);
-    MayaUsdUI::keepEnterKeyInWidget(*g_compositionEditorWidget);
+    MayaUsdUI::keepEnterAndDeleteKeysInWidget(*g_compositionEditorWidget);
     setPrim(prim);
     MQtUtil::addWidgetToMayaLayout(g_compositionEditorWidget.data(), mayaParent);
 

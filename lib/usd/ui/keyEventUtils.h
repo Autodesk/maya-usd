@@ -22,11 +22,12 @@
 
 namespace MayaUsdUI {
 
-//! Keeps the Return and Enter presses that no child of `widget` accepted from reaching
-//! Maya, whose Enter hotkey renames the item selected in the Outliner. Other keys still
-//! reach Maya, so its hotkeys such as undo keep working while the widget has focus.
+//! Keeps the Return, Enter, Delete and Backspace presses that no child of `widget` accepted
+//! from reaching Maya, whose hotkeys for them rename or delete the item selected in the
+//! Outliner. Other keys still reach Maya, so its hotkeys such as undo keep working while the
+//! widget has focus.
 //! \param widget The window content to filter. It owns the filter.
-MAYAUSD_UI_PUBLIC void keepEnterKeyInWidget(QWidget& widget);
+MAYAUSD_UI_PUBLIC void keepEnterAndDeleteKeysInWidget(QWidget& widget);
 
 } // namespace MayaUsdUI
 

@@ -24,11 +24,11 @@ namespace MayaUsdUI {
 namespace {
 
 // A filter on a widget sees a key press only after the widget's children passed on it,
-// so the line edits and item editors inside still get Enter.
-class EnterKeyFilter : public QObject
+// so the line edits and item editors inside still get these keys.
+class EnterAndDeleteKeyFilter : public QObject
 {
 public:
-    explicit EnterKeyFilter(QObject* parent)
+    explicit EnterAndDeleteKeyFilter(QObject* parent)
         : QObject(parent)
     {
     }
@@ -37,7 +37,8 @@ public:
     {
         if (event->type() == QEvent::KeyPress) {
             const int key = static_cast<QKeyEvent*>(event)->key();
-            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Delete
+                || key == Qt::Key_Backspace) {
                 event->accept();
                 return true;
             }
@@ -48,9 +49,9 @@ public:
 
 } // namespace
 
-void keepEnterKeyInWidget(QWidget& widget)
+void keepEnterAndDeleteKeysInWidget(QWidget& widget)
 {
-    widget.installEventFilter(new EnterKeyFilter(&widget));
+    widget.installEventFilter(new EnterAndDeleteKeyFilter(&widget));
 }
 
 } // namespace MayaUsdUI
