@@ -19,12 +19,14 @@
 
 #include <maya/MHWGeometry.h>
 
+#include <vector>
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 void HdVP2PickPassCache::clear()
 {
     _rprimIds.clear();
-    _instancesOnPaths.clear();
+    _outermostInstances.clear();
 }
 
 const SdfPath& HdVP2PickPassCache::rprimIdOf(const MHWRender::MRenderItem& renderItem)
@@ -39,21 +41,33 @@ const SdfPath& HdVP2PickPassCache::rprimIdOf(const MHWRender::MRenderItem& rende
 UsdPrim
 HdVP2PickPassCache::outermostInstanceOf(const UsdStageRefPtr& stage, const UsdPrim& instanceProxy)
 {
-    // Check the prim's path from the root down; the first native instance is
-    // the outermost one. Each path is looked up on the stage only once per
-    // pass.
-    for (const SdfPath& prefix : instanceProxy.GetPath().GetPrefixes()) {
-        auto instance = _instancesOnPaths.find(prefix);
-        if (instance == _instancesOnPaths.end()) {
-            UsdPrim prim = stage->GetPrimAtPath(prefix);
-            if (!prim.IsInstance() || prim.IsInstanceProxy()) {
-                prim = UsdPrim();
+    // Climb from the prim to the nearest path with a known answer, usually its
+    // parent or grandparent, so a hit costs the same however deep the prim is.
+    std::vector<SdfPath> unknownPaths;
+    UsdPrim              outermost;
+    for (SdfPath path = instanceProxy.GetPath(); path.IsPrimPath(); path = path.GetParentPath()) {
+        const auto known = _outermostInstances.find(path);
+        if (known != _outermostInstances.end()) {
+            outermost = known->second;
+            break;
+        }
+        unknownPaths.push_back(path);
+    }
+
+    // Go back down. The first native instance met is the outermost one, and
+    // every path below it shares it. Each path reaches the stage only once
+    // per pass.
+    for (auto path = unknownPaths.rbegin(); path != unknownPaths.rend(); ++path) {
+        if (!outermost) {
+            const UsdPrim prim = stage->GetPrimAtPath(*path);
+            if (prim.IsInstance() && !prim.IsInstanceProxy()) {
+                outermost = prim;
             }
-            instance = _instancesOnPaths.emplace(prefix, std::move(prim)).first;
         }
-        if (instance->second) {
-            return instance->second;
-        }
+        _outermostInstances.emplace(*path, outermost);
+    }
+    if (outermost) {
+        return outermost;
     }
 
     // An instance proxy always has an instance on its path, so this shouldn't

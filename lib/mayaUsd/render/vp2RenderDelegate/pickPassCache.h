@@ -53,10 +53,13 @@ public:
     /*! \brief  Returns the outermost native instance that \p instanceProxy is
                 inside.
 
-        Searches the prim's path from the root down and stops at the first
-        instance. For a hit on /Set/Tree_042/Branch/Leaf, where Tree_042 is
-        the instance, it checks /Set, then /Set/Tree_042. All hits inside
-        Tree_042 check the same prims, so the results are cached for the pass.
+        The answer is cached for every path met in the pass. A hit climbs
+        from its prim only to the nearest cached path, then checks the paths
+        below that on the stage, stopping at the first instance. For a hit on
+        /Set/Tree_042/Leaf, where Tree_042 is the instance, the first hit checks
+        /Set, then /Set/Tree_042; a hit on /Set/Tree_043/Leaf then climbs to
+        /Set and checks only /Set/Tree_043. So a hit costs the same however
+        many groups are above the instance.
 
         This avoids walking up with GetParent, which creates an instance proxy
         UsdPrim at every step, for every hit.
@@ -69,9 +72,9 @@ private:
     //! Rprim ids, by the render item's InternalObjectId.
     std::unordered_map<MUint64, SdfPath> _rprimIds;
 
-    //! Each path checked by outermostInstanceOf, mapped to its prim if that
-    //! prim is a native instance, or to an invalid prim if it isn't.
-    std::unordered_map<SdfPath, UsdPrim, SdfPath::Hash> _instancesOnPaths;
+    //! The outermost native instance at or above each path outermostInstanceOf
+    //! has met, or an invalid prim if there is none.
+    std::unordered_map<SdfPath, UsdPrim, SdfPath::Hash> _outermostInstances;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
