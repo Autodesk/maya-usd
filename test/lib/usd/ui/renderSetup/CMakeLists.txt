@@ -8,7 +8,7 @@
 # test/lib/mayaUsd/utils don't need.
 # -----------------------------------------------------------------------------
 if(NOT IS_MACOSX)
-    set(RENDER_SETUP_TESTS testMayaRenderSetupHost testMayaEditCommitter testMayaRenderLayers testMayaBatchRenderHandler testRenderSetupWindowCmd)
+    set(RENDER_SETUP_TESTS testMayaRenderSetupHost testMayaEditCommitter testMayaRenderLayers testMayaBatchRenderHandler testRenderSetupWindowCmd testLayerLockRelay)
     if(MAYA_HAS_USD_SETTINGS_NODES)
         list(APPEND RENDER_SETUP_TESTS testMayaRendererProvider)
     endif()
@@ -58,4 +58,6 @@ if(NOT IS_MACOSX)
 
         set_property(TEST ${test_name} APPEND PROPERTY LABELS SharedComponents)
     endforeach()
+
+    target_link_libraries(testLayerLockRelay PRIVATE usdLayerEditor)
 endif()

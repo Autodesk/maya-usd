@@ -3,6 +3,7 @@ add_subdirectory(rendering)
 
 target_sources(${PROJECT_NAME}
     PRIVATE
+        layerLockRelay.cpp
         mayaEditCommitter.cpp
         mayaRendererProvider.cpp
         mayaRenderSetupHost.cpp
@@ -12,6 +13,7 @@ target_sources(${PROJECT_NAME}
 
 mayaUsd_promoteHeaderList(
     HEADERS
+        layerLockRelay.h
         mayaEditCommitter.h
         mayaRendererProvider.h
         mayaRenderSetupHost.h

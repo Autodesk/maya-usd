@@ -15,6 +15,7 @@
 //
 #include "renderSetupWindowCmd.h"
 
+#include "layerLockRelay.h"
 #include "mayaEditCommitter.h"
 #include "mayaRenderSetupHost.h"
 #include "mayaRendererProvider.h"
@@ -54,6 +55,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QVBoxLayout>
@@ -243,6 +245,24 @@ RenderSetupWindow::RenderSetupWindow(QWidget* parent)
     if (const auto& selection = Ufe::GlobalSelection::get()) {
         selection->addObserver(_selectionObserver);
     }
+
+    // Locking a layer sends no USD notice; the Layer Editor's notice is relayed instead.
+    auto* lockRelay = new MayaUsdRenderSetup::LayerLockRelay(this);
+    connect(
+        lockRelay,
+        &MayaUsdRenderSetup::LayerLockRelay::layerLockChanged,
+        _renderSetupWidget,
+        &AdskUsdRenderSetup::RenderSetupWidget::refreshLayerStates);
+    // Python can change layer permissions without that notice: re-read when focus enters
+    // the widget, skipping returns from popups (combo boxes, menus, completers).
+    auto* widget = _renderSetupWidget;
+    connect(qApp, &QApplication::focusChanged, widget, [widget](QWidget* old, QWidget* now) {
+        if (old && old->window()->windowType() == Qt::Popup)
+            return;
+        if (now && widget->isAncestorOf(now) && !(old && widget->isAncestorOf(old)))
+            QTimer::singleShot(
+                0, widget, &AdskUsdRenderSetup::RenderSetupWidget::refreshLayerStates);
+    });
 }
 
 void RenderSetupWindow::resyncCurrentRenderer() { _renderSetupWidget->refreshRenderers(); }
