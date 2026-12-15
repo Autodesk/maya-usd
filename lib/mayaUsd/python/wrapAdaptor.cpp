@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
+#include "pythonObjectRegistry.h"
+
 #include <mayaUsd/fileio/registryHelper.h>
 #include <mayaUsd/fileio/utils/adaptor.h>
 #include <mayaUsd/utils/undoHelperCommand.h>
@@ -52,7 +54,7 @@ public:
 
     static std::shared_ptr<This> New(uintptr_t createdWrapper)
     {
-        return *((std::shared_ptr<This>*)createdWrapper);
+        return *UsdMayaPythonWrapperHandshake<std::shared_ptr<This>>::Take(createdWrapper);
     }
 
     virtual ~SchemaAdaptorWrapper() { }

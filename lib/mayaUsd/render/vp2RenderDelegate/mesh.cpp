@@ -50,6 +50,7 @@
 #include <maya/MProfiler.h>
 #include <maya/MSelectionMask.h>
 
+#include <algorithm>
 #include <numeric>
 #include <type_traits>
 
@@ -259,6 +260,35 @@ bool _IsUnsharedVertexLayoutRequired(const PrimvarInfoMap& primvarInfo)
     }
 
     return false;
+}
+
+//! Returns \p topology with negative face vertex indices remapped to 0. The indices come from
+//! scene data and are used to index lookup tables and adjacency data, so they must not be negative.
+HdMeshTopology _SanitizeFaceVertexIndices(const HdMeshTopology& topology, const SdfPath& meshId)
+{
+    const VtIntArray& faceVertexIndices = topology.GetFaceVertexIndices();
+    const auto        isNegative = [](int index) { return index < 0; };
+    if (std::none_of(faceVertexIndices.cbegin(), faceVertexIndices.cend(), isNegative)) {
+        return topology;
+    }
+
+    TF_WARN("Mesh <%s> has negative face vertex indices, remapping them to 0.", meshId.GetText());
+
+    VtIntArray sanitizedIndices = faceVertexIndices;
+    std::replace_if(sanitizedIndices.begin(), sanitizedIndices.end(), isNegative, 0);
+
+    HdMeshTopology sanitized(
+        topology.GetScheme(),
+        topology.GetOrientation(),
+        topology.GetFaceVertexCounts(),
+        sanitizedIndices,
+        topology.GetHoleIndices(),
+        topology.GetRefineLevel());
+    sanitized.SetSubdivTags(topology.GetSubdivTags());
+    sanitized.SetGeomSubsets(topology.GetGeomSubsets());
+    sanitized.SetInvisiblePoints(topology.GetInvisiblePoints());
+    sanitized.SetInvisibleFaces(topology.GetInvisibleFaces());
+    return sanitized;
 }
 
 //! Helper utility function to get number of edge indices
@@ -851,7 +881,8 @@ void HdVP2Mesh::Sync(
                 MProfiler::kColorC_L2,
                 _rprimId.asChar(),
                 "HdVP2Mesh::GetMeshTopology");
-            HdMeshTopology newTopology = GetMeshTopology(delegate);
+            HdMeshTopology newTopology
+                = _SanitizeFaceVertexIndices(GetMeshTopology(delegate), GetId());
 
             // Test to see if the topology actually changed. If not, we don't have to do anything!
             // Don't test IsTopologyDirty anywhere below this because it is not accurate. Instead

@@ -16,9 +16,11 @@
 #ifndef USDMAYA_PYTHON_CLASS_REGISTRY_H
 #define USDMAYA_PYTHON_CLASS_REGISTRY_H
 
+#include <pxr/base/tf/pyUtils.h>
 #include <pxr/pxr.h>
 #include <pxr_python.h>
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -63,6 +65,52 @@ private:
 public:
     // To be called when the Python interpreter exits.
     static void OnInterpreterExit();
+};
+
+//---------------------------------------------------------------------------------------------
+/// \brief Validates the address handed to the Python constructor of a registry wrapper.
+///
+/// Registry factories create the C++ wrapper first and pass its address to the Python class,
+/// whose constructor converts it back into a pointer. That constructor is callable from any
+/// Python code, so it must only accept the address published by the factory that is currently
+/// running, and only once.
+//---------------------------------------------------------------------------------------------
+template <typename T> class UsdMayaPythonWrapperHandshake
+{
+public:
+    class Scope
+    {
+    public:
+        explicit Scope(T* created)
+            : _previous(_Current())
+        {
+            _Current() = created;
+        }
+        ~Scope() { _Current() = _previous; }
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        T* _previous;
+    };
+
+    static T* Take(uintptr_t address)
+    {
+        T* expected = _Current();
+        if (!expected || address != reinterpret_cast<uintptr_t>(expected)) {
+            TfPyThrowRuntimeError("This class can only be instantiated by its registry.");
+        }
+        _Current() = nullptr;
+        return expected;
+    }
+
+private:
+    static T*& _Current()
+    {
+        thread_local T* current = nullptr;
+        return current;
+    }
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

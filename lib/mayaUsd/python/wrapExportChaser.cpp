@@ -39,7 +39,7 @@ public:
     static ExportChaserWrapper*
     New(const UsdMayaExportChaserRegistry::FactoryContext& factoryContext, uintptr_t createdWrapper)
     {
-        return (ExportChaserWrapper*)createdWrapper;
+        return UsdMayaPythonWrapperHandshake<ExportChaserWrapper>::Take(createdWrapper);
     }
 
     virtual ~ExportChaserWrapper() = default;
@@ -79,9 +79,10 @@ public:
                 // Prototype was unregistered
                 return nullptr;
             }
-            auto                               chaser = new ExportChaserWrapper();
-            TfPyLock                           pyLock;
-            PXR_BOOST_PYTHON_NAMESPACE::object instance
+            auto     chaser = new ExportChaserWrapper();
+            TfPyLock pyLock;
+            UsdMayaPythonWrapperHandshake<ExportChaserWrapper>::Scope handshake(chaser);
+            PXR_BOOST_PYTHON_NAMESPACE::object                        instance
                 = pyClass(factoryContext, (uintptr_t)chaser);
             PXR_BOOST_PYTHON_NAMESPACE::incref(instance.ptr());
             initialize_wrapper(instance.ptr(), chaser);

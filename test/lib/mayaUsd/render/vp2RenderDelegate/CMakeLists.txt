@@ -19,6 +19,7 @@ list(APPEND TEST_SCRIPT_FILES_LAMBERT
     testVP2RenderDelegatePoints.py
     testVP2RenderDelegateUsdCamera.py
     testVP2RenderDelegatePayloadBounds.py
+    testVP2RenderDelegateMalformedInput.py
 )
 
 if (MAYA_APP_VERSION VERSION_GREATER 2022)
@@ -130,6 +131,9 @@ foreach(script ${TEST_SCRIPT_FILES_LAMBERT})
 
             # Used in detecting whether there is support for UFE lights 2 API
             "UFE_LIGHTS2_SUPPORT=${UFE_LIGHTS2_SUPPORT}"
+
+            # Used in detecting whether VP2 applies color management file rules
+            "MAYA_HAS_COLOR_MANAGEMENT_SUPPORT_API=${MAYA_HAS_COLOR_MANAGEMENT_SUPPORT_API}"
     )
 
     # Assign a CTest label to these tests for easy filtering.

@@ -15,6 +15,8 @@
 //
 #include "colorManagementPreferences.h"
 
+#include <mayaUsd/utils/util.h>
+
 #include <maya/MEventMessage.h>
 #include <maya/MGlobal.h>
 #include <maya/MSceneMessage.h>
@@ -47,8 +49,11 @@ void ColorManagementPreferences::addUnknownColorSpace(const std::string& colorSp
 
 std::string ColorManagementPreferences::getFileRule(const std::string& path)
 {
+    MString pathM;
+    pathM.setUTF8(path.c_str());
     MString colorRuleCmd;
-    colorRuleCmd.format("colorManagementFileRules -evaluate \"^1s\";", MString(path.c_str()));
+    colorRuleCmd.format(
+        "colorManagementFileRules -evaluate \"^1s\";", PXR_NS::UsdMayaUtil::EscapeForMel(pathM));
     return MGlobal::executeCommandStringResult(colorRuleCmd).asChar();
 }
 
