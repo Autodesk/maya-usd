@@ -84,6 +84,28 @@ def Xform "Root"
         double3 xformOp:translate = (9, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
+
+    def Mesh "CountOverflowMesh"
+    {
+        float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+        int[] faceVertexCounts = [2147483647, 2147483647, 6]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        double3 xformOp:translate = (12, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "IndexOutOfRangeMesh"
+    {
+        float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 1000000]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        double3 xformOp:translate = (15, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
 }
 '''
 
@@ -208,9 +230,10 @@ class testVP2RenderDelegateMalformedInput(unittest.TestCase):
         cmds.refresh(force=True)
 
     def testInvalidFaceVertexData(self):
-        """Meshes with negative face vertex indices, negative face vertex counts, or counts
-        that do not add up to the number of indices are not drawn, with a warning, instead of
-        being used to index the mesh lookup tables and buffers. Valid meshes are unaffected."""
+        """Meshes with negative or out of range face vertex indices, negative face vertex
+        counts, or counts that do not add up to the number of indices (including when their
+        sum overflows an int) are not drawn, with a warning, instead of being used to size and
+        index the mesh lookup tables and buffers. Valid meshes are unaffected."""
         usdFile = self._writeLayer('malformedTopology.usda', _MALFORMED_TOPOLOGY_USDA)
 
         self._startRecording()
@@ -218,7 +241,8 @@ class testVP2RenderDelegateMalformedInput(unittest.TestCase):
         warnings = self._stopRecording()
 
         invalidTopologyWarnings = [w for w in warnings if 'Not drawing mesh' in w]
-        for meshName in ('NegativeIndexMesh', 'IndexCountMismatchMesh', 'NegativeCountMesh'):
+        for meshName in ('NegativeIndexMesh', 'IndexCountMismatchMesh', 'NegativeCountMesh',
+                         'CountOverflowMesh', 'IndexOutOfRangeMesh'):
             self.assertTrue(
                 any(meshName in w for w in invalidTopologyWarnings),
                 'No invalid topology warning for {}. Warnings: {}'.format(meshName, warnings))

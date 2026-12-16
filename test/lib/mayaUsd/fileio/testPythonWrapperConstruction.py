@@ -24,19 +24,32 @@ import fixturesUtils
 import os
 import unittest
 
-# Classes that only their registry may construct. SchemaAdaptor has no registry, so it cannot be
-# constructed from Python at all.
-_REGISTRY_WRAPPER_CLASS_NAMES = [
+# Classes that only their registry may construct, as paths under mayaUsd.lib. SchemaAdaptor has no
+# registry, so it cannot be constructed from Python at all.
+_REGISTRY_WRAPPER_CLASS_PATHS = [
     'PrimReader',
     'ShaderReader',
     'PrimWriter',
     'ShaderWriter',
-    'PrimUpdater',
-    'SchemaAdaptor',
     'SchemaApiAdaptor',
+    'Adaptor.SchemaAdaptor',
+]
+
+# Only built in some configurations.
+_OPTIONAL_REGISTRY_WRAPPER_CLASS_PATHS = [
+    'PrimUpdater',
 ]
 
 _FORGED_ADDRESSES = [0, 12345]
+
+
+def _findClass(path):
+    found = mayaUsdLib
+    for name in path.split('.'):
+        found = getattr(found, name, None)
+        if found is None:
+            return None
+    return found
 
 
 def _raisesRuntimeError(construct):
@@ -51,10 +64,10 @@ class _ForgingExportChaser(mayaUsdLib.ExportChaser):
     Results = {}
 
     def __init__(self, factoryContext, *args, **kwargs):
-        super(_ForgingExportChaser, self).__init__(factoryContext, *args, **kwargs)
         results = _ForgingExportChaser.Results
         results['forged'] = _raisesRuntimeError(
             lambda: mayaUsdLib.ExportChaser(factoryContext, 12345))
+        super(_ForgingExportChaser, self).__init__(factoryContext, *args, **kwargs)
         results['replayed'] = _raisesRuntimeError(
             lambda: mayaUsdLib.ExportChaser(factoryContext, *args, **kwargs))
 
@@ -63,10 +76,10 @@ class _ForgingImportChaser(mayaUsdLib.ImportChaser):
     Results = {}
 
     def __init__(self, factoryContext, *args, **kwargs):
-        super(_ForgingImportChaser, self).__init__(factoryContext, *args, **kwargs)
         results = _ForgingImportChaser.Results
         results['forged'] = _raisesRuntimeError(
             lambda: mayaUsdLib.ImportChaser(factoryContext, 12345))
+        super(_ForgingImportChaser, self).__init__(factoryContext, *args, **kwargs)
         results['replayed'] = _raisesRuntimeError(
             lambda: mayaUsdLib.ImportChaser(factoryContext, *args, **kwargs))
 
@@ -90,12 +103,14 @@ class testPythonWrapperConstruction(unittest.TestCase):
         cmds.file(new=True, force=True)
 
     def testDirectConstructionIsRejected(self):
-        for className in _REGISTRY_WRAPPER_CLASS_NAMES:
-            wrapperClass = getattr(mayaUsdLib, className, None)
+        for path in _REGISTRY_WRAPPER_CLASS_PATHS + _OPTIONAL_REGISTRY_WRAPPER_CLASS_PATHS:
+            wrapperClass = _findClass(path)
             if wrapperClass is None:
+                self.assertIn(path, _OPTIONAL_REGISTRY_WRAPPER_CLASS_PATHS,
+                              'mayaUsd.lib.{} not found'.format(path))
                 continue
 
-            subclass = type('Python' + className, (wrapperClass,), {})
+            subclass = type('Python' + wrapperClass.__name__, (wrapperClass,), {})
             for cls in (wrapperClass, subclass):
                 for address in _FORGED_ADDRESSES:
                     with self.subTest(cls=cls.__name__, address=address):

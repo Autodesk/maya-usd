@@ -25,6 +25,8 @@
 #include <pxr/base/tf/pyResultConversions.h>
 #include <pxr_python.h>
 
+#include <memory>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -38,10 +40,13 @@ public:
     typedef ImportChaserWrapper This;
     typedef UsdMayaImportChaser base_t;
 
-    static ImportChaserWrapper*
+    // The registry's caller owns the chaser, so the Python instance must not delete it.
+    static std::shared_ptr<ImportChaserWrapper>
     New(const UsdMayaImportChaserRegistry::FactoryContext& factoryContext, uintptr_t createdWrapper)
     {
-        return UsdMayaPythonWrapperHandshake<ImportChaserWrapper>::Take(createdWrapper);
+        return std::shared_ptr<ImportChaserWrapper>(
+            UsdMayaPythonWrapperHandshake<ImportChaserWrapper>::Take(createdWrapper),
+            [](ImportChaserWrapper*) {});
     }
 
     virtual ~ImportChaserWrapper() = default;
