@@ -178,15 +178,16 @@ HdVP2GaussianSplatRadianceQuality _ReadRadianceQuality(const PXR_NS::UsdPrim& pr
     return HdVP2GaussianSplatRadianceQuality::kHigh;
 }
 
-//! Read the density of a prim from its customData, a percentage. Zero when missing or invalid.
+//! Read the density of a prim from its customData, a percentage. 100% when missing
 double _ReadDensity(const PXR_NS::UsdPrim& prim)
 {
     if (!prim) {
+        // Not expected: a splat rprim always has its prim. Draw nothing.
         return 0.0;
     }
 
     const PXR_NS::VtValue value = prim.GetCustomDataByKey(kDensityKey);
-    double                percentage = 0.0;
+    double                percentage = 100.0;
     if (value.IsHolding<double>()) {
         percentage = value.UncheckedGet<double>();
     } else if (value.IsHolding<float>()) {
@@ -194,7 +195,7 @@ double _ReadDensity(const PXR_NS::UsdPrim& prim)
     } else if (value.IsHolding<int>()) {
         percentage = value.UncheckedGet<int>();
     }
-    return (std::isnan(percentage) || percentage < 0.0) ? 0.0 : percentage;
+    return std::isnan(percentage) ? 100.0 : percentage;
 }
 
 /*! \brief  Select the numKept most important splats of numSplats (numKept < numSplats).
@@ -543,11 +544,19 @@ void HdVP2GaussianSplat::Sync(
         const PXR_NS::UsdPrim prim = param->GetDrawScene().GetUsdPrim(GetId());
         _splatSharedData._drawMode = _ReadDrawMode(prim);
         _splatSharedData._radianceQuality = _ReadRadianceQuality(prim);
+        const double density = _ReadDensity(prim);
+        if (density <= 0.0) {
+            // A density of zero or less draws no splat: every buffer is released, nothing is
+            // fetched.
+            _splatSharedData._numSplats = 0;
+            _ResetSplatShaderBuffers();
+            _SyncEndCommon(*this, delegate, dirtyBits, reprToken, _sharedData, _reprs);
+            _UpdateRepr(delegate);
+            return;
+        }
 
-        const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate, _ReadDensity(prim));
-
+        const HdVP2GaussianSplatUpdateData data = _FetchUpdateData(delegate, density);
         _splatSharedData._numSplats = data.NumDrawn();
-
         const bool hasSplats = data.NumSplats() > 0;
         if (hasSplats && !_ValidateSplatData(data, GetId())) {
             // Invalid data: only the bounding box is drawn.
@@ -631,7 +640,7 @@ HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, dou
     data._scales = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->scales);
     data._orientations = sceneDelegate->Get(id, PXR_NS::UsdVolTokens->orientations);
 
-    if (density <= 0.0 || density >= 100.0) {
+    if (density >= 100.0) {
         return data;
     }
 

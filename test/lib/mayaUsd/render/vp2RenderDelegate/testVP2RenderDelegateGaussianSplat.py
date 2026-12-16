@@ -2651,15 +2651,41 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self._assertDrawn(self._snapshotBlobs(box=top), ('red', 'green', 'blue'))
         self._assertDrawn(self._snapshotBlobs(box=bottom), ('red', 'green'), ('blue',))
 
-    def testDensityMissingKeyAndZeroDrawEverySplat(self):
-        """A prim without the key, then with a density of 0, draws every splat."""
+    def testDensityMissingKeyDrawsEverySplat(self):
+        """A prim without the key draws every splat."""
+        stage = self._createStage()
+        self._defineRgbRow(stage)
+
+        self._assertRgbRow(self._snapshotBlobs())
+
+    def testDensityZeroOrNegativeDrawsNothing(self):
+        """
+        A density of 0 or less draws no splat. A density of 100 then brings every splat back: the
+        buffers released at 0 are built again.
+        """
         stage = self._createStage()
         prim = self._defineRgbRow(stage)
 
+        for density in (0, -50.0):
+            with self.subTest(density=density):
+                self._setDensity(prim, density)
+                blobs = self._snapshotBlobs()
+                self.assertEqual(blobs['all'].count, 0, '%d pixels' % blobs['all'].count)
+
+        self._setDensity(prim, 100)
         self._assertRgbRow(self._snapshotBlobs())
 
+    def testDensityZeroDrawsNoDiscInPointsMode(self):
+        """In points mode a density of 0 draws no disc, and a density of 100 brings them back."""
+        stage = self._createStage()
+        prim = self._definePointsRow(stage)
+        self._assertDiscs(self._snapshotDiscs(), 3)
+
         self._setDensity(prim, 0)
-        self._assertRgbRow(self._snapshotBlobs())
+        self._assertDiscs(self._snapshotDiscs(), 0)
+
+        self._setDensity(prim, 100)
+        self._assertDiscs(self._snapshotDiscs(), 3)
 
     def testDensityHalfKeepsHalfOfTheSplats(self):
         """A density of 50 keeps half of the splats: the first two of four of equal score."""
@@ -2690,11 +2716,11 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
             self.assertLess(blobs['red'].centerX, self._center[0] - 100)
 
     def testDensityInvalidValuesDrawEverySplat(self):
-        """A density of 100 or more, a negative one, NaN, a string and a bool draw every splat."""
+        """A density of 100 or more, NaN, a string and a bool draw every splat."""
         stage = self._createStage()
         prim = self._defineRgbRow(stage)
 
-        for density in (100, 150, -50.0, float('nan'), 'abc', True):
+        for density in (100, 150, float('nan'), 'abc', True):
             with self.subTest(density=density):
                 self._setDensity(prim, density)
                 self._assertRgbRow(self._snapshotBlobs())
@@ -2950,6 +2976,141 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
 
         self._setDensity(prim, 34)
         self._assertSameBlobs(full, self._snapshotBlobs())
+
+    # Buffer release and rebuild tests: each crosses a transition that releases the GPU buffers
+    # of the splats and builds them again.
+
+    def _assertColoredDiscs(self, xs=(-1.5, 0.0, 1.5), colors=('red', 'green', 'blue')):
+        """Assert the snapshot has one disc at each x, with the given dominant colors."""
+        discs = self._snapshotDiscs()
+        self._assertDiscs(discs, len(xs))
+        self._assertDiscsAt(discs, [(x, 0) for x in xs])
+        for disc, color in zip(discs, colors):
+            self.assertEqual(dominantColor(*disc.color), color, disc.color)
+
+    def test_TP_62_points_to_splats_brings_back_the_view_dependent_color(self):
+        """
+        A prim with SH degree 1 is drawn in splats mode, so its SH texture exists, then in points
+        mode, which releases it, then in splats mode again: the splat has its view-dependent color
+        back, green along -z and red along -x.
+        """
+        stage = self._createStage()
+        prim = self._defineSHSplat(stage, degree=1)
+        self._setDrawMode(prim, 'splats')
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+
+        self._setDrawMode(prim, 'points')
+        self._assertDiscs(self._snapshotDiscs(), 1)
+
+        self._setDrawMode(prim, 'splats')
+
+        self._assertSnapshotColor(SH_VIEW_COLORS[1])
+        self._moveCamera('persp', (CAMERA_DISTANCE, 0.0, 0.0), (0.0, 90.0, 0.0))
+        self._assertSnapshotColor(RED)
+
+    def test_TP_63_points_to_follow_viewport_draws_the_splats(self):
+        """A prim drawn in points mode, after splats, draws splats when it follows the viewport."""
+        stage = self._createStage()
+        prim = self._definePointsRow(stage, 'followViewport')
+        self._setExtent(prim, BOX_EXTENT)
+        self._assertSplatsOnly()
+
+        self._setDrawMode(prim, 'points')
+        self._assertColoredDiscs()
+
+        self._setDrawMode(prim, 'followViewport')
+
+        self._assertSplatsOnly()
+
+    def test_TP_64_data_edited_in_bounding_box_mode_draws_when_the_mode_returns_to_splats(self):
+        """The colors edited while only the box is drawn are the ones drawn in splats mode."""
+        stage = self._createStage()
+        prim = self._definePointsRow(stage, 'splats')
+        self._setExtent(prim, BOX_EXTENT)
+        self._assertSplatsOnly()
+
+        self._setDrawMode(prim, 'boundingBox')
+        self._assertBoxOnly()
+
+        self._setSplatInput(prim, 'sh', shCoefficients([BLUE, GREEN, RED]))
+        self._assertBoxOnly()
+        self._setDrawMode(prim, 'splats')
+
+        blobs = self._snapshotBlobs()
+        centerX = self._center[0]
+        for name in ('red', 'green', 'blue'):
+            self.assertGreater(blobs[name].count, 2000, '%s pixels' % name)
+        self.assertLess(blobs['blue'].centerX, centerX - 100)
+        self.assertAlmostEqual(blobs['green'].centerX, centerX, delta=20)
+        self.assertGreater(blobs['red'].centerX, centerX + 100)
+        edges = self._boxEdgePixels()
+        self.assertEqual(edges, 0, 'box pixels %d' % edges)
+
+    def test_TP_65_positions_emptied_then_restored_draw_again(self):
+        """Without positions nothing is drawn, and the splats or discs return with them."""
+        positions = [(-1.5, 0.0, 0.0), (0.0, 0.0, 0.0), (1.5, 0.0, 0.0)]
+        stage = self._createStage()
+        for mode in ('splats', 'points'):
+            with self.subTest(mode=mode):
+                if stage.GetPrimAtPath('/Splat'):
+                    stage.RemovePrim('/Splat')
+                prim = self._definePointsRow(stage, mode)
+                self._setExtent(prim, BOX_EXTENT)
+                assertDrawn = (
+                    self._assertSplatsOnly if mode == 'splats' else self._assertColoredDiscs)
+                assertDrawn()
+
+                self._setSplatInput(prim, 'positions', [])
+                self._assertNothingDrawn(self._snapshotBlobs())
+
+                self._setSplatInput(prim, 'positions', positions)
+                assertDrawn()
+
+    def test_TP_66_density_lowered_then_raised_brings_back_every_splat_and_disc(self):
+        """
+        In splats and points mode a lower density draws fewer splats and discs, and raising it
+        draws all of them again.
+        """
+        stage = self._createStage()
+        prim = self._definePoints(
+            stage,
+            'points',
+            positions=[(x, 0.0, 0.0) for x in (-1.5, 0.0, 1.5)],
+            opacities=[0.5] * 3,
+            sh=shCoefficients([RED, GREEN, BLUE]))
+        # The centers of the discs, as measured in points mode.
+        centers = [(int(round(d.centerX)), int(round(d.centerY))) for d in self._snapshotDiscs()]
+        self.assertEqual(len(centers), 3)
+        self._setDrawMode(prim, 'splatsAndPoints')
+
+        def assertKept(kept):
+            """Assert the splats and the disc of the first kept colors are drawn, and no other."""
+            names = ('red', 'green', 'blue')
+            blobs = self._snapshotBlobs()
+            self._assertDrawn(blobs, names[:kept], names[kept:])
+            for i, fraction in enumerate(self._centerCoverage(centers, 0)):
+                self.assertEqual(fraction, 1.0 if i < kept else 0.0, 'disc %d' % i)
+
+        assertKept(3)
+
+        # The highest scores win, and the ties go to the lower index.
+        self._setDensity(prim, 34)
+        assertKept(1)
+
+        self._setDensity(prim, 100)
+        assertKept(3)
+
+    def test_TP_67_invalid_then_valid_data_in_points_mode_draws_the_discs_again(self):
+        """In points mode, invalid data draws the box, and valid data the discs again."""
+        stage = self._createStage()
+        prim = self._definePointsRow(stage, 'points')
+        self._assertColoredDiscs()
+
+        self._setSplatInput(prim, 'scales', [(0.25, 0.25, 0.25)])
+        self._assertFallbackBox()
+
+        self._setSplatInput(prim, 'scales', [(0.25, 0.25, 0.25)] * 3)
+        self._assertColoredDiscs()
 
 
 if __name__ == '__main__':
