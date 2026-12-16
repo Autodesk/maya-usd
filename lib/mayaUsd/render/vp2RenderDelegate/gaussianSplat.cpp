@@ -121,6 +121,13 @@ constexpr auto kDrawModeAllButBBox = static_cast<MHWRender::MGeometry::DrawMode>
 constexpr auto kDrawModeSelectionHighlight = static_cast<MHWRender::MGeometry::DrawMode>(
     MHWRender::MGeometry::kAll | MHWRender::MGeometry::kSelectionHighlighting);
 
+bool _ShouldShowSplats(HdVP2GaussianSplatDrawMode mode)
+{
+    return mode == HdVP2GaussianSplatDrawMode::kFollowViewport
+        || mode == HdVP2GaussianSplatDrawMode::kSplats
+        || mode == HdVP2GaussianSplatDrawMode::kSplatsAndPoints;
+}
+
 bool _ShouldShowPoints(HdVP2GaussianSplatDrawMode mode)
 {
     return mode == HdVP2GaussianSplatDrawMode::kFollowViewport
@@ -239,13 +246,30 @@ std::vector<uint32_t> _SelectSplats(
     return kept;
 }
 
+//! Drop the plug-in reference of a buffer on the main thread: Maya frees a buffer when its last
+//! reference goes, and Sync runs on worker threads.
+void _ReleaseBuffer(
+    PXR_NS::HdVP2RenderDelegate*               delegate,
+    std::shared_ptr<MHWRender::MVertexBuffer>& buffer)
+{
+    if (!buffer) {
+        return;
+    }
+    delegate->GetVP2ResourceRegistry().EnqueueCommit([released = std::move(buffer)]() {});
+}
+
 //! Acquire numSplats values of a buffer for writing, creating it if needed. Null on failure.
 float* _AcquireFloatStream(
+    PXR_NS::HdVP2RenderDelegate*               delegate,
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer,
     size_t                                     numSplats,
     int                                        dimension,
     MHWRender::MGeometry::Semantic             semantic = MHWRender::MGeometry::kTexture)
 {
+    // Maya keeps the old capacity when asked for fewer vertices: start over.
+    if (buffer && buffer->vertexCount() > numSplats) {
+        _ReleaseBuffer(delegate, buffer);
+    }
     if (!buffer) {
         const MHWRender::MVertexBufferDescriptor desc(
             "", semantic, MHWRender::MGeometry::kFloat, dimension);
@@ -524,8 +548,35 @@ void HdVP2GaussianSplat::Sync(
 
         _splatSharedData._numSplats = data.NumDrawn();
 
-        if (data.NumSplats() > 0 && !_UpdateSplatBuffers(data)) {
+        const bool hasSplats = data.NumSplats() > 0;
+        if (hasSplats && !_ValidateSplatData(data, GetId())) {
             // Invalid data: only the bounding box is drawn.
+            _splatSharedData._drawMode = HdVP2GaussianSplatDrawMode::kBoundingBox;
+        }
+
+        // Only the buffers the draw mode draws are built: the others are released.
+        const HdVP2GaussianSplatDrawMode mode = _splatSharedData._drawMode;
+        const bool                       updateSplats = hasSplats && _ShouldShowSplats(mode);
+        const bool                       updatePoints = hasSplats && _ShouldShowPoints(mode);
+
+        bool built = true;
+        if (updateSplats || updatePoints) {
+            built = _UpdatePositionsShaderBuffer(data);
+        } else {
+            _ReleaseBuffer(_delegate, _splatSharedData._positionsBuffer);
+        }
+        if (updateSplats) {
+            built &= _UpdateSplatBuffers(data);
+        } else {
+            _ReleaseSplatBuffers();
+        }
+        if (updatePoints) {
+            built &= _UpdatePointsShaderBuffers(data);
+        } else {
+            _ReleaseBuffer(_delegate, _splatSharedData._pointsColorBuffer);
+        }
+        if (!built) {
+            // A buffer could not be acquired: only the bounding box is drawn.
             _splatSharedData._drawMode = HdVP2GaussianSplatDrawMode::kBoundingBox;
             _ResetSplatShaderBuffers();
         }
@@ -594,22 +645,14 @@ HdVP2GaussianSplat::_FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, dou
     return data;
 }
 
-//! Validate the splats, then fill their buffers. False when invalid or a buffer cannot be acquired.
+//! Fill the buffers only the splats draw with: the covariance, the color and opacity, and the SH
+//! texture. False when a buffer cannot be acquired.
 bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data)
 {
-    if (!_ValidateSplatData(data, GetId())) {
-        return false;
-    }
-    if (!_UpdatePositionsShaderBuffer(data)) {
-        return false;
-    }
     if (!_UpdateCovarianceShaderBuffers(data)) {
         return false;
     }
     if (!_UpdateColorOpacityShaderBuffer(data)) {
-        return false;
-    }
-    if (!_UpdatePointsShaderBuffers(data)) {
         return false;
     }
 
@@ -625,21 +668,32 @@ bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData&
     return true;
 }
 
+//! Release the buffers only the splats draw with.
+void HdVP2GaussianSplat::_ReleaseSplatBuffers()
+{
+    _ReleaseBuffer(_delegate, _splatSharedData._covarianceDiagonalBuffer);
+    _ReleaseBuffer(_delegate, _splatSharedData._covarianceBottomLeftBuffer);
+    _ReleaseBuffer(_delegate, _splatSharedData._colorOpacityBuffer);
+    _ReleaseSHTexture();
+}
+
+//! Release every buffer of the splats and of the points.
 void HdVP2GaussianSplat::_ResetSplatShaderBuffers()
 {
-    _splatSharedData._positionsBuffer.reset();
-    _splatSharedData._covarianceDiagonalBuffer.reset();
-    _splatSharedData._covarianceBottomLeftBuffer.reset();
-    _splatSharedData._colorOpacityBuffer.reset();
-    _splatSharedData._pointsColorBuffer.reset();
-    _ReleaseSHTexture();
+    _ReleaseBuffer(_delegate, _splatSharedData._positionsBuffer);
+    _ReleaseBuffer(_delegate, _splatSharedData._pointsColorBuffer);
+    _ReleaseSplatBuffers();
 }
 
 bool HdVP2GaussianSplat::_UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
 {
     const size_t numSplats = data.NumDrawn();
     float* const out = _AcquireFloatStream(
-        _splatSharedData._positionsBuffer, numSplats, 3, MHWRender::MGeometry::kPosition);
+        _delegate,
+        _splatSharedData._positionsBuffer,
+        numSplats,
+        3,
+        MHWRender::MGeometry::kPosition);
     if (!out) {
         return false;
     }
@@ -661,7 +715,7 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSpla
 {
     const size_t                               numSplats = data.NumDrawn();
     std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._colorOpacityBuffer;
-    float* const bufferData = _AcquireFloatStream(buffer, numSplats, 4);
+    float* const bufferData = _AcquireFloatStream(_delegate, buffer, numSplats, 4);
     if (!bufferData) {
         return false;
     }
@@ -805,7 +859,7 @@ void HdVP2GaussianSplat::_ReleaseSHTexture()
     _shTexture.reset();
 }
 
-/*! \brief  Build the points color stream when the draw mode shows points, else release it.
+/*! \brief  Build the points color stream, for the draw modes that show points.
 
     The points reuse the positions buffer. When following the viewport they are drawn in a constant
     gray, so there is no color stream.
@@ -813,15 +867,16 @@ void HdVP2GaussianSplat::_ReleaseSHTexture()
 bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpdateData& data)
 {
     HdVP2GaussianSplatSharedData& shared = _splatSharedData;
-    shared._pointsColorBuffer.reset();
-    if (!_ShouldShowPoints(shared._drawMode)
-        || shared._drawMode == HdVP2GaussianSplatDrawMode::kFollowViewport) {
+    _ReleaseBuffer(_delegate, shared._pointsColorBuffer);
+    if (shared._drawMode == HdVP2GaussianSplatDrawMode::kFollowViewport) {
         return true;
     }
 
-    const size_t                              numSplats = data.NumDrawn();
-    std::shared_ptr<MHWRender::MVertexBuffer> buffer;
-    float* const out = _AcquireFloatStream(buffer, numSplats, 4, MHWRender::MGeometry::kColor);
+    // Acquire into the member, null here: a failure is cleaned up by _ResetSplatShaderBuffers.
+    const size_t                               numSplats = data.NumDrawn();
+    std::shared_ptr<MHWRender::MVertexBuffer>& buffer = shared._pointsColorBuffer;
+    float* const                               out
+        = _AcquireFloatStream(_delegate, buffer, numSplats, 4, MHWRender::MGeometry::kColor);
     if (!out) {
         return false;
     }
@@ -831,7 +886,6 @@ bool HdVP2GaussianSplat::_UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpda
         out[4 * i + 3] = 1.0f;
     }
     _CommitFloatStream(_delegate, buffer, out);
-    shared._pointsColorBuffer = buffer;
     return true;
 }
 
@@ -839,9 +893,9 @@ bool HdVP2GaussianSplat::_UpdateCovarianceShaderBuffers(const HdVP2GaussianSplat
 {
     const size_t numSplats = data.NumDrawn();
     float* const diagonalData
-        = _AcquireFloatStream(_splatSharedData._covarianceDiagonalBuffer, numSplats, 3);
-    float* const bottomLeftData
-        = _AcquireFloatStream(_splatSharedData._covarianceBottomLeftBuffer, numSplats, 3);
+        = _AcquireFloatStream(_delegate, _splatSharedData._covarianceDiagonalBuffer, numSplats, 3);
+    float* const bottomLeftData = _AcquireFloatStream(
+        _delegate, _splatSharedData._covarianceBottomLeftBuffer, numSplats, 3);
     if (!diagonalData || !bottomLeftData) {
         return false;
     }
@@ -1130,10 +1184,12 @@ bool HdVP2GaussianSplat::_ShouldEnableItem(
     if (itemIndex == kPointsItem) {
         return _splatSharedData._numSplats > 0 && _ShouldShowPoints(mode);
     }
-    // The wireframe override draws the points of the followed viewport, not the splats.
-    return _splatSharedData._numSplats > 0 && _reprOverride != kWire
-        && (followsViewport || mode == HdVP2GaussianSplatDrawMode::kSplats
-            || mode == HdVP2GaussianSplatDrawMode::kSplatsAndPoints);
+    if (itemIndex == kSplatItem) {
+        // The wireframe override draws the points of the followed viewport, not the splats.
+        return _splatSharedData._numSplats > 0 && _ShouldShowSplats(mode) && _reprOverride != kWire;
+    }
+    // Not one of the four items: never expected.
+    return false;
 }
 
 /*! \brief  The VP2 draw mode of a draw item: the display styles it is drawn in.
@@ -1271,14 +1327,14 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
     const std::shared_ptr<MHWRender::MVertexBuffer> pointsColorBuffer
         = itemIndex == kPointsItem ? _splatSharedData._pointsColorBuffer : nullptr;
 
-    MHWRender::MVertexBuffer* bboxPositionsBuffer = nullptr;
-    MHWRender::MIndexBuffer*  bboxIndexBuffer = nullptr;
-    if (isBoundingBoxItem) {
-        const PXR_NS::HdVP2BBoxGeom& sharedBBoxGeom = _delegate->GetSharedBBoxGeom();
-        bboxPositionsBuffer
-            = const_cast<MHWRender::MVertexBuffer*>(sharedBBoxGeom.GetPositionBuffer());
-        bboxIndexBuffer = const_cast<MHWRender::MIndexBuffer*>(sharedBBoxGeom.GetIndexBuffer());
-    }
+    // The shared box positions also stand in for the streams of a points or splat item that has
+    // none, as Maya rejects geometry without vertex buffers.
+    const PXR_NS::HdVP2BBoxGeom& sharedBBoxGeom = _delegate->GetSharedBBoxGeom();
+    MHWRender::MVertexBuffer*    bboxPositionsBuffer
+        = const_cast<MHWRender::MVertexBuffer*>(sharedBBoxGeom.GetPositionBuffer());
+    MHWRender::MIndexBuffer* bboxIndexBuffer = isBoundingBoxItem
+        ? const_cast<MHWRender::MIndexBuffer*>(sharedBBoxGeom.GetIndexBuffer())
+        : nullptr;
 
     _delegate->GetVP2ResourceRegistry().EnqueueCommit([drawItem,
                                                        stateToCommit,
@@ -1333,7 +1389,16 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                 *renderItem, vertexBuffers, *bboxIndexBuffer, stateToCommit._boundingBox);
             return;
         case kPointsItem:
-            if (!positionsBuffer || !indexBuffer) {
+            if (!indexBuffer) {
+                return;
+            }
+            if (!positionsBuffer) {
+                // No stream to draw: the placeholder makes the item let go of its old buffers.
+                if (stateToCommit._geometryDirty && bboxPositionsBuffer) {
+                    vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
+                    param->GetDrawScene().setGeometryForRenderItem(
+                        *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
+                }
                 return;
             }
             vertexBuffers.addBuffer(kPositionsStr, positionsBuffer.get());
@@ -1344,8 +1409,17 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                 *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
             return;
         case kSplatItem:
+            if (!indexBuffer) {
+                return;
+            }
             if (!positionsBuffer || !colorOpacityBuffer || !covarianceDiagonalBuffer
-                || !covarianceBottomLeftBuffer || !indexBuffer) {
+                || !covarianceBottomLeftBuffer) {
+                // No stream to draw: the placeholder makes the item let go of its old buffers.
+                if (stateToCommit._geometryDirty && bboxPositionsBuffer) {
+                    vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
+                    param->GetDrawScene().setGeometryForRenderItem(
+                        *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
+                }
                 return;
             }
             vertexBuffers.addBuffer(kPositionsStr, positionsBuffer.get());

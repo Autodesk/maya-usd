@@ -165,6 +165,8 @@ private:
 
     bool _UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data);
 
+    void _ReleaseSplatBuffers();
+
     void _ResetSplatShaderBuffers();
 
     bool _UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
