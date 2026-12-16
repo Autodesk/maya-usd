@@ -522,13 +522,33 @@ TEST_F(MayaRenderSetupHostTest, SetSelectionWithoutUsablePathsFails)
 
     const std::vector<std::string> cube { stagePath + ",/Cube" };
     ASSERT_TRUE(host.setSelectionFromText(cube));
-    EXPECT_FALSE(host.setSelectionFromText({}));
-    EXPECT_EQ(host.selectionAsText(), cube);
     for (const std::string& path :
          { std::string("bad\"path"), stagePath + ",/Cube\\", stagePath + ",/Missing" }) {
         EXPECT_FALSE(host.setSelectionFromText({ path })) << path;
         EXPECT_EQ(host.selectionAsText(), cube) << path;
     }
+}
+
+TEST_F(MayaRenderSetupHostTest, EmptySelectionClearsAndIsUndoable)
+{
+    const UsdStageRefPtr stage = createProxyShapeStage();
+    ASSERT_TRUE(stage);
+    stage->DefinePrim(SdfPath("/Cube"), kCubeType);
+    const std::string stagePath = stagePathString(stage);
+    ASSERT_FALSE(stagePath.empty());
+
+    const std::vector<std::string> cube { stagePath + ",/Cube" };
+    ASSERT_TRUE(host.setSelectionFromText(cube));
+    flushUndo();
+
+    ASSERT_TRUE(host.setSelectionFromText({}));
+    EXPECT_TRUE(host.selectionAsText().empty());
+
+    undo();
+    EXPECT_EQ(host.selectionAsText(), cube);
+
+    redo();
+    EXPECT_TRUE(host.selectionAsText().empty());
 }
 
 TEST_F(MayaRenderSetupHostTest, SelectionSkipsUnresolvablePaths)

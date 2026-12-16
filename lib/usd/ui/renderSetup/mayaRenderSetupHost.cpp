@@ -457,7 +457,7 @@ bool MayaRenderSetupHost::setSelectionFromText(const std::vector<std::string>& p
             // A path that fails to parse or resolve is skipped.
         }
     }
-    if (selection.empty()) {
+    if (selection.empty() && !paths.empty()) {
         return false;
     }
     const Ufe::GlobalSelection::Ptr& globalSelection = Ufe::GlobalSelection::get();
