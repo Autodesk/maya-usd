@@ -13,8 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#include "pythonObjectRegistry.h"
-
 #include <mayaUsd/fileio/registryHelper.h>
 #include <mayaUsd/fileio/utils/adaptor.h>
 #include <mayaUsd/utils/undoHelperCommand.h>
@@ -50,11 +48,6 @@ public:
         const UsdPrimDefinition* schemaPrimDef)
         : base_t(object, schemaName, schemaPrimDef)
     {
-    }
-
-    static std::shared_ptr<This> New(uintptr_t createdWrapper)
-    {
-        return *UsdMayaPythonWrapperHandshake<std::shared_ptr<This>>::Take(createdWrapper);
     }
 
     virtual ~SchemaAdaptorWrapper() { }
@@ -329,7 +322,6 @@ void wrapAdaptor()
     PXR_BOOST_PYTHON_NAMESPACE::scope s(c);
 
     c.def(!self)
-        .def("__init__", make_constructor(&SchemaAdaptorWrapper::New))
         .def("__repr__", _SchemaAdaptor__repr__)
         .def("GetName", &UsdMayaSchemaAdaptor::GetName)
         .def(

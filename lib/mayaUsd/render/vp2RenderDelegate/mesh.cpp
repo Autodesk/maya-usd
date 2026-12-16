@@ -34,6 +34,7 @@
 #include <pxr/imaging/hd/smoothNormals.h>
 #include <pxr/imaging/hd/version.h>
 #include <pxr/imaging/hd/vertexAdjacency.h>
+#include <pxr/imaging/pxOsd/meshTopologyValidation.h>
 #include <pxr/pxr.h>
 #include <pxr/usdImaging/usdImaging/version.h>
 #if !defined(USD_IMAGING_API_VERSION) || USD_IMAGING_API_VERSION < 18
@@ -262,33 +263,41 @@ bool _IsUnsharedVertexLayoutRequired(const PrimvarInfoMap& primvarInfo)
     return false;
 }
 
-//! Returns \p topology with negative face vertex indices remapped to 0. The indices come from
-//! scene data and are used to index lookup tables and adjacency data, so they must not be negative.
-HdMeshTopology _SanitizeFaceVertexIndices(const HdMeshTopology& topology, const SdfPath& meshId)
+//! Returns \p topology, or an empty topology if its face vertex data is invalid. The face vertex
+//! counts and indices come from scene data and drive the lookup tables, adjacency data and
+//! vertex buffers, which assume non-negative values whose counts add up to the number of indices.
+//! Indices past the last point are tolerated: the lookup tables grow to fit them and primvar
+//! reads are bounds checked.
+HdMeshTopology _ValidateFaceVertexData(const HdMeshTopology& topology, const SdfPath& meshId)
 {
-    const VtIntArray& faceVertexIndices = topology.GetFaceVertexIndices();
-    const auto        isNegative = [](int index) { return index < 0; };
-    if (std::none_of(faceVertexIndices.cbegin(), faceVertexIndices.cend(), isNegative)) {
+    using Code = PxOsdMeshTopologyValidation::Code;
+
+    std::vector<std::string> problems;
+    for (const auto& invalidation : topology.GetPxOsdMeshTopology().Validate()) {
+        if (invalidation.code == Code::InvalidFaceVertexIndicesElement
+            || invalidation.code == Code::InvalidFaceVertexIndicesSize) {
+            problems.push_back(invalidation.message);
+        }
+    }
+
+    // Validate() also reports faces with fewer than 3 vertices, which are skipped when
+    // triangulating, so only negative counts are rejected here.
+    const VtIntArray& faceVertexCounts = topology.GetFaceVertexCounts();
+    if (std::any_of(faceVertexCounts.cbegin(), faceVertexCounts.cend(), [](int count) {
+            return count < 0;
+        })) {
+        problems.push_back("Negative face vertex count");
+    }
+
+    if (problems.empty()) {
         return topology;
     }
 
-    TF_WARN("Mesh <%s> has negative face vertex indices, remapping them to 0.", meshId.GetText());
-
-    VtIntArray sanitizedIndices = faceVertexIndices;
-    std::replace_if(sanitizedIndices.begin(), sanitizedIndices.end(), isNegative, 0);
-
-    HdMeshTopology sanitized(
-        topology.GetScheme(),
-        topology.GetOrientation(),
-        topology.GetFaceVertexCounts(),
-        sanitizedIndices,
-        topology.GetHoleIndices(),
-        topology.GetRefineLevel());
-    sanitized.SetSubdivTags(topology.GetSubdivTags());
-    sanitized.SetGeomSubsets(topology.GetGeomSubsets());
-    sanitized.SetInvisiblePoints(topology.GetInvisiblePoints());
-    sanitized.SetInvisibleFaces(topology.GetInvisibleFaces());
-    return sanitized;
+    for (const auto& problem : problems) {
+        TF_WARN("Not drawing mesh <%s>, invalid topology: %s", meshId.GetText(), problem.c_str());
+    }
+    return HdMeshTopology(
+        topology.GetScheme(), topology.GetOrientation(), VtIntArray(), VtIntArray());
 }
 
 //! Helper utility function to get number of edge indices
@@ -882,7 +891,7 @@ void HdVP2Mesh::Sync(
                 _rprimId.asChar(),
                 "HdVP2Mesh::GetMeshTopology");
             HdMeshTopology newTopology
-                = _SanitizeFaceVertexIndices(GetMeshTopology(delegate), GetId());
+                = _ValidateFaceVertexData(GetMeshTopology(delegate), GetId());
 
             // Test to see if the topology actually changed. If not, we don't have to do anything!
             // Don't test IsTopologyDirty anywhere below this because it is not accurate. Instead

@@ -24,7 +24,8 @@ import fixturesUtils
 import os
 import unittest
 
-# Classes whose Python constructor receives the address of a wrapper created by its registry.
+# Classes that only their registry may construct. SchemaAdaptor has no registry, so it cannot be
+# constructed from Python at all.
 _REGISTRY_WRAPPER_CLASS_NAMES = [
     'PrimReader',
     'ShaderReader',

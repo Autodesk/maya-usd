@@ -40,16 +40,16 @@ _MALFORMED_TOPOLOGY_USDA = '''#usda 1.0
 
 def Xform "Root"
 {
-    def Mesh "PlainMesh"
+    def Mesh "ValidMesh"
     {
         float3[] extent = [(-1, -1, 0), (1, 1, 0)]
         int[] faceVertexCounts = [4]
-        int[] faceVertexIndices = [0, 1, 2, -1]
+        int[] faceVertexIndices = [0, 1, 2, 3]
         point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
         uniform token subdivisionScheme = "none"
     }
 
-    def Mesh "FaceVaryingMesh"
+    def Mesh "NegativeIndexMesh"
     {
         float3[] extent = [(-1, -1, 0), (1, 1, 0)]
         int[] faceVertexCounts = [4]
@@ -60,6 +60,28 @@ def Xform "Root"
         )
         uniform token subdivisionScheme = "none"
         double3 xformOp:translate = (3, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "IndexCountMismatchMesh"
+    {
+        float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        double3 xformOp:translate = (6, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "NegativeCountMesh"
+    {
+        float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+        int[] faceVertexCounts = [5, -1]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        double3 xformOp:translate = (9, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
 }
@@ -185,21 +207,24 @@ class testVP2RenderDelegateMalformedInput(unittest.TestCase):
         cmds.viewFit(all=True)
         cmds.refresh(force=True)
 
-    def testNegativeFaceVertexIndices(self):
-        """Negative face vertex indices are remapped with a warning instead of being used
-        to index the mesh lookup tables, for both the shared and unshared vertex layouts."""
+    def testInvalidFaceVertexData(self):
+        """Meshes with negative face vertex indices, negative face vertex counts, or counts
+        that do not add up to the number of indices are not drawn, with a warning, instead of
+        being used to index the mesh lookup tables and buffers. Valid meshes are unaffected."""
         usdFile = self._writeLayer('malformedTopology.usda', _MALFORMED_TOPOLOGY_USDA)
 
         self._startRecording()
         self._drawStage(usdFile)
         warnings = self._stopRecording()
 
-        negativeIndexWarnings = [w for w in warnings if 'negative face vertex indices' in w]
-        for meshName in ('PlainMesh', 'FaceVaryingMesh'):
+        invalidTopologyWarnings = [w for w in warnings if 'Not drawing mesh' in w]
+        for meshName in ('NegativeIndexMesh', 'IndexCountMismatchMesh', 'NegativeCountMesh'):
             self.assertTrue(
-                any(meshName in w for w in negativeIndexWarnings),
-                'No negative face vertex index warning for {}. Warnings: {}'.format(
-                    meshName, warnings))
+                any(meshName in w for w in invalidTopologyWarnings),
+                'No invalid topology warning for {}. Warnings: {}'.format(meshName, warnings))
+        self.assertFalse(
+            any('ValidMesh' in w for w in invalidTopologyWarnings),
+            'Valid mesh reported as invalid. Warnings: {}'.format(warnings))
 
     @unittest.skipIf(
         platform.system() == 'Windows', 'Windows file names cannot contain double quotes.')
