@@ -287,6 +287,151 @@ getConcretePrimTypes(bool sorted, const UsdUfe::UsdContextOps::SchemaNameMap& sc
     return groups;
 }
 
+//! Append the "Assign New Material" top-level item when it applies to
+//! the context item (or bulk selection).
+static void
+addAssignNewMaterialItem(const UsdUfe::UsdContextOps& contextOps, Ufe::ContextOps::Items& items)
+{
+#ifdef UFE_V4_FEATURES_AVAILABLE
+    if (!contextOps.isBulkEdit()) {
+        if (contextOps.isAGatewayType()
+            || !UsdUfe::canAssignMaterialToNodeType(contextOps.sceneItem())
+            || !UsdUfe::BindMaterialUndoableCommand::CompatiblePrim(contextOps.sceneItem())) {
+            return;
+        }
+    }
+
+    items.emplace_back(
+        kAssignNewMaterialItem,
+        GET_USDUFE_STR(kAssignNewMaterialLabel),
+        Ufe::ContextItem::kHasChildren);
+#endif
+}
+
+//! Populate the renderer (first level) and material type (second level)
+//! sub-menus used by the "Assign New Material" style items.
+static void
+addNewMaterialItems(const Ufe::ContextOps::ItemPath& itemPath, Ufe::ContextOps::Items& items)
+{
+#ifdef UFE_V4_FEATURES_AVAILABLE
+    auto renderersAndMaterials = UsdUfe::getMaterialsFromRenderers();
+
+    if (itemPath.size() == 1u) {
+        // Populate list of known renderers (first menu level).
+        for (auto it = renderersAndMaterials.begin(), end = renderersAndMaterials.end(); it != end;
+             it = renderersAndMaterials.upper_bound(it->first)) {
+            items.emplace_back(it->first, it->first, Ufe::ContextItem::kHasChildren);
+        }
+    } else if (itemPath.size() == 2u) {
+        // Populate list of materials for a given renderer (second menu level).
+        const auto range = renderersAndMaterials.equal_range(itemPath[1]);
+        for (auto it = range.first; it != range.second; ++it) {
+            items.emplace_back(std::move(it->second));
+        }
+    }
+#endif
+}
+
+//! Append the "Assign Existing Material" top-level item when it applies to
+//! the context item (or bulk selection) and the stage has materials.
+static void addAssignExistingMaterialItem(
+    const UsdUfe::UsdContextOps& contextOps,
+    Ufe::ContextOps::Items&      items)
+{
+#ifdef UFE_V4_FEATURES_AVAILABLE
+    if (!contextOps.isBulkEdit()) {
+        if (contextOps.isAGatewayType()
+            || !UsdUfe::canAssignMaterialToNodeType(contextOps.sceneItem())
+            || !UsdUfe::BindMaterialUndoableCommand::CompatiblePrim(contextOps.sceneItem())) {
+            return;
+        }
+    }
+
+    if (!UsdUfe::getMaterialsInStage(contextOps.path()).empty()) {
+        items.emplace_back(
+            kAssignExistingMaterialItem,
+            GET_USDUFE_STR(kAssignExistingMaterialLabel),
+            Ufe::ContextItem::kHasChildren);
+    }
+#endif
+}
+
+//! Append the "Unassign Material" top-level item when the context item
+//! has a direct material binding (always appended in bulk edit mode).
+static void
+addUnassignMaterialItem(const UsdUfe::UsdContextOps& contextOps, Ufe::ContextOps::Items& items)
+{
+    if (!contextOps.isBulkEdit()) {
+#ifdef UFE_V4_FEATURES_AVAILABLE
+        if (contextOps.isAGatewayType()
+            || !UsdUfe::canAssignMaterialToNodeType(contextOps.sceneItem())
+            || !contextOps.prim().HasAPI<UsdShadeMaterialBindingAPI>()) {
+            return;
+        }
+        // Only show the item if there is a direct binding relationship.
+        UsdShadeMaterialBindingAPI bindingAPI(contextOps.prim());
+        if (!bindingAPI.GetDirectBinding().GetMaterial()) {
+            return;
+        }
+#else
+        return;
+#endif
+    }
+
+    items.emplace_back(
+        UsdUfe::UnbindMaterialUndoableCommand::commandName, GET_USDUFE_STR(kUnassignMaterialLabel));
+}
+
+//! Append the "Add New Material" top-level item when the context item
+//! can parent a new material (never appended in bulk edit mode).
+static void
+addAddNewMaterialItem(const UsdUfe::UsdContextOps& contextOps, Ufe::ContextOps::Items& items)
+{
+#ifdef UFE_V4_FEATURES_AVAILABLE
+    if (contextOps.isBulkEdit() || contextOps.isAGatewayType()
+        || !UsdUfe::UsdUndoAddNewMaterialCommand::CompatiblePrim(contextOps.sceneItem())) {
+        return;
+    }
+
+    items.emplace_back(
+        kAddNewMaterialItem, GET_USDUFE_STR(kAddNewMaterialLabel), Ufe::ContextItem::kHasChildren);
+#endif
+}
+
+//! Append the "Assign Material to Selection" top-level item when the
+//! context item is a material and the selection has prims that can be
+//! assigned a material (never appended in bulk edit mode).
+static void addAssignMaterialToSelectionItem(
+    const UsdUfe::UsdContextOps& contextOps,
+    Ufe::ContextOps::Items&      items)
+{
+    if (contextOps.isBulkEdit() || !contextOps.prim().IsA<UsdShadeMaterial>()
+        || !selectionSupportsShading()) {
+        return;
+    }
+
+    items.emplace_back(
+        kAssignMaterialToSelectionItem, GET_USDUFE_STR(kAssignMaterialToSelectionLabel));
+}
+
+//! Append a separator followed by the material assignment and creation
+//! top-level items that apply to the context item (or bulk selection).
+//! Nothing is appended when no material item applies.
+static void
+addMaterialSectionItems(const UsdUfe::UsdContextOps& contextOps, Ufe::ContextOps::Items& items)
+{
+    Ufe::ContextOps::Items materialItems;
+    addAssignNewMaterialItem(contextOps, materialItems);
+    addAssignExistingMaterialItem(contextOps, materialItems);
+    addUnassignMaterialItem(contextOps, materialItems);
+    addAssignMaterialToSelectionItem(contextOps, materialItems);
+    addAddNewMaterialItem(contextOps, materialItems);
+    if (!materialItems.empty()) {
+        items.emplace_back(Ufe::ContextItem::kSeparator);
+        items.insert(items.end(), materialItems.begin(), materialItems.end());
+    }
+}
+
 } // namespace
 
 namespace USDUFE_NS_DEF {
@@ -371,6 +516,12 @@ Ufe::SceneItem::Ptr UsdContextOps::sceneItem() const { return _item; }
  *         Sphere
  *         -------------------------
  *         All Registered -> submenu
+ *      -----------------
+ *      Assign New Material -> submenu
+ *      Assign Existing Material -> submenu
+ *      Unassign Material
+ *      Assign Material to Selection
+ *      Add New Material -> submenu
  */
 Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& itemPath) const
 {
@@ -443,6 +594,9 @@ Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& 
             kUSDAddNewPrimItem,
             GET_USDUFE_STR(kUSDAddNewPrimLabel),
             Ufe::ContextItem::kHasChildren);
+
+        // Top level items - Material assignment and creation
+        addMaterialSectionItems(*this, items);
     } else {
         if (itemPath[0] == kUSDVariantSetsItem) {
             UsdVariantSets           varSets = prim().GetVariantSets();
@@ -536,107 +690,6 @@ Ufe::ContextOps::Items UsdContextOps::getItems(const Ufe::ContextOps::ItemPath& 
     return items;
 }
 
-void UsdContextOps::addAssignNewMaterialItem(Items& items) const
-{
-#ifdef UFE_V4_FEATURES_AVAILABLE
-    if (!isBulkEdit()) {
-        if (_isAGatewayType || !canAssignMaterialToNodeType(_item)
-            || !BindMaterialUndoableCommand::CompatiblePrim(_item)) {
-            return;
-        }
-    }
-
-    items.emplace_back(
-        kAssignNewMaterialItem,
-        GET_USDUFE_STR(kAssignNewMaterialLabel),
-        Ufe::ContextItem::kHasChildren);
-#endif
-}
-
-void UsdContextOps::addNewMaterialItems(const ItemPath& itemPath, Items& items)
-{
-#ifdef UFE_V4_FEATURES_AVAILABLE
-    auto renderersAndMaterials = getMaterialsFromRenderers();
-
-    if (itemPath.size() == 1u) {
-        // Populate list of known renderers (first menu level).
-        for (auto it = renderersAndMaterials.begin(), end = renderersAndMaterials.end(); it != end;
-             it = renderersAndMaterials.upper_bound(it->first)) {
-            items.emplace_back(it->first, it->first, Ufe::ContextItem::kHasChildren);
-        }
-    } else if (itemPath.size() == 2u) {
-        // Populate list of materials for a given renderer (second menu level).
-        const auto range = renderersAndMaterials.equal_range(itemPath[1]);
-        for (auto it = range.first; it != range.second; ++it) {
-            items.emplace_back(std::move(it->second));
-        }
-    }
-#endif
-}
-
-void UsdContextOps::addAssignExistingMaterialItem(Items& items) const
-{
-#ifdef UFE_V4_FEATURES_AVAILABLE
-    if (!isBulkEdit()) {
-        if (_isAGatewayType || !canAssignMaterialToNodeType(_item)
-            || !BindMaterialUndoableCommand::CompatiblePrim(_item)) {
-            return;
-        }
-    }
-
-    if (!getMaterialsInStage(_item->path()).empty()) {
-        items.emplace_back(
-            kAssignExistingMaterialItem,
-            GET_USDUFE_STR(kAssignExistingMaterialLabel),
-            Ufe::ContextItem::kHasChildren);
-    }
-#endif
-}
-
-void UsdContextOps::addUnassignMaterialItem(Items& items) const
-{
-    if (!isBulkEdit()) {
-#ifdef UFE_V4_FEATURES_AVAILABLE
-        if (_isAGatewayType || !canAssignMaterialToNodeType(_item)
-            || !_item->prim().HasAPI<UsdShadeMaterialBindingAPI>()) {
-            return;
-        }
-        // Only show the item if there is a direct binding relationship.
-        UsdShadeMaterialBindingAPI bindingAPI(_item->prim());
-        if (!bindingAPI.GetDirectBinding().GetMaterial()) {
-            return;
-        }
-#else
-        return;
-#endif
-    }
-
-    items.emplace_back(
-        UnbindMaterialUndoableCommand::commandName, GET_USDUFE_STR(kUnassignMaterialLabel));
-}
-
-void UsdContextOps::addAddNewMaterialItem(Items& items) const
-{
-#ifdef UFE_V4_FEATURES_AVAILABLE
-    if (isBulkEdit() || _isAGatewayType || !UsdUndoAddNewMaterialCommand::CompatiblePrim(_item)) {
-        return;
-    }
-
-    items.emplace_back(
-        kAddNewMaterialItem, GET_USDUFE_STR(kAddNewMaterialLabel), Ufe::ContextItem::kHasChildren);
-#endif
-}
-
-void UsdContextOps::addAssignMaterialToSelectionItem(Items& items) const
-{
-    if (isBulkEdit() || !_item->prim().IsA<UsdShadeMaterial>() || !selectionSupportsShading()) {
-        return;
-    }
-
-    items.emplace_back(
-        kAssignMaterialToSelectionItem, GET_USDUFE_STR(kAssignMaterialToSelectionLabel));
-}
-
 // Adds the special Bulk Edit header as the first item.
 void UsdContextOps::addBulkEditHeader(Ufe::ContextOps::Items& items) const
 {
@@ -677,6 +730,10 @@ void UsdContextOps::addBulkEditHeader(Ufe::ContextOps::Items& items) const
  *      Deactivate Prim
  *      Mark as Instanceable
  *      Unmark as Instanceable
+ *      -----------------
+ *      Assign New Material -> submenu
+ *      Assign Existing Material -> submenu
+ *      Unassign Material
  */
 Ufe::ContextOps::Items UsdContextOps::getBulkItems(const ItemPath& itemPath) const
 {
@@ -704,6 +761,9 @@ Ufe::ContextOps::Items UsdContextOps::getBulkItems(const ItemPath& itemPath) con
         items.emplace_back(kUSDMarkAsInstanceableItem, GET_USDUFE_STR(kUSDMarkAsInstanceableLabel));
         items.emplace_back(
             kUSDUnmarkAsInstanceableItem, GET_USDUFE_STR(kUSDUnmarkAsInstanceableLabel));
+
+        // Material assignment
+        addMaterialSectionItems(*this, items);
     }
 #ifdef UFE_V4_FEATURES_AVAILABLE
     else if (itemPath[0] == kAssignNewMaterialItem) {

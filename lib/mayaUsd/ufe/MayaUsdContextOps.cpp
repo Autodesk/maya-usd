@@ -390,8 +390,7 @@ Ufe::ContextOps::Items MayaUsdContextOps::getItems(const Ufe::ContextOps::ItemPa
 
     Ufe::ContextOps::Items items;
     if (itemPath.empty()) {
-        addAssignMaterialToSelectionItem(items);
-        bool needsSeparator = !items.empty();
+        bool needsSeparator = false;
 #ifdef LOOKDEVXUFE_HAS_LEGACY_MTLX_DETECTION
         if (_item->prim().IsA<UsdShadeMaterial>()) {
             auto materialHandler = LookdevXUfe::MaterialHandler::get(path().runTimeId());
@@ -466,26 +465,16 @@ Ufe::ContextOps::Items MayaUsdContextOps::getItems(const Ufe::ContextOps::ItemPa
         items.emplace_back(Ufe::ContextItem::kSeparator);
 #endif
 
-        // Add the items from our base class here
-        items.insert(items.end(), baseItems.begin(), baseItems.end());
+        // Add the items from our base class here.
+        for (const auto& baseItem : baseItems) {
+            items.emplace_back(baseItem);
 
-        if (!_isAGatewayType) {
-            items.emplace_back(
-                kUSDReferenceItem,
-                GET_MAYAUSD_STR(kUSDReferenceLabel),
-                Ufe::ContextItem::kHasChildren);
-        }
-
-        if (!_isAGatewayType) {
-            // Top level items - Material assignment and creation
-            Ufe::ContextOps::Items materialItems;
-            addAssignNewMaterialItem(materialItems);
-            addAssignExistingMaterialItem(materialItems);
-            addUnassignMaterialItem(materialItems);
-            addAddNewMaterialItem(materialItems);
-            if (!materialItems.empty()) {
-                items.emplace_back(Ufe::ContextItem::kSeparator);
-                items.insert(items.end(), materialItems.begin(), materialItems.end());
+            // Add the Reference item after the Add New Prim item.
+            if (!_isAGatewayType && baseItem.item == kUSDAddNewPrimItem) {
+                items.emplace_back(
+                    kUSDReferenceItem,
+                    GET_MAYAUSD_STR(kUSDReferenceLabel),
+                    Ufe::ContextItem::kHasChildren);
             }
         }
     } else {
@@ -546,12 +535,6 @@ Ufe::ContextOps::Items MayaUsdContextOps::getBulkItems(const ItemPath& itemPath)
     auto items = Parent::getBulkItems(itemPath);
 
     if (itemPath.empty()) {
-        items.emplace_back(Ufe::ContextItem::kSeparator);
-
-#ifdef UFE_V4_FEATURES_AVAILABLE
-        addAssignNewMaterialItem(items);
-        addAssignExistingMaterialItem(items);
-#endif
 #ifdef LOOKDEVXUFE_HAS_LEGACY_MTLX_DETECTION
         if (_item->prim().IsA<UsdShadeMaterial>()) {
             auto materialHandler = LookdevXUfe::MaterialHandler::get(path().runTimeId());
@@ -568,7 +551,6 @@ Ufe::ContextOps::Items MayaUsdContextOps::getBulkItems(const ItemPath& itemPath)
             }
         }
 #endif
-        addUnassignMaterialItem(items);
     } // top-level items
 
     return items;
