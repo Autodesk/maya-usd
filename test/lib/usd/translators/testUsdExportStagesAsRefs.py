@@ -213,7 +213,8 @@ class testUsdExportStagesAsRefs(unittest.TestCase):
         # /stage1/Looks, where the root prim of the same name is referenced.
         # (Looks is also the scope name forced by USD_FORCE_DEFAULT_MATERIALS_SCOPE_NAME.)
         self._export(exportStagesAsRef=True, convertMaterialsTo=['UsdPreviewSurface'],
-                     exportMaterials=True, materialsScopeName='Looks')
+                     exportMaterials=True, materialsScopeName='Looks',
+                     legacyMaterialScope=False)
         self.assertTrue(self._stage.GetPrimAtPath('/stage1/Looks/mayaLambertSG'))
         self.assertTrue(self._stage.GetPrimAtPath('/stage1/Looks/Red'))
         clashes = [w for w in self._warnings if 'same names as prims exported from Maya' in w]
