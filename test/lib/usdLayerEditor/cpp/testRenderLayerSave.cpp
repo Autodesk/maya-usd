@@ -178,6 +178,48 @@ TEST(RenderLayerSave, GetLayersToSaveFromStage_WithoutRenderLayerFns_IsUnchanged
     EXPECT_EQ(layersInfo._anonLayers.size(), 2u);
 }
 
+// The active render layer as a plain session sub-layer path, which the sub-layer walk finds. It
+// must be collected once, as an inactive render layer is: a second row made the save dialog list
+// it twice and fail its one-stage-per-layer check.
+TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveSessionSubLayerRenderLayerOnce)
+{
+    ScopedLayerEditorDCCFunctions guard;
+
+    auto stage = PXR_NS::UsdStage::CreateInMemory();
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+    stage->GetSessionLayer()->InsertSubLayerPath(renderLayer->GetIdentifier(), 0);
+    stubRenderLayers({ renderLayer });
+
+    Serialization::StageLayersToSave layersInfo;
+    Serialization::getLayersToSaveFromStage(stage, "test_obj", layersInfo);
+
+    // The render layer and the anonymous root layer.
+    EXPECT_EQ(layersInfo._anonLayers.size(), 2u);
+    EXPECT_EQ(countAnonLayer(layersInfo, renderLayer), 1u);
+    ASSERT_FALSE(layersInfo._anonLayers.empty());
+    EXPECT_EQ(layersInfo._anonLayers.front().layer, renderLayer);
+    EXPECT_EQ(layersInfo._anonLayers.front().parent._layerParent, nullptr)
+        << "saved relative to the scene, as the inactive render layers are";
+}
+
+TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveDirtySessionSubLayerRenderLayerOnce)
+{
+    ScopedLayerEditorDCCFunctions guard;
+    ScopedTempDir                 tempDir("le_active_session_render_layer_test");
+
+    auto stage = PXR_NS::UsdStage::CreateInMemory();
+    auto renderLayer = PXR_NS::SdfLayer::CreateNew(tempDir.file("renderLayer1.usda"));
+    ASSERT_TRUE(renderLayer);
+    stage->GetSessionLayer()->InsertSubLayerPath(renderLayer->GetIdentifier(), 0);
+    renderLayer->SetComment("dirty");
+    stubRenderLayers({ renderLayer });
+
+    Serialization::StageLayersToSave layersInfo;
+    Serialization::getLayersToSaveFromStage(stage, "test_obj", layersInfo);
+
+    EXPECT_EQ(countDirtyLayer(layersInfo, renderLayer), 1u);
+}
+
 #if PXR_VERSION >= 2408
 TEST(RenderLayerSave, GetLayersToSaveFromStage_CollectsActiveRenderLayerOnce)
 {
