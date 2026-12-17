@@ -895,6 +895,11 @@ void HdVP2SceneIndexProducer::PopulateSelection(
         }
     }
 
+    // Reuse the selection of an earlier instance of the same prototype.
+    if (_selectionResolver.addKeptSelection(usdPath, result)) {
+        return;
+    }
+
     {
         MProfilingScope subProfilingScope(
             HdVP2RenderDelegate::sProfilerCategory,
@@ -930,6 +935,7 @@ void HdVP2SceneIndexProducer::ClearSelection()
     // PopulateSelection clears it after every item.
     _pointInstanceRprims.clear();
     _instanceIds.clear();
+    _selectionResolver.clearKeptSelections();
 }
 
 /*  Emits the invalidation from inside our own chain rather than through

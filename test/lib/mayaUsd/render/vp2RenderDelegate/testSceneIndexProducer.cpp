@@ -24,6 +24,7 @@
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/cube.h>
+#include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdShade/material.h>
@@ -32,8 +33,10 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <ostream>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -165,6 +168,54 @@ class RestoredMaterial : public testing::TestWithParam<std::tuple<Binding, SdfPa
 {
 };
 
+// Instances of one prototype with two cubes and a nested instance (two nesting
+// levels). Instance 2 is invisible, so the instancer's mask hides it.
+const int kInstanceCount = 4;
+
+SdfPath instancePath(int i) { return SdfPath("/Instance_" + std::to_string(i)); }
+
+UsdStageRefPtr makeInstancedStage()
+{
+    UsdStageRefPtr stage = UsdStage::CreateInMemory();
+
+    stage->CreateClassPrim(SdfPath("/Inner"));
+    UsdGeomCube::Define(stage, SdfPath("/Inner/Cube"));
+
+    stage->CreateClassPrim(SdfPath("/Prototype"));
+    UsdGeomCube::Define(stage, SdfPath("/Prototype/A"));
+    UsdGeomCube::Define(stage, SdfPath("/Prototype/B"));
+    for (const char* name : { "/Prototype/Nested_0", "/Prototype/Nested_1" }) {
+        UsdPrim nested = stage->DefinePrim(SdfPath(name), TfToken("Xform"));
+        nested.GetReferences().AddInternalReference(SdfPath("/Inner"));
+        nested.SetInstanceable(true);
+    }
+
+    for (int i = 0; i < kInstanceCount; ++i) {
+        UsdPrim instance = stage->DefinePrim(instancePath(i), TfToken("Xform"));
+        instance.GetReferences().AddInternalReference(SdfPath("/Prototype"));
+        instance.SetInstanceable(true);
+    }
+    UsdGeomImageable(stage->GetPrimAtPath(instancePath(2))).MakeInvisible();
+
+    return stage;
+}
+
+// Per rprim: whether it is fully selected, and which instance ids are.
+using Highlight = std::map<SdfPath, std::pair<bool, std::set<int>>>;
+
+void addHighlight(const HdSelectionSharedPtr& selection, Highlight* highlight)
+{
+    for (const SdfPath& path : selection->GetSelectedPrimPaths(HdSelection::HighlightModeSelect)) {
+        const HdSelection::PrimSelectionState* const state
+            = selection->GetPrimSelectionState(HdSelection::HighlightModeSelect, path);
+        auto& entry = (*highlight)[path];
+        entry.first = entry.first || state->fullySelected;
+        for (const VtIntArray& ids : state->instanceIndices) {
+            entry.second.insert(ids.begin(), ids.end());
+        }
+    }
+}
+
 } // namespace
 
 // The premise of the tests below: a material nothing binds is pruned.
@@ -251,4 +302,33 @@ TEST(HdVP2SceneIndexProducer, selectedGprimDoesNotSelectGprimBelowIt)
     EXPECT_EQ(selected, SdfPathVector({ fixture.producer->ToIndexPath(parent) }));
 
     fixture.producer->ClearSelection();
+}
+
+// Instances selected together in one pass reuse the first one's selection.
+// Each must highlight the same as when selected alone.
+TEST(HdVP2SceneIndexProducer, instancesOfOnePrototypeSelectTheirOwnInstances)
+{
+    Fixture fixture(makeInstancedStage());
+
+    Highlight alone;
+    for (int i = 0; i < kInstanceCount; ++i) {
+        const auto selection = std::make_shared<HdSelection>();
+        fixture.producer->ClearSelection();
+        fixture.producer->PopulateSelection(instancePath(i), -1, selection);
+        addHighlight(selection, &alone);
+    }
+    // A, B and the inner cube.
+    ASSERT_EQ(alone.size(), 3u);
+
+    for (const int first : { 0, 2 }) {
+        const auto selection = std::make_shared<HdSelection>();
+        fixture.producer->ClearSelection();
+        for (int i = first; i < first + kInstanceCount; ++i) {
+            fixture.producer->PopulateSelection(instancePath(i % kInstanceCount), -1, selection);
+        }
+
+        Highlight together;
+        addHighlight(selection, &together);
+        EXPECT_EQ(together, alone) << "starting with " << instancePath(first);
+    }
 }

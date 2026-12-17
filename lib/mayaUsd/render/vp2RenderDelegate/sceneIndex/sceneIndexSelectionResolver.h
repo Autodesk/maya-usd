@@ -24,6 +24,10 @@
 #include <pxr/usd/sdf/path.h>
 
 #include <functional>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -88,6 +92,18 @@ public:
     void setSelectedInstanceIdsFunction(SelectedInstanceIdsFunction selectedInstanceIds);
 #endif
 
+    /*! \brief  Selects \p usdPath by reusing an earlier instance of the same
+                prototype, if this pass has one. Call before AddSelection.
+
+        All instances of a prototype select the same prototype prims; only the
+        outermost instance index differs. So the first instance of a prototype
+        goes through AddSelection, and the others reuse its result instead of
+        walking the prototype again.
+
+        \return true if \p result was filled and AddSelection can be skipped.
+    */
+    bool addKeptSelection(const SdfPath& usdPath, const HdSelectionSharedPtr& result);
+
     /*! \brief  Adds what the last AddSelection selected to \p result.
 
         \param  pickedRprim  The selected path, if it is an rprim; empty
@@ -95,12 +111,18 @@ public:
                              under a path, but a selected gprim should highlight
                              on its own, so the gprims below it are left out,
                              unless instances of them are selected.
+
+        If addKeptSelection just saw the first instance of a prototype, this
+        also keeps the result for that prototype's other instances.
     */
     void addSelected(const SdfPath& pickedRprim, const HdSelectionSharedPtr& result);
 
     //! Drops the prims recorded since addSelected, such as those
     //! ClearSelection deselects, so the next addSelected doesn't see them.
     void forgetRecorded();
+
+    //! Drops the prototype selections kept during this pass.
+    void clearKeptSelections();
 
 private:
     //! Collects the prims whose selection changed: those the selection scene
@@ -120,11 +142,73 @@ private:
         SdfPathSet _prims;
     };
 
+#if PXR_VERSION >= 2608
+    //! A native instance: its instancer, prototype and index.
+    struct NativeInstance
+    {
+        SdfPath instancer;
+        int     prototypeIndex;
+        int     instanceIndex;
+    };
+
+    /*! \brief  What selecting any instance of a prototype selects, without the
+                instance itself.
+
+        For an instance with outer id k, each entry selects the ids
+        k * stride + innerId.
+    */
+    struct PrototypeSelection
+    {
+        struct Entry
+        {
+            SdfPath    indexPath; //!< The rprim.
+            VtIntArray innerIds;  //!< Ids of the nesting levels inside the instance.
+            int        stride;    //!< How many ids one instance spans.
+        };
+
+        //! The instances the instancer draws the prototype with, hidden ones
+        //! left out. An instance's outer id is its position here.
+        VtIntArray         outerInstanceIndices;
+        std::vector<Entry> entries;
+    };
+
+    /*! \brief  The native instance at \p usdPath, if its selection can be
+                shared with the other instances of its prototype.
+
+        Not shareable if a point instancer prototype is above the path: it
+        adds selections of its own that differ per instance.
+    */
+    std::optional<NativeInstance> nativeInstanceOf(const SdfPath& usdPath) const;
+
+    /*! \brief  Extracts the shareable part of what AddSelection selected for
+                \p instance.
+
+        \return nullopt if some entry is not under \p instance, so nothing can
+                be shared.
+    */
+    std::optional<PrototypeSelection>
+    readPrototypeSelection(const SdfPathSet& prims, const NativeInstance& instance) const;
+
+    //! Adds \p selection for the instance \p instanceIndex to \p result.
+    static void addPrototypeSelection(
+        const PrototypeSelection&   selection,
+        int                         instanceIndex,
+        const HdSelectionSharedPtr& result);
+#endif
+
     Recorder               _recorder;
     HdSceneIndexBaseRefPtr _sceneIndex;
     ToIndexPathFunction    _toIndexPath;
 #if PXR_VERSION < 2608
     SelectedInstanceIdsFunction _selectedInstanceIds;
+#else
+    //! Kept prototype selections for this pass, by instancer and prototype
+    //! index. Empty means the prototype can't be shared.
+    std::map<std::pair<SdfPath, int>, std::optional<PrototypeSelection>> _keptSelections;
+
+    //! First instance of a prototype, waiting for addSelected to keep its
+    //! result.
+    std::optional<NativeInstance> _pendingInstance;
 #endif
 };
 
