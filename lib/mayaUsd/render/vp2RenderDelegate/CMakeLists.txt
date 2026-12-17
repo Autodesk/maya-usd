@@ -20,14 +20,21 @@ target_sources(${PROJECT_NAME}
         colorManagementPreferences.cpp
         renderDelegate.cpp
         renderParam.cpp
-        renderPassResolver.cpp
         sampler.cpp
-        sceneIndex/renderPassSceneIndex.cpp
         shader.cpp
         tokens.cpp
         usdImagingDelegateProducer.cpp
         usdProducer.cpp
 )
+
+# Filtering by the active render pass needs USD 24.08 (see renderPassSupport.h).
+if(USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
+    target_sources(${PROJECT_NAME}
+        PRIVATE
+            renderPassResolver.cpp
+            sceneIndex/renderPassSceneIndex.cpp
+    )
+endif()
 
 if(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
     target_sources(${PROJECT_NAME}
@@ -44,6 +51,7 @@ endif()
 set(HEADERS
     activeRenderPass.h
     proxyRenderDelegate.h
+    renderPassSupport.h
     colorManagementPreferences.h
 )
 

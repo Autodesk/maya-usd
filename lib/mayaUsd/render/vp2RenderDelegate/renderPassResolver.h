@@ -16,6 +16,10 @@
 #ifndef HD_VP2_RENDER_PASS_RESOLVER
 #define HD_VP2_RENDER_PASS_RESOLVER
 
+#include "renderPassSupport.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+
 #include "sceneIndex/renderPassSceneIndex.h"
 
 #include <pxr/base/tf/notice.h>
@@ -122,5 +126,7 @@ private:
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 #endif

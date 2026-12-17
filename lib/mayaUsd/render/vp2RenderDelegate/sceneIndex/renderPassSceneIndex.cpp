@@ -12,6 +12,10 @@
 //
 #include "renderPassSceneIndex.h"
 
+#include "../renderPassSupport.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+
 #include "../debugCodes.h"
 
 #include <pxr/base/gf/vec3f.h>
@@ -620,3 +624,5 @@ void HdVP2RenderPassSceneIndex::_PrimsDirtied(
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
