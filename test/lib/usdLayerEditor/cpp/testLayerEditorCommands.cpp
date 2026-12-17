@@ -36,6 +36,7 @@
 #include <ghc/fs_std.hpp>
 #include <gtest/gtest.h>
 
+#include <scopedTempDir.h>
 #include <testUtils.h>
 
 namespace UsdLayerEditor {
@@ -892,17 +893,10 @@ class StitchLayersCmdRelativePathsTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        namespace fss = fs::filesystem;
-        _rootDir = fss::temp_directory_path() / "le_stitch_relative_paths_test";
-        std::error_code ec;
-        fss::remove_all(_rootDir, ec);
-        fss::create_directories(_rootDir / "sub");
-
         _stage = PXR_NS::UsdStage::CreateInMemory();
-        _strong = PXR_NS::SdfLayer::CreateNew((_rootDir / "strong.usda").generic_string());
-        _weak = PXR_NS::SdfLayer::CreateNew((_rootDir / "sub" / "weak.usda").generic_string());
-        _weakSubLayer
-            = PXR_NS::SdfLayer::CreateNew((_rootDir / "sub" / "weakSub.usda").generic_string());
+        _strong = PXR_NS::SdfLayer::CreateNew(_dir.file("strong.usda"));
+        _weak = PXR_NS::SdfLayer::CreateNew(_subDir.file("weak.usda"));
+        _weakSubLayer = PXR_NS::SdfLayer::CreateNew(_subDir.file("weakSub.usda"));
         _stage->GetRootLayer()->InsertSubLayerPath(_strong->GetIdentifier(), 0);
         _stage->GetRootLayer()->InsertSubLayerPath(_weak->GetIdentifier(), 1);
 
@@ -913,22 +907,14 @@ protected:
         _weak->InsertSubLayerPath("./weakSub.usda", 0);
     }
 
-    void TearDown() override
-    {
-        _stage.Reset();
-        _strong.Reset();
-        _weak.Reset();
-        _weakSubLayer.Reset();
-        std::error_code ec;
-        fs::filesystem::remove_all(_rootDir, ec);
-    }
-
     std::vector<std::string> identifiers() const
     {
         return { _strong->GetIdentifier(), _weak->GetIdentifier() };
     }
 
-    fs::filesystem::path   _rootDir;
+    // Declared before the layers so they release their files before the directories are removed.
+    ScopedTempDir          _dir { "le_stitch_relative_paths_test" };
+    ScopedTempDir          _subDir { "le_stitch_relative_paths_test/sub" };
     PXR_NS::UsdStageRefPtr _stage;
     PXR_NS::SdfLayerRefPtr _strong;
     PXR_NS::SdfLayerRefPtr _weak;
@@ -945,7 +931,7 @@ TEST_F(StitchLayersCmdRelativePathsTest, DoIt_AssetPathsStillResolveToSameFiles)
     const auto authored = attr->GetDefaultValue().Get<PXR_NS::SdfAssetPath>().GetAssetPath();
     EXPECT_EQ(
         PXR_NS::TfNormPath(PXR_NS::SdfComputeAssetPathRelativeToLayer(_strong, authored)),
-        PXR_NS::TfNormPath((_rootDir / "sub" / "maps" / "wall.png").generic_string()));
+        PXR_NS::TfNormPath(_subDir.file("maps/wall.png")));
 }
 
 TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MovedSubLayersStillResolveToSameLayers)

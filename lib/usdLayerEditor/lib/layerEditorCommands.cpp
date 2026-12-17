@@ -852,16 +852,16 @@ void RefreshSystemLockLayerCmd::_notifySystemLockIsRefreshed()
 
 namespace {
 
-// Copies the layer with its relative asset and sublayer paths rewritten to resolve to the same
-// files from the target layer.
-SdfLayerRefPtr copyWithPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
+// Returns the layer, or a copy of it with its relative asset and sublayer paths rewritten to
+// resolve to the same files from the target layer.
+SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
 {
+    const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
+    if (targetDir.empty() || targetDir == UsdUfe::FileSystem::getLayerFileDir(layer))
+        return layer;
+
     auto copy = SdfLayer::CreateAnonymous();
     copy->TransferContent(layer);
-
-    const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
-    if (targetDir.empty())
-        return copy;
 
     UsdUtilsModifyAssetPaths(
         copy,
@@ -1030,7 +1030,7 @@ bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
         std::vector<std::vector<std::string>> movedSubLayers;
         movedSubLayers.reserve(layersByStrength.size());
         for (auto& weakLayer : layersByStrength) {
-            const auto relocatedLayer = copyWithPathsRelativeTo(weakLayer, strongestLayer);
+            const auto relocatedLayer = withPathsRelativeTo(weakLayer, strongestLayer);
             movedSubLayers.push_back(relocatedLayer->GetSubLayerPaths());
             UsdUtilsStitchLayers(strongestLayer, relocatedLayer);
         }
