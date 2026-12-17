@@ -31,6 +31,7 @@ if(PXR_VERSION GREATER_EQUAL 2605)
     target_sources(${PROJECT_NAME}
         PRIVATE
             gaussianSplat.cpp
+            gaussianSplatCustomDataListener.cpp
     )
 endif()
 

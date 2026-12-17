@@ -102,6 +102,12 @@ const MString kPointSizeParameterName = "pointSize";       //!< Shader parameter
 const MString kCurveBasisParameterName = "curveBasis";     //!< Shader parameter name
 const MString kStructOutputName = "outSurfaceFinal"; //!< Output struct name of the fallback shader
 
+//! Point size in pixels of the USD points shaders
+constexpr float kPointSize[2] = { 5.0f, 5.0f };
+
+//! Point size in pixels of the Gaussian splat points shaders
+constexpr float kSplatPointSize[2] = { 2.0f, 2.0f };
+
 //! Returns a boolean of whether or not we want the standardSurface shader fragment graph fallbacks
 bool WantStandardSurfaceFallback()
 {
@@ -203,7 +209,9 @@ public:
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("PointsFallbackShader");
-        _fallbackShaderNames.append("SplatFallbackShader");
+        // Both name lists are indexed by FallbackShaderType, so they need one entry per type in
+        // the same order. The splats have no constant-color shad so their entry here is empty.
+        _fallbackShaderNames.append("");
 
         _cpvFallbackShaderNames.append(
             _useStandardSurface ? "FallbackCPVShaderStandardSurface" : "FallbackCPVShader");
@@ -240,8 +248,24 @@ public:
             _3dCPVFatPointShader->setParameter(kPointSizeParameterName, size);
         }
 
+        _splatCPVFatPointShader
+            = shaderMgr->getStockShader(MHWRender::MShaderManager::k3dCPVFatPointShader);
+        if (TF_VERIFY(_splatCPVFatPointShader)) {
+            _splatCPVFatPointShader->setParameter(kDiffuseParameterName, 1.0f);
+            _splatCPVFatPointShader->setParameter(kPointSizeParameterName, kSplatPointSize);
+        }
+
+        // The legacy OpenGL viewport does not support splats, so their fragments are not
+        // registered. The splat shader stays null there and the splats do not draw.
+        const bool isLegacyViewport = renderer->drawAPI() == MHWRender::kOpenGL;
+
         for (size_t i = 0; i < FallbackShaderTypeCount; i++) {
-            const FallbackShaderType    type = static_cast<FallbackShaderType>(i);
+            const FallbackShaderType type = static_cast<FallbackShaderType>(i);
+            if (type == FallbackShaderType::kGaussianSplat && isLegacyViewport) {
+                _fallbackCPVShaders[i] = nullptr;
+                continue;
+            }
+
             MHWRender::MShaderInstance* shader
                 = shaderMgr->getFragmentShader(_cpvFallbackShaderNames[i], kStructOutputName, true);
 
@@ -292,43 +316,21 @@ public:
      */
     MHWRender::MShaderInstance* Get3dFatPointShader(const MColor& color)
     {
-        // Look for it first with reader lock
-        tbb::spin_rw_mutex::scoped_lock lock(_3dFatPointShaders._mutex, false /*write*/);
-        auto                            it = _3dFatPointShaders._map.find(color);
-        if (it != _3dFatPointShaders._map.end()) {
-            return it->second;
-        }
+        return GetFatPointShader(_3dFatPointShaders, color, kPointSize);
+    }
 
-        // Upgrade to writer lock.
-        lock.upgrade_to_writer();
+    /*! \brief  Returns a 3d fat point shader with the Gaussian splat point size.
+     */
+    MHWRender::MShaderInstance* GetSplatFatPointShader(const MColor& color)
+    {
+        return GetFatPointShader(_splatFatPointShaders, color, kSplatPointSize);
+    }
 
-        // Double check that it wasn't inserted by another thread
-        it = _3dFatPointShaders._map.find(color);
-        if (it != _3dFatPointShaders._map.end()) {
-            return it->second;
-        }
-
-        MHWRender::MShaderInstance* shader = nullptr;
-
-        MHWRender::MRenderer*            renderer = MHWRender::MRenderer::theRenderer();
-        const MHWRender::MShaderManager* shaderMgr
-            = renderer ? renderer->getShaderManager() : nullptr;
-        if (TF_VERIFY(shaderMgr)) {
-            shader = shaderMgr->getStockShader(MHWRender::MShaderManager::k3dFatPointShader);
-
-            if (TF_VERIFY(shader)) {
-                const float solidColor[] = { color.r, color.g, color.b, color.a };
-                shader->setParameter(kSolidColorParameterName, solidColor);
-
-                constexpr float size[] = { 5.0, 5.0 };
-                shader->setParameter(kPointSizeParameterName, size);
-
-                // Insert instance we just created
-                _3dFatPointShaders._map[color] = shader;
-            }
-        }
-
-        return shader;
+    /*! \brief  Returns a 3d CPV fat point shader instance with the Gaussian splat point size.
+     */
+    MHWRender::MShaderInstance* GetSplatCPVFatPointShader() const
+    {
+        return _splatCPVFatPointShader;
     }
 
     /*! \brief  Returns a 3d CPV solid-color shader instance.
@@ -392,7 +394,7 @@ public:
     */
     MHWRender::MShaderInstance* GetFallbackShader(const MColor& color, FallbackShaderType type)
     {
-        if (type >= FallbackShaderType::kCount) {
+        if (type >= FallbackShaderType::kCount || type == FallbackShaderType::kGaussianSplat) {
             return nullptr;
         }
 
@@ -440,15 +442,7 @@ public:
                     if (type == FallbackShaderType::kPoints) {
                         shader->addInputFragment("PointsGeometry", "GPUStage", "GPUStage");
                     }
-                    if (!(type == FallbackShaderType::kGaussianSplat)) {
-                        // The splat shaders output their color as is, they have no diffuse
-                        // parameter.
-                        shader->setParameter(kDiffuseParameterName, 1.0f);
-                    }
-
-                    if (type == FallbackShaderType::kGaussianSplat) {
-                        shader->addInputFragment("GaussianSplatGeometry", "GPUStage", "GPUStage");
-                    }
+                    shader->setParameter(kDiffuseParameterName, 1.0f);
                 }
             }
         }
@@ -560,15 +554,61 @@ public:
             }
             _3dSolidShaders._map.clear();
             _3dFatPointShaders._map.clear();
+            _splatFatPointShaders._map.clear();
             _userCache._map.clear();
             _3dDefaultMaterialShader = nullptr;
             _3dCPVSolidShader = nullptr;
             _3dCPVFatPointShader = nullptr;
+            _splatCPVFatPointShader = nullptr;
         }
         _isInitialized = false;
     }
 
 private:
+    /*! \brief  Returns the fat point shader with the given color and point size from the given
+                registry.
+     */
+    MHWRender::MShaderInstance*
+    GetFatPointShader(MShaderMap& shaders, const MColor& color, const float (&size)[2])
+    {
+        // Look for it first with reader lock
+        tbb::spin_rw_mutex::scoped_lock lock(shaders._mutex, false /*write*/);
+        auto                            it = shaders._map.find(color);
+        if (it != shaders._map.end()) {
+            return it->second;
+        }
+
+        // Upgrade to writer lock.
+        lock.upgrade_to_writer();
+
+        // Double check that it wasn't inserted by another thread
+        it = shaders._map.find(color);
+        if (it != shaders._map.end()) {
+            return it->second;
+        }
+
+        MHWRender::MShaderInstance* shader = nullptr;
+
+        MHWRender::MRenderer*            renderer = MHWRender::MRenderer::theRenderer();
+        const MHWRender::MShaderManager* shaderMgr
+            = renderer ? renderer->getShaderManager() : nullptr;
+        if (TF_VERIFY(shaderMgr)) {
+            shader = shaderMgr->getStockShader(MHWRender::MShaderManager::k3dFatPointShader);
+
+            if (TF_VERIFY(shader)) {
+                const float solidColor[] = { color.r, color.g, color.b, color.a };
+                shader->setParameter(kSolidColorParameterName, solidColor);
+
+                shader->setParameter(kPointSizeParameterName, size);
+
+                // Insert instance we just created
+                shaders._map[color] = shader;
+            }
+        }
+
+        return shader;
+    }
+
     bool _isInitialized { false }; //!< Whether the shader cache is initialized
 
     //! Boolean of whether or not to use shader fragments using the default
@@ -585,6 +625,7 @@ private:
     MShaderMap _fallbackShaders[FallbackShaderTypeCount];
     MShaderMap _3dSolidShaders;
     MShaderMap _3dFatPointShaders;
+    MShaderMap _splatFatPointShaders;
 
     //!< Fallback shaders with CPV support
     MHWRender::MShaderInstance* _fallbackCPVShaders[FallbackShaderTypeCount] { nullptr };
@@ -593,6 +634,8 @@ private:
 
     MHWRender::MShaderInstance* _3dCPVSolidShader { nullptr };    //!< 3d CPV solid-color shader
     MHWRender::MShaderInstance* _3dCPVFatPointShader { nullptr }; //!< 3d CPV fat point shader
+    //! 3d CPV fat point shader with the Gaussian splat point size
+    MHWRender::MShaderInstance* _splatCPVFatPointShader { nullptr };
 
     HdVP2ShaderCache _userCache; //!< A thread-safe cache of user generated shaders.
 };
@@ -1186,19 +1229,6 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetPointsFallbackCPVShader() co
     return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kPoints);
 }
 
-/*! \brief  Returns a constant-color Gaussian splat shader instance, for splats that have no
-            color of their own.
-
-    \param color    Color to set on given shader instance
-
-    \return A new or existing copy of shader instance with given color parameter set, or null when
-            the splat fragments failed to register
-*/
-MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackShader(const MColor& color) const
-{
-    return sShaderCache.GetFallbackShader(color, FallbackShaderType::kGaussianSplat);
-}
-
 /*! \brief  Returns the Gaussian splat shader, which colors each splat from a per-splat stream.
 
     \return The shader instance, or null when the splat fragments failed to register
@@ -1206,6 +1236,25 @@ MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackShader(const MC
 MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFallbackCPVShader() const
 {
     return sShaderCache.GetFallbackCPVShader(FallbackShaderType::kGaussianSplat);
+}
+
+/*! \brief  Returns a constant-color fat point shader for the points of a Gaussian splat.
+
+    \param color    Color to set on given shader instance
+
+    \return A new or existing shader instance with the given color
+*/
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatFatPointShader(const MColor& color) const
+{
+    return sShaderCache.GetSplatFatPointShader(color);
+}
+
+/*! \brief  Returns the fat point shader for the points of a Gaussian splat, which colors each point
+            from a per-vertex stream.
+ */
+MHWRender::MShaderInstance* HdVP2RenderDelegate::GetSplatCPVFatPointShader() const
+{
+    return sShaderCache.GetSplatCPVFatPointShader();
 }
 
 /*! \brief  Returns a 3d solid-color shader.
