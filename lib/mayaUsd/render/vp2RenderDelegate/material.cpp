@@ -16,6 +16,10 @@
 #include "material.h"
 
 #include "debugCodes.h"
+#include "pxr/base/tf/fileUtils.h"
+#include "pxr/usd/ar/resolver.h"
+#include "pxr/usd/ar/resolverScopedCache.h"
+#include "pxr/usd/sdf/layerUtils.h"
 #include "pxr/usd/sdr/registry.h"
 #include "pxr/usd/sdr/shaderNode.h"
 #include "renderDelegate.h"
@@ -47,7 +51,6 @@
 #include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/usdHydra/tokens.h>
 #include <pxr/usd/usdUtils/pipeline.h>
-#include <pxr/usdImaging/usdImaging/textureUtils.h>
 #include <pxr/usdImaging/usdImaging/tokens.h>
 
 #include <maya/M3dView.h>
@@ -1738,6 +1741,38 @@ MHWRender::MSamplerStateDesc _GetSamplerStateDesc(const HdMaterialNode& node)
     return desc;
 }
 
+// XXX This was originally UsdImaging_GetUdimTiles(), which was deprecated
+// in OpenUSD 22.11 and removed in 27.02.  Copying the implementation here
+// to keep existing behavior, but clients may consider using
+// UsdShadeUdimUtils::ResolveUdimTilePaths() instead.
+//
+static std::vector<std::tuple<int, TfToken>>
+_GetUdimTiles(std::string const& basePath, int tileLimit)
+{
+    const std::string::size_type pos = basePath.find("<UDIM>");
+    if (pos == std::string::npos) {
+        return {};
+    }
+    std::string formatString = basePath;
+    formatString.replace(pos, 6, "%i");
+
+    ArResolverScopedCache resolverCache;
+    ArResolver&           resolver = ArGetResolver();
+
+    constexpr int                         startTile = 1001;
+    const int                             endTile = startTile + tileLimit;
+    std::vector<std::tuple<int, TfToken>> ret;
+    ret.reserve(tileLimit);
+    for (int t = startTile; t <= endTile; ++t) {
+        const std::string path = TfStringPrintf(formatString.c_str(), t);
+        if (!resolver.Resolve(path).empty()) {
+            ret.emplace_back(t - startTile, TfToken(path));
+        }
+    }
+    ret.shrink_to_fit();
+    return ret;
+}
+
 MHWRender::MTexture*
 _LoadUdimTexture(const std::string& path, bool& isColorSpaceSRGB, MFloatArray& uvScaleOffset)
 {
@@ -1745,7 +1780,7 @@ _LoadUdimTexture(const std::string& path, bool& isColorSpaceSRGB, MFloatArray& u
         For this method to work path needs to be an absolute file path, not an asset path.
         That means that this function depends on the changes in 4e426565 to materialAdapther.cpp
         to work. As of my writing this 4e426565 is not in the USD that MayaUSD normally builds
-        against so this code will fail, because UsdImaging_GetUdimTiles won't file the tiles
+        against so this code will fail, because _GetUdimTiles won't file the tiles
         because we don't know where on disk to look for them.
 
         https://github.com/PixarAnimationStudios/USD/commit/4e42656543f4e3a313ce31a81c27477d4dcb64b9
@@ -1778,7 +1813,7 @@ _LoadUdimTexture(const std::string& path, bool& isColorSpaceSRGB, MFloatArray& u
     // HdSt sets the tile limit to the max number of textures in an array of 2d textures. OpenGL
     // says the minimum number of layers in 2048 so I'll use that.
     int                                   tileLimit = 2048;
-    std::vector<std::tuple<int, TfToken>> tiles = UsdImaging_GetUdimTiles(path, tileLimit);
+    std::vector<std::tuple<int, TfToken>> tiles = _GetUdimTiles(path, tileLimit);
     if (tiles.size() == 0) {
         TF_WARN("Unable to find UDIM tiles for %s", path.c_str());
         return nullptr;
