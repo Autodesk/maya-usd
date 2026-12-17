@@ -36,7 +36,6 @@
 #include <pxr/imaging/hdsi/materialBindingResolvingSceneIndex.h>
 #include <pxr/imaging/hdsi/nurbsApproximatingSceneIndex.h>
 #include <pxr/imaging/hdsi/unboundMaterialPruningSceneIndex.h>
-#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
@@ -540,9 +539,9 @@ SdfPath HdVP2SceneIndexProducer::_ToChainPath(const SdfPath& indexPath) const
     root, and a single rprim then stands in for every instance, so stripping
     producerId no longer produces a path that exists on the stage. The scene path
     has to be reassembled from the primOrigin data sources of the prim itself and
-    of each instancer above it, which is what HdxPrimOriginInfo does. It reads
+    of each instancer above it, with HdxPrimOriginInfo's rules. It reads
     the chain at _displayStyle, below the dependency forwarding scene index,
-    whose GetPrim records dependencies HdxPrimOriginInfo never reads.
+    whose GetPrim records dependencies path resolution never reads.
 
     This is not only a picking entry point. MayaUsdRPrim's constructor uses it to
     build the _PrimSegmentString that tags every MRenderItem with its UFE
@@ -565,33 +564,15 @@ SdfPath HdVP2SceneIndexProducer::GetScenePrimPath(
         return chainPath;
     }
 
-    HdxPickHit hit {};
-    hit.objectId = chainPath;
-    hit.instanceIndex = instanceIndex;
-
-    // Resolves the stage path by joining the primOrigin scene paths of each
-    // native instance above the rprim with the rprim's own. Point instancer
-    // levels contribute nothing, so their prims resolve to the prototype path.
-    // Nothing was picked: HdxPrimOriginInfo sits with the picking code because
-    // picking is its main client, but it is Hydra's helper for this resolution,
-    // and a pick hit is just the (rprim, instance index) pair it takes as input.
-    const HdxPrimOriginInfo info = HdxPrimOriginInfo::FromPickHit(_displayStyle, hit);
-
-    if (instancerContext) {
-        // Lists only point instancers, outermost first, as UsdImagingDelegate
-        // does. Callers rely on this: an instanced prim with an empty context
-        // is natively instanced.
-        //
-        // Native instancers are created by Hydra, not read from the stage, so
-        // they have no primOrigin and ComputeInstancerContext skips them.
-        *instancerContext = info.ComputeInstancerContext();
-    }
-
-    const SdfPath scenePath = info.GetFullPath();
-
-    // No primOrigin means the prim did not come from the stage - the chain
-    // synthesized it. Its chain path is the only answer available.
-    return scenePath.IsEmpty() ? chainPath : scenePath;
+    // Joins the primOrigin paths of each native instance above the rprim with
+    // the rprim's own; point instancer levels add nothing. See
+    // HdVP2SceneIndexPathResolver.
+    //
+    // The instancer context lists only point instancers, outermost first, as
+    // UsdImagingDelegate does. Callers rely on this: an empty context means
+    // the prim is natively instanced.
+    return _pathResolver.resolve(*_displayStyle, chainPath, { instanceIndex }, instancerContext)
+        .front();
 }
 
 // The result is indexed positionally by the caller, so it must carry one entry
@@ -615,6 +596,11 @@ SdfPathVector HdVP2SceneIndexProducer::GetScenePrimPaths(
     }
 
     return _pathResolver.resolve(*_displayStyle, chainPath, instanceIndexes);
+}
+
+void HdVP2SceneIndexProducer::SetPathCachingEnabled(bool enabled)
+{
+    _pathResolver.setCachingEnabled(enabled);
 }
 
 /*  Collects the rprims a point instancer draws, so a single point instance can

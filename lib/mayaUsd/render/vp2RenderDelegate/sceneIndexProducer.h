@@ -148,6 +148,8 @@ public:
     SdfPathVector GetScenePrimPaths(const SdfPath& rprimId, const std::vector<int>& instanceIndexes)
         const override;
 
+    void SetPathCachingEnabled(bool enabled) override;
+
     void PopulateSelection(
         const SdfPath&              usdPath,
         int                         instanceIndex,
@@ -297,8 +299,9 @@ private:
     //! back into an HdSelection.
     HdxSelectionSceneIndexObserver _selectionObserver;
 
-    //! Resolves batches of rprim instances to scene paths, for GetScenePrimPaths.
-    HdVP2SceneIndexPathResolver _pathResolver;
+    //! Turns rprim instances into scene paths. Mutable because it can keep
+    //! data between calls; see SetPathCachingEnabled.
+    mutable HdVP2SceneIndexPathResolver _pathResolver;
 
     //! Caches for point instance selection, valid for one selection pass. An
     //! empty optional records an instancer that cannot be resolved, so it is

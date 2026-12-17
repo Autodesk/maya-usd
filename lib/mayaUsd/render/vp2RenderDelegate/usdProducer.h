@@ -146,6 +146,16 @@ public:
     virtual SdfPathVector
     GetScenePrimPaths(const SdfPath& rprimId, const std::vector<int>& instanceIndexes) const = 0;
 
+    /*! \brief  Lets GetScenePrimPath and GetScenePrimPaths reuse instancer
+                data between calls while enabled.
+
+        ProxyRenderDelegate turns it on after a selection update, while Maya
+        resolves the pick hits, and off at the start of the next update. The
+        scene doesn't change in between, so the kept data stays valid. While
+        enabled, the calls must come from one thread at a time.
+    */
+    virtual void SetPathCachingEnabled(bool /*enabled*/) { }
+
     //! \brief  Adds the rprims corresponding to a USD path into a Hydra selection.
     virtual void
     PopulateSelection(const SdfPath& usdPath, int instanceIndex, const HdSelectionSharedPtr& result)

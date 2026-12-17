@@ -1373,6 +1373,11 @@ void ProxyRenderDelegate::update(MSubSceneContainer& container, const MFrameCont
     if (_proxyShapeData->ProxyShape() == nullptr)
         return;
 
+    // This update may change the scene, so drop the producer's kept path data.
+    if (_producer) {
+        _producer->SetPathCachingEnabled(false);
+    }
+
     // If the rendering was flagged as possibly taking a long time,
     // show the wait cursor.
     //
@@ -1426,6 +1431,13 @@ void ProxyRenderDelegate::update(MSubSceneContainer& container, const MFrameCont
 
     _currentFrameContext = nullptr;
     param->EndUpdate();
+
+    // Maya resolves the pick hits after this update, one at a time, and hits
+    // on the same instancer repeat the same reads. Let the producer keep them
+    // until the next update.
+    if (_producer && frameContext.getSelectionInfo() && !pointSnappingActive()) {
+        _producer->SetPathCachingEnabled(true);
+    }
 }
 
 MDagPath ProxyRenderDelegate::GetProxyShapeDagPath() const
