@@ -29,9 +29,12 @@
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/usd/pcp/layerStack.h>
+#include <pxr/usd/sdf/layerUtils.h>
+#include <pxr/usd/sdf/variableExpression.h>
 #include <pxr/usd/usd/flattenUtils.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdUtils/dependencies.h>
 #include <pxr/usd/usdUtils/stageCache.h>
 #include <pxr/usd/usdUtils/stitch.h>
 
@@ -847,6 +850,48 @@ void RefreshSystemLockLayerCmd::_notifySystemLockIsRefreshed()
     UsdUfe::triggerUICallback(TfToken("onRefreshSystemLock"), callbackContext, callbackData);
 }
 
+namespace {
+
+// Copies the layer with its relative asset and sublayer paths rewritten to resolve to the same
+// files from the target layer.
+SdfLayerRefPtr copyWithPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
+{
+    auto copy = SdfLayer::CreateAnonymous();
+    copy->TransferContent(layer);
+
+    const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
+    if (targetDir.empty())
+        return copy;
+
+    UsdUtilsModifyAssetPaths(
+        copy,
+        [&](const std::string& authored) {
+            if (authored.empty() || fs::filesystem::path(authored).is_absolute()
+                || SdfVariableExpression::IsExpression(authored)) {
+                return authored;
+            }
+            // Paths that don't resolve relative to the layer are not anchored to it.
+            const std::string anchored = SdfComputeAssetPathRelativeToLayer(layer, authored);
+            if (anchored == authored)
+                return authored;
+
+            std::string relative
+                = UsdUfe::FileSystem::getPathRelativeToDirectory(anchored, targetDir);
+            // Without "./", USD treats the path as a search path instead of anchoring it.
+            if (fs::filesystem::path(relative).is_relative() && relative.rfind("..", 0) != 0)
+                relative.insert(0, "./");
+            return relative;
+        }
+#if PXR_VERSION >= 2408
+        ,
+        /*keepEmptyPathsInArrays*/ true
+#endif
+    );
+    return copy;
+}
+
+} // namespace
+
 bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
 {
     if (_layerIdentifiersByStrength.empty())
@@ -985,8 +1030,9 @@ bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
         std::vector<std::vector<std::string>> movedSubLayers;
         movedSubLayers.reserve(layersByStrength.size());
         for (auto& weakLayer : layersByStrength) {
-            movedSubLayers.push_back(weakLayer->GetSubLayerPaths());
-            UsdUtilsStitchLayers(strongestLayer, weakLayer);
+            const auto relocatedLayer = copyWithPathsRelativeTo(weakLayer, strongestLayer);
+            movedSubLayers.push_back(relocatedLayer->GetSubLayerPaths());
+            UsdUtilsStitchLayers(strongestLayer, relocatedLayer);
         }
 
         // Add all collected subLayers to the strongest layer, preventing duplicates.
