@@ -467,7 +467,10 @@ bool UsdMayaWriteJobContext::_OpenFile(const std::string& filename, bool append)
         UsdMayaStageCache::EraseAllStagesWithRootLayerPath(filename);
 
         if (SdfLayerRefPtr existingLayer = SdfLayer::Find(filename)) {
-            TF_STATUS("Writing to already-open layer '%s'", filename.c_str());
+            // Anonymous layers always already exist in memory, no need to report it.
+            if (!existingLayer->IsAnonymous()) {
+                TF_STATUS("Writing to already-open layer '%s'", filename.c_str());
+            }
             existingLayer->Clear();
             layer = existingLayer;
         } else {
