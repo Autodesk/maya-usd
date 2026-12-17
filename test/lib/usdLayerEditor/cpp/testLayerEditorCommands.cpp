@@ -945,6 +945,17 @@ TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MovedSubLayersStillResolveToSameLa
     EXPECT_EQ(subLayers, std::vector<PXR_NS::SdfLayerHandle> { _weakSubLayer });
 }
 
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MergedSubLayerIsNotKeptAsSubLayer)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(
+        _stage,
+        std::vector<std::string> {
+            _strong->GetIdentifier(), _weak->GetIdentifier(), _weakSubLayer->GetIdentifier() });
+    cmd->execute();
+
+    EXPECT_TRUE(_strong->GetSubLayerPaths().empty());
+}
+
 // RefreshSystemLockLayerCmd (needs a real read-only file on disk)
 
 class RefreshSystemLockLayerCmdTest : public ::testing::Test

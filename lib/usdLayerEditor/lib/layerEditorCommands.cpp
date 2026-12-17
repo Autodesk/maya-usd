@@ -857,7 +857,8 @@ namespace {
 SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
 {
     const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
-    if (targetDir.empty() || targetDir == UsdUfe::FileSystem::getLayerFileDir(layer))
+    const std::string layerDir = UsdUfe::FileSystem::getLayerFileDir(layer);
+    if (targetDir.empty() || layerDir.empty() || targetDir == layerDir)
         return layer;
 
     auto copy = SdfLayer::CreateAnonymous();
@@ -870,9 +871,10 @@ SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHa
                 || SdfVariableExpression::IsExpression(authored)) {
                 return authored;
             }
-            // Paths that don't resolve relative to the layer are not anchored to it.
+            // Search paths that don't resolve next to the layer, and resolver-specific
+            // identifiers, are not anchored to a file and still resolve from the target.
             const std::string anchored = SdfComputeAssetPathRelativeToLayer(layer, authored);
-            if (anchored == authored)
+            if (!fs::filesystem::path(anchored).is_absolute())
                 return authored;
 
             std::string relative
@@ -1066,9 +1068,14 @@ bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
         // Remove any merged weak layers from the sublayer list before setting, to prevent
         // them from being both stitched (merged) and referenced as subLayers.
         for (const auto& weakLayer : layersByStrength) {
-            const std::string weakLayerId = weakLayer->GetIdentifier();
-            const auto        it
-                = std::find(strongLayerSubLayers.begin(), strongLayerSubLayers.end(), weakLayerId);
+            // Compare resolved layers: a merged layer may be listed by a relative path.
+            const auto it = std::find_if(
+                strongLayerSubLayers.begin(),
+                strongLayerSubLayers.end(),
+                [&](const std::string& path) {
+                    return SdfLayerHandle(SdfLayer::FindRelativeToLayer(strongestLayer, path))
+                        == weakLayer;
+                });
             if (it != strongLayerSubLayers.end())
                 strongLayerSubLayers.erase(it);
         }
