@@ -86,6 +86,9 @@ struct HdVP2GaussianSplatSharedData
     //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy).
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
 
+    //! Index of each drawn splat (float), to read its SH texels.
+    std::shared_ptr<MHWRender::MVertexBuffer> _splatIndexBuffer = nullptr;
+
     //! Opaque SH0 color (float4) of each point. Null when the points use the constant color shader.
     std::shared_ptr<MHWRender::MVertexBuffer> _pointsColorBuffer = nullptr;
 
@@ -172,6 +175,8 @@ private:
     bool _UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
 
     bool _UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdateSplatIndexShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
 
     void _UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree);
 

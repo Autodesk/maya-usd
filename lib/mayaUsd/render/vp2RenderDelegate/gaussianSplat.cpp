@@ -107,6 +107,7 @@ constexpr float kMinQuaternionLength = 1.0e-6f;
 const MString kDiffuseColorOpacityStr("diffuseColorOpacity");
 const MString kSplatCovarianceBottomLeftStr("splatCovarianceBottomLeft");
 const MString kSplatCovarianceDiagonalStr("splatCovarianceDiagonal");
+const MString kSplatIndexStr("splatIndex");
 
 //! customData keys of the splat prims.
 const PXR_NS::TfToken kDrawModeKey("AdskMayaGSplats:drawMode");
@@ -664,6 +665,9 @@ bool HdVP2GaussianSplat::_UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData&
     if (!_UpdateColorOpacityShaderBuffer(data)) {
         return false;
     }
+    if (!_UpdateSplatIndexShaderBuffer(data)) {
+        return false;
+    }
 
     // The radiance quality is limited by the authored degree.
     const size_t shDegree = std::min(
@@ -683,6 +687,7 @@ void HdVP2GaussianSplat::_ReleaseSplatBuffers()
     _ReleaseBuffer(_delegate, _splatSharedData._covarianceDiagonalBuffer);
     _ReleaseBuffer(_delegate, _splatSharedData._covarianceBottomLeftBuffer);
     _ReleaseBuffer(_delegate, _splatSharedData._colorOpacityBuffer);
+    _ReleaseBuffer(_delegate, _splatSharedData._splatIndexBuffer);
     _ReleaseSHTexture();
 }
 
@@ -751,10 +756,27 @@ bool HdVP2GaussianSplat::_UpdateColorOpacityShaderBuffer(const HdVP2GaussianSpla
     return true;
 }
 
+//! Fill the splat index buffer: the index of each drawn splat, which the shaders use to read its SH
+//! texels. A float holds the index exactly up to 2^24 splats.
+bool HdVP2GaussianSplat::_UpdateSplatIndexShaderBuffer(const HdVP2GaussianSplatUpdateData& data)
+{
+    std::shared_ptr<MHWRender::MVertexBuffer>& buffer = _splatSharedData._splatIndexBuffer;
+    const size_t                               numSplats = data.NumDrawn();
+    float* const bufferData = _AcquireFloatStream(_delegate, buffer, numSplats, 1);
+    if (!bufferData) {
+        return false;
+    }
+    for (size_t i = 0; i < numSplats; ++i) {
+        bufferData[i] = static_cast<float>(i);
+    }
+    _CommitFloatStream(_delegate, buffer, bufferData);
+    return true;
+}
+
 /*! \brief  Update the SH texture of the splats, for a SH degree above 0.
 
     When the texture cannot be created, the splats use the SH0 color stream. The geometry stage
-    reads the texels of a splat at its primitive ID, which is the index of the drawn splat.
+    reads the texels of a splat at its splat index stream value.
 */
 void HdVP2GaussianSplat::_UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree)
 {
@@ -1078,8 +1100,7 @@ MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatPointsRenderItem(const M
         name, MHWRender::MGeometry::kPoints, _delegate->GetSplatFatPointShader(MColor()));
 }
 
-//! Create the render item used to draw the splats. It is never consolidated, as consolidation would
-//! offset the primitive ID.
+//! Create the render item used to draw the splats.
 MHWRender::MRenderItem* HdVP2GaussianSplat::_CreateSplatRenderItem(const MString& name) const
 {
     return _CreateMaterialRenderItem(
@@ -1331,6 +1352,8 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
         = _splatSharedData._covarianceDiagonalBuffer;
     const std::shared_ptr<MHWRender::MVertexBuffer> covarianceBottomLeftBuffer
         = _splatSharedData._covarianceBottomLeftBuffer;
+    const std::shared_ptr<MHWRender::MVertexBuffer> splatIndexBuffer
+        = _splatSharedData._splatIndexBuffer;
     MHWRender::MIndexBuffer* indexBuffer = drawItemData._indexBuffer.get();
 
     const std::shared_ptr<MHWRender::MVertexBuffer> pointsColorBuffer
@@ -1352,6 +1375,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                                                        colorOpacityBuffer,
                                                        covarianceDiagonalBuffer,
                                                        covarianceBottomLeftBuffer,
+                                                       splatIndexBuffer,
                                                        pointsColorBuffer,
                                                        itemIndex,
                                                        indexBuffer,
@@ -1422,7 +1446,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
                 return;
             }
             if (!positionsBuffer || !colorOpacityBuffer || !covarianceDiagonalBuffer
-                || !covarianceBottomLeftBuffer) {
+                || !covarianceBottomLeftBuffer || !splatIndexBuffer) {
                 // No stream to draw: the placeholder makes the item let go of its old buffers.
                 if (stateToCommit._geometryDirty && bboxPositionsBuffer) {
                     vertexBuffers.addBuffer(kPositionsStr, bboxPositionsBuffer);
@@ -1436,6 +1460,7 @@ void HdVP2GaussianSplat::_UpdateDrawItem(
             vertexBuffers.addBuffer(
                 kSplatCovarianceBottomLeftStr, covarianceBottomLeftBuffer.get());
             vertexBuffers.addBuffer(kSplatCovarianceDiagonalStr, covarianceDiagonalBuffer.get());
+            vertexBuffers.addBuffer(kSplatIndexStr, splatIndexBuffer.get());
             param->GetDrawScene().setGeometryForRenderItem(
                 *renderItem, vertexBuffers, *indexBuffer, stateToCommit._boundingBox);
             return;

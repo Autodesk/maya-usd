@@ -301,8 +301,8 @@ void _RegisterGaussianSplatFragments(
             continue;
         }
 
-        const std::string fragGraphXmlPath
-            = _GetResourcePath(TfStringPrintf("%s.xml", fragGraphName.asChar()));
+        const std::string fragGraphXmlPath = _GetResourcePath(
+            TfStringPrintf("%s_%s.xml", fragGraphName.asChar(), language.c_str()));
         const MString addedName
             = fragmentManager.addFragmentGraphFromFile(fragGraphXmlPath.c_str());
         if (addedName != fragGraphName) {
