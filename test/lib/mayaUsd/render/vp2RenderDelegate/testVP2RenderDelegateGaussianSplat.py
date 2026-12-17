@@ -1435,6 +1435,34 @@ class testVP2RenderDelegateGaussianSplat(imageUtils.ImageDiffingTestCase):
         self.assertEqual(blobs['green'].count, 0)
         self.assertGreater(blobs['blue'].count, 2000)
 
+    def testDrawModeEditAfterResyncShowsNextFrame(self):
+        """
+        A draw mode removed by a resync, then authored again with the same value, shows on the
+        next frame: the resync does not leave a stale value that hides the new edit.
+        """
+        stage = self._createStage()
+        self._defineRgbRow(stage)
+        self._setExtent(stage.GetPrimAtPath('/Splat'), BOX_EXTENT)
+
+        # The prim specs exist before the draw mode edits, so these are info-only changes, the
+        # ones the listener caches, rather than resyncs.
+        sublayer = Sdf.Layer.CreateAnonymous()
+        Sdf.CreatePrimInLayer(sublayer, '/Splat')
+        Sdf.CreatePrimInLayer(stage.GetSessionLayer(), '/Splat')
+        stage.GetRootLayer().subLayerPaths.append(sublayer.identifier)
+        self._assertSplatsOnly()
+
+        with Usd.EditContext(stage, sublayer):
+            stage.GetPrimAtPath('/Splat').SetCustomDataByKey(DRAW_MODE_KEY, 'boundingBox')
+        self._assertBoxOnly()
+
+        # Removing the sublayer resyncs the stage: the prim follows the viewport again.
+        stage.GetRootLayer().subLayerPaths.remove(sublayer.identifier)
+        self._assertSplatsOnly()
+
+        self._setDrawMode(stage.GetPrimAtPath('/Splat'), 'boundingBox')
+        self._assertBoxOnly()
+
     # Points helpers
 
     def _definePoints(self, stage, mode='points', path='/Splat', **inputs):

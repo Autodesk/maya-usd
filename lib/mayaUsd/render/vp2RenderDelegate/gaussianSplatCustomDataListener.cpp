@@ -23,6 +23,7 @@
 #include <pxr/usd/sdf/schema.h>
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace MAYAUSD_NS_DEF {
@@ -44,6 +45,15 @@ GaussianSplatCustomDataListener::GaussianSplatCustomDataListener(
 void GaussianSplatCustomDataListener::_OnObjectsChanged(
     const PXR_NS::UsdNotice::ObjectsChanged& notice)
 {
+    // A resync (layer mute, reload, variant switch, removal) can change customData without an
+    // info-only notice, and Hydra syncs the recreated rprims itself. Forget the cached values at
+    // and below each resynced path, so a later edit back to a cached value is not skipped.
+    for (const PXR_NS::SdfPath& resynced : notice.GetResyncedPaths()) {
+        for (auto it = _lastValues.begin(); it != _lastValues.end();) {
+            it = it->first.HasPrefix(resynced) ? _lastValues.erase(it) : std::next(it);
+        }
+    }
+
     bool marked = false;
     for (const PXR_NS::SdfPath& path : notice.GetChangedInfoOnlyPaths()) {
         if (!path.IsPrimPath()) {

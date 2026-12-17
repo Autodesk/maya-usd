@@ -209,7 +209,8 @@ public:
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("BasisCurvesCubicFallbackShader");
         _fallbackShaderNames.append("PointsFallbackShader");
-        // The splats have no constant-color shader: invalid splats draw their bounding box.
+        // Both name lists are indexed by FallbackShaderType, so they need one entry per type in
+        // the same order. The splats have no constant-color shad so their entry here is empty.
         _fallbackShaderNames.append("");
 
         _cpvFallbackShaderNames.append(
@@ -254,8 +255,17 @@ public:
             _splatCPVFatPointShader->setParameter(kPointSizeParameterName, kSplatPointSize);
         }
 
+        // The legacy OpenGL viewport does not support splats, so their fragments are not
+        // registered. The splat shader stays null there and the splats do not draw.
+        const bool isLegacyViewport = renderer->drawAPI() == MHWRender::kOpenGL;
+
         for (size_t i = 0; i < FallbackShaderTypeCount; i++) {
-            const FallbackShaderType    type = static_cast<FallbackShaderType>(i);
+            const FallbackShaderType type = static_cast<FallbackShaderType>(i);
+            if (type == FallbackShaderType::kGaussianSplat && isLegacyViewport) {
+                _fallbackCPVShaders[i] = nullptr;
+                continue;
+            }
+
             MHWRender::MShaderInstance* shader
                 = shaderMgr->getFragmentShader(_cpvFallbackShaderNames[i], kStructOutputName, true);
 
