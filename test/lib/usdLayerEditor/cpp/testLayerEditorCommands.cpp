@@ -19,9 +19,14 @@
 
 #include <usdUfe/ufe/Utils.h>
 
+#include <pxr/base/tf/pathUtils.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/layerUtils.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/stage.h>
 
 #include <ufe/globalSelection.h>
@@ -878,6 +883,80 @@ TEST(StitchLayersCmdPartialMergeTest, DoIt_SkipsWeakWithLockedParent_MergesRest)
     EXPECT_NE(root->GetSubLayerPaths().Find(layerB->GetIdentifier()), static_cast<size_t>(-1));
 
     layerA->SetPermissionToEdit(true);
+}
+
+// Merging a layer into one in another folder must keep its relative paths resolving to the same
+// files.
+class StitchLayersCmdRelativePathsTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        namespace fss = fs::filesystem;
+        _rootDir = fss::temp_directory_path() / "le_stitch_relative_paths_test";
+        std::error_code ec;
+        fss::remove_all(_rootDir, ec);
+        fss::create_directories(_rootDir / "sub");
+
+        _stage = PXR_NS::UsdStage::CreateInMemory();
+        _strong = PXR_NS::SdfLayer::CreateNew((_rootDir / "strong.usda").generic_string());
+        _weak = PXR_NS::SdfLayer::CreateNew((_rootDir / "sub" / "weak.usda").generic_string());
+        _weakSubLayer
+            = PXR_NS::SdfLayer::CreateNew((_rootDir / "sub" / "weakSub.usda").generic_string());
+        _stage->GetRootLayer()->InsertSubLayerPath(_strong->GetIdentifier(), 0);
+        _stage->GetRootLayer()->InsertSubLayerPath(_weak->GetIdentifier(), 1);
+
+        auto prim = PXR_NS::SdfPrimSpec::New(_weak, "Wall", PXR_NS::SdfSpecifierDef);
+        auto attr = PXR_NS::SdfAttributeSpec::New(
+            prim, "inputs:file", PXR_NS::SdfValueTypeNames->Asset);
+        attr->SetDefaultValue(PXR_NS::VtValue(PXR_NS::SdfAssetPath("./maps/wall.png")));
+        _weak->InsertSubLayerPath("./weakSub.usda", 0);
+    }
+
+    void TearDown() override
+    {
+        _stage.Reset();
+        _strong.Reset();
+        _weak.Reset();
+        _weakSubLayer.Reset();
+        std::error_code ec;
+        fs::filesystem::remove_all(_rootDir, ec);
+    }
+
+    std::vector<std::string> identifiers() const
+    {
+        return { _strong->GetIdentifier(), _weak->GetIdentifier() };
+    }
+
+    fs::filesystem::path   _rootDir;
+    PXR_NS::UsdStageRefPtr _stage;
+    PXR_NS::SdfLayerRefPtr _strong;
+    PXR_NS::SdfLayerRefPtr _weak;
+    PXR_NS::SdfLayerRefPtr _weakSubLayer;
+};
+
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_AssetPathsStillResolveToSameFiles)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(_stage, identifiers());
+    cmd->execute();
+
+    auto attr = _strong->GetAttributeAtPath(PXR_NS::SdfPath("/Wall.inputs:file"));
+    ASSERT_TRUE(attr);
+    const auto authored = attr->GetDefaultValue().Get<PXR_NS::SdfAssetPath>().GetAssetPath();
+    EXPECT_EQ(
+        PXR_NS::TfNormPath(PXR_NS::SdfComputeAssetPathRelativeToLayer(_strong, authored)),
+        PXR_NS::TfNormPath((_rootDir / "sub" / "maps" / "wall.png").generic_string()));
+}
+
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MovedSubLayersStillResolveToSameLayers)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(_stage, identifiers());
+    cmd->execute();
+
+    std::vector<PXR_NS::SdfLayerHandle> subLayers;
+    for (const auto& path : _strong->GetSubLayerPaths())
+        subLayers.push_back(PXR_NS::SdfLayer::FindRelativeToLayer(_strong, path));
+    EXPECT_EQ(subLayers, std::vector<PXR_NS::SdfLayerHandle> { _weakSubLayer });
 }
 
 // RefreshSystemLockLayerCmd (needs a real read-only file on disk)
