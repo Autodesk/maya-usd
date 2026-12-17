@@ -21,9 +21,14 @@
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
 #include "renderPassResolver.h"
+#include "renderPassSupport.h"
 #include "selectionProfiler.h"
 #include "tokens.h"
 #include "usdProducer.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+#include "renderPassResolver.h"
+#endif
 
 #include <mayaUsd/base/tokens.h>
 #include <mayaUsd/nodes/proxyShapeBase.h>
@@ -685,7 +690,9 @@ void ProxyRenderDelegate::_ClearRenderDelegate()
 {
     // The order of deletion matters. Some orders cause crashes.
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     _renderPassResolver.reset();
+#endif
     _producer.reset();
     _taskController.reset();
     _renderIndex.reset();
@@ -921,8 +928,10 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
         _proxyShapeData->ExcludePrimsUpdated();
     }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     // Here for the same reason: the prune collection of a render pass removes rprims.
     _UpdateRenderPass();
+#endif
 
     _producer->ApplyPendingUpdates();
 
@@ -980,6 +989,7 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
     }
 }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
 //! \brief  Filter what is drawn by the active render pass, if it is one of this proxy shape's
 //! stage.
 void ProxyRenderDelegate::_UpdateRenderPass()
@@ -1015,6 +1025,7 @@ void ProxyRenderDelegate::_UpdateRenderPass()
         }
     }
 }
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 void ProxyRenderDelegate::_PopulateCleanup()
 {

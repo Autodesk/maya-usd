@@ -16,7 +16,11 @@
 #include "usdImagingDelegateProducer.h"
 
 #include "debugCodes.h"
+#include "renderPassSupport.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
 #include "renderPassResolver.h"
+#endif
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
@@ -34,13 +38,16 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 HdVP2UsdImagingDelegateProducer::~HdVP2UsdImagingDelegateProducer()
 {
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     // The render index holds the filter too, and can outlive this producer,
     // which one of its functions calls.
     if (_renderPassFilter) {
         _renderPassFilter->SetNativeInstanceFns(nullptr, nullptr);
     }
+#endif
 }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
 namespace {
 
 //! The first merging scene index found going up from a scene index, which from
@@ -65,6 +72,7 @@ HdMergingSceneIndexRefPtr _FindMergingSceneIndex(const HdSceneIndexBaseRefPtr& s
 }
 
 } // namespace
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 void HdVP2UsdImagingDelegateProducer::Initialize(
     HdRenderIndex* renderIndex,
@@ -74,8 +82,10 @@ void HdVP2UsdImagingDelegateProducer::Initialize(
     _renderIndex = renderIndex;
     _producerId = producerId;
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     // Before the delegate exists, so that the filter sees every prim it inserts.
     _InsertRenderPassFilter();
+#endif
 
     _delegate.reset(new UsdImagingDelegate(renderIndex, producerId));
 
@@ -101,6 +111,7 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
         }
     }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     if (_renderPassFilter) {
         // The delegate draws the native instances that share a prototype with
         // one instancer, at the path of the first of them, with the geometry
@@ -162,6 +173,7 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
 
         _renderPassFilter->SetNativeInstanceFns(isNativeInstance, instancePaths);
     }
+#endif
 
     // The same prim ProxyShape()->usdPrim() resolves. An invalid prim is passed
     // through on purpose: UsdImagingDelegate reports it and populates nothing,
@@ -171,6 +183,7 @@ bool HdVP2UsdImagingDelegateProducer::Populate(
     return true;
 }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
 void HdVP2UsdImagingDelegateProducer::_InsertRenderPassFilter()
 {
     // A scene delegate has no scene index chain to put a filter in. But the
@@ -221,6 +234,7 @@ void HdVP2UsdImagingDelegateProducer::SetRenderPassCollections(
     // stage paths, would never match.
     _renderPassFilter->SetCollections(HdVP2RenderPassResolver::Rebase(collections, _producerId));
 }
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 void HdVP2UsdImagingDelegateProducer::ApplyPendingUpdates()
 {
@@ -281,6 +295,13 @@ bool HdVP2UsdImagingDelegateProducer::_GetMaskedInstanceIndices(
     VtIntArray*    drawn,
     VtIntArray*    given) const
 {
+#ifndef MAYAUSD_VP2_RENDER_PASS_FILTER
+    // Nothing masks instances: the scene delegate numbers what is drawn.
+    (void)rprimId;
+    (void)drawn;
+    (void)given;
+    return false;
+#else
     if (!_renderPassFilter || !_renderPassFilter->GetCollections().active) {
         return false;
     }
@@ -298,6 +319,7 @@ bool HdVP2UsdImagingDelegateProducer::_GetMaskedInstanceIndices(
     *drawn = topology.ComputeInstanceIndicesForProto(rprimId);
     *given = _delegate->GetInstanceIndices(instancerId, rprimId);
     return drawn->size() != given->size();
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 }
 
 namespace {
@@ -425,10 +447,16 @@ void HdVP2UsdImagingDelegateProducer::PopulateSelection(
     path = _delegate->ConvertCachePathToIndexPath(path);
 #endif
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     if (!_renderPassFilter || !_renderPassFilter->GetCollections().active) {
+#endif
         _delegate->PopulateSelection(HdSelection::HighlightModeSelect, path, instanceIndex, result);
         return;
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     }
+#endif
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
 
     // The scene delegate numbers the instances it gives, and VP2 the ones it
     // draws, of which the render pass filter can have masked some.
@@ -482,6 +510,7 @@ void HdVP2UsdImagingDelegateProducer::PopulateSelection(
             result->AddRprim(mode, rprimId);
         }
     }
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 }
 
 void HdVP2UsdImagingDelegateProducer::ClearSelection()

@@ -13,6 +13,11 @@
 #ifndef HD_VP2_RENDER_PASS_SCENE_INDEX
 #define HD_VP2_RENDER_PASS_SCENE_INDEX
 
+#include "../renderPassSupport.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+
+// Needs USD 24.05; the filter is only built for 24.08+ (see renderPassSupport.h).
 #include <pxr/imaging/hd/collectionExpressionEvaluator.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
 #include <pxr/pxr.h>
@@ -238,5 +243,7 @@ private:
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 #endif

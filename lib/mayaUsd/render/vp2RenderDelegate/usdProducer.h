@@ -16,6 +16,8 @@
 #ifndef HD_VP2_USD_PRODUCER
 #define HD_VP2_USD_PRODUCER
 
+#include "renderPassSupport.h"
+
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/selection.h>
@@ -116,7 +118,9 @@ public:
         subscene container, as for SetExcludedPaths. See
         HdVP2RenderPassSceneIndex.
     */
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
     virtual void SetRenderPassCollections(const HdVP2RenderPassCollections& collections) = 0;
+#endif
 
     //! \brief  Flushes any scene edits queued since the last update.
     virtual void ApplyPendingUpdates() = 0;

@@ -15,6 +15,10 @@
 //
 #include "renderPassResolver.h"
 
+#include "renderPassSupport.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+
 #include "debugCodes.h"
 
 #include <pxr/base/tf/staticTokens.h>
@@ -328,3 +332,5 @@ void HdVP2RenderPassResolver::_OnObjectsChanged(const UsdNotice::ObjectsChanged&
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER

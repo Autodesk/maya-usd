@@ -19,7 +19,6 @@ target_sources(${PROJECT_NAME}
         colorManagementPreferences.cpp
         renderDelegate.cpp
         renderParam.cpp
-        renderPassResolver.cpp
         sampler.cpp
         selectionProfiler.cpp
         sceneIndex/renderPassSceneIndex.cpp
@@ -34,6 +33,15 @@ if(PXR_VERSION GREATER_EQUAL 2605)
     target_sources(${PROJECT_NAME}
         PRIVATE
             gaussianSplat.cpp
+    )
+endif()
+
+# Filtering by the active render pass needs USD 24.08 (see renderPassSupport.h).
+if(USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
+    target_sources(${PROJECT_NAME}
+        PRIVATE
+            renderPassResolver.cpp
+            sceneIndex/renderPassSceneIndex.cpp
     )
 endif()
 
@@ -52,6 +60,7 @@ endif()
 set(HEADERS
     activeRenderPass.h
     proxyRenderDelegate.h
+    renderPassSupport.h
     colorManagementPreferences.h
 )
 

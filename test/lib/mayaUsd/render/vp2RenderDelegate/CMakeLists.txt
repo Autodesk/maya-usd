@@ -34,13 +34,18 @@ if (MAYA_APP_VERSION VERSION_GREATER 2022)
         testVP2RenderDelegateSelection.py
         testVP2RenderDelegateUsdSkel.py
         testVP2RenderDelegateMarqueeSelection.py
-        testVP2RenderDelegateRenderPass.py
     )
-    # What only Render Setup can do with the render pass a stage previews.
-    if (AdskUsdRenderSetup_FOUND)
+    # Filtering by the render pass needs USD 24.08 (see renderPassSupport.h).
+    if (USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
         list(APPEND TEST_SCRIPT_FILES_LAMBERT
-            testVP2RenderDelegateRenderPassRenderSetup.py
+            testVP2RenderDelegateRenderPass.py
         )
+        # What only Render Setup can do with the render pass a stage previews.
+        if (AdskUsdRenderSetup_FOUND)
+            list(APPEND TEST_SCRIPT_FILES_LAMBERT
+                testVP2RenderDelegateRenderPassRenderSetup.py
+            )
+        endif()
     endif()
 endif()
 
@@ -191,7 +196,7 @@ endforeach()
 # -----------------------------------------------------------------------------
 # C++ unit tests
 # -----------------------------------------------------------------------------
-if(IS_WINDOWS)
+if(IS_WINDOWS AND USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
     # The render pass filter is used by both USD producers, so its test does
     # not depend on the scene index build.
     add_executable(testRenderPassSceneIndex)
