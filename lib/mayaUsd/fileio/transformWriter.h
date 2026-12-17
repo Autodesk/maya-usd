@@ -96,6 +96,9 @@ private:
         // animation channels. Those channels will only have one value.
         unsigned int valueIndex = 0;
         std::string  valueAttrName = "";
+        // True if the broken down channel is written as a spline. Animation that doesn't come
+        // straight from a time-driven animation curve (constraints, expressions...) is sampled.
+        bool writeSpline = false;
 
         // defValue should always be in "maya" space.  that is, if it's a
         // rotation it should be radians, not degrees. (This is done so we only

@@ -72,11 +72,9 @@ void PxrUsdTranslators_DirectionalLightWriter::Write(const UsdTimeCode& usdTime)
     UsdMayaTranslatorLight::WriteLightAttrs(
         usdTime, primSchema.LightAPI(), lightFn, exportTimeSamples, _GetSparseValueWriter());
 
-    if (animType != UsdMayaJobExportArgsTokens->curves) {
-        // Then write the specialized attributes for Directional lights
-        UsdMayaTranslatorLight::WriteDirectionalLightAttrs(
-            usdTime, primSchema, lightFn, _GetSparseValueWriter());
-    }
+    // Then write the specialized attributes for Directional lights
+    UsdMayaTranslatorLight::WriteDirectionalLightAttrs(
+        usdTime, primSchema, lightFn, _GetSparseValueWriter(), exportTimeSamples);
 }
 
 /// pointLight
@@ -125,11 +123,14 @@ void PxrUsdTranslators_PointLightWriter::Write(const UsdTimeCode& usdTime)
     UsdMayaTranslatorLight::WriteLightAttrs(
         usdTime, primSchema.LightAPI(), lightFn, exportTimeSamples, _GetSparseValueWriter());
 
-    if (exportTimeSamples) {
-        // Then write the specialized attributes for Point lights
-        UsdMayaTranslatorLight::WritePointLightAttrs(
-            usdTime, primSchema, lightFn, _metersPerUnitScalingFactor, _GetSparseValueWriter());
-    }
+    // Then write the specialized attributes for Point lights
+    UsdMayaTranslatorLight::WritePointLightAttrs(
+        usdTime,
+        primSchema,
+        lightFn,
+        _metersPerUnitScalingFactor,
+        _GetSparseValueWriter(),
+        exportTimeSamples);
 }
 
 /// spotLight
@@ -178,11 +179,14 @@ void PxrUsdTranslators_SpotLightWriter::Write(const UsdTimeCode& usdTime)
     UsdMayaTranslatorLight::WriteLightAttrs(
         usdTime, primSchema.LightAPI(), lightFn, exportTimeSamples, _GetSparseValueWriter());
 
-    if (exportTimeSamples) {
-        // Then write the specialized attributes for spot lights
-        UsdMayaTranslatorLight::WriteSpotLightAttrs(
-            usdTime, primSchema, lightFn, _metersPerUnitScalingFactor, _GetSparseValueWriter());
-    }
+    // Then write the specialized attributes for spot lights
+    UsdMayaTranslatorLight::WriteSpotLightAttrs(
+        usdTime,
+        primSchema,
+        lightFn,
+        _metersPerUnitScalingFactor,
+        _GetSparseValueWriter(),
+        exportTimeSamples);
 }
 
 /// areaLight

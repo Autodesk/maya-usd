@@ -171,7 +171,7 @@ void UsdMayaTransformWriter::_ComputeXformOps(
             }
 #if USD_SUPPORT_INDIVIDUAL_TRANSFORMS
             if (_GetExportArgs().animationType != UsdMayaJobExportArgsTokens->curves
-                || animChannel.valueType != _ValueType::Value) {
+                || !animChannel.writeSpline) {
                 animChannel.setXformOp(value, matrix, usdTime, valueWriter);
             }
 #else
@@ -180,7 +180,7 @@ void UsdMayaTransformWriter::_ComputeXformOps(
         }
 
 #if USD_SUPPORT_INDIVIDUAL_TRANSFORMS
-        if (animChannel.valueType == _ValueType::Value && usdTime == UsdTimeCode::Default()) {
+        if (animChannel.writeSpline && usdTime == UsdTimeCode::Default()) {
             if (UsdGeomXformOp::GetPrecisionFromValueTypeName(
                     animChannel.op.GetAttr().GetTypeName())
                 == UsdGeomXformOp::PrecisionDouble) {
@@ -343,6 +343,11 @@ bool UsdMayaTransformWriter::_GatherAnimChannel(
             chanY.valueAttrName = mayaAttrName.GetString() + yName.asChar();
             chanZ.valueIndex = 2;
             chanZ.valueAttrName = mayaAttrName.GetString() + zName.asChar();
+            for (_AnimChannel* valueChan : { &chanX, &chanY, &chanZ }) {
+                const unsigned int i = valueChan->valueIndex;
+                valueChan->writeSpline = valueChan->sampleType[i] != _SampleType::Animated
+                    || UsdMayaSplineUtils::IsDrivenByTimeCurve(valueChan->plug[i]);
+            }
 
             // add channels for each component of the transform
             if (opType == _XformType::Rotate) {

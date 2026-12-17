@@ -47,6 +47,28 @@ PXR_NAMESPACE_OPEN_SCOPE
 struct UsdMayaSplineUtils
 {
     /**
+     * @brief Returns true if the plug is driven straight from a time-driven animation curve, the
+     * only animation a USD spline can represent. Constraints, expressions, driven keys or
+     * animation layers have no curve to export and must be sampled instead.
+     */
+    static bool IsDrivenByTimeCurve(const MPlug& plug)
+    {
+        MStatus      status;
+        MFnAnimCurve curve(plug, &status);
+        return status && curve.isTimeInput() && !curve.findPlug("input", true).isConnected();
+    }
+
+    /**
+     * @brief Returns true if the Maya attribute can be exported as a USD spline: it is either not
+     * driven at all, or driven straight from a time-driven animation curve.
+     */
+    static bool CanExportAsSpline(const MFnDependencyNode& depNode, const MString& attrName)
+    {
+        const MPlug plug = depNode.findPlug(attrName, true);
+        return plug.isNull() || !plug.isDestination() || IsDrivenByTimeCurve(plug);
+    }
+
+    /**
      * @brief Extracts knot data from a Maya animation curve and converts it into a USD knot map.
      *
      * This function retrieves the animation curve associated with a specified Maya attribute,
