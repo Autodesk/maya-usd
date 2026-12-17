@@ -1,0 +1,103 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:54f30e3d-0c23-4372-b3be-7807282c6f6d",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-16T19:51:45Z",
+    "authors": [
+      {
+        "name": "Autodesk"
+      }
+    ],
+    "tools": [
+      {
+        "vendor": "Autodesk",
+        "name": "Autodesk SBOM Generator",
+        "version": "1.0"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "Autodesk:Maya USD for Maya 2024:0.39.0",
+      "supplier": {
+        "name": "Autodesk, Inc."
+      },
+      "name": "Maya USD for Maya 2024",
+      "version": "0.39.0"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "direct-0-OpenUSD",
+      "name": "OpenUSD",
+      "version": "0.22.11",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:github/PixarAnimationStudios/OpenUSD@v22.11",
+      "description": "USD v22.11 (build.py kUsd 0.22.11) for Maya 2024; packages fetched from Artifactory per usd_packages.sha1."
+    },
+    {
+      "type": "library",
+      "bom-ref": "direct-1-makeself",
+      "name": "makeself",
+      "version": "2.3.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ],
+      "purl": "pkg:github/megastep/makeself@release-2.3.0",
+      "description": "Self-extracting archive generator and header used to build the Linux .run installer"
+    },
+    {
+      "type": "library",
+      "bom-ref": "direct-2-PugiXML",
+      "name": "PugiXML",
+      "version": "1.11",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:github/zeux/pugixml@v1.11",
+      "copyright": "Copyright (c) 2006-2020 Arseny Kapoulkine"
+    },
+    {
+      "type": "library",
+      "bom-ref": "direct-3-ghc::filesystem",
+      "name": "ghc::filesystem",
+      "version": "1.5.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:github/gulrak/filesystem@v1.5.6",
+      "copyright": "Copyright (c) 2018, Steffen Schuemann"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "Autodesk:Maya USD for Maya 2024:0.39.0",
+      "dependsOn": [
+        "direct-0-OpenUSD",
+        "direct-1-makeself",
+        "direct-2-PugiXML",
+        "direct-3-ghc::filesystem"
+      ]
+    }
+  ]
+}
