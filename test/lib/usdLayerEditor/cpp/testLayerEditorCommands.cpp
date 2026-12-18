@@ -888,6 +888,16 @@ TEST(StitchLayersCmdPartialMergeTest, DoIt_SkipsWeakWithLockedParent_MergesRest)
 
 // Merging a layer into one in another folder must keep its relative paths resolving to the same
 // files.
+//
+//   le_stitch_relative_paths_test/
+//   |-- strong.usda              <- merge target
+//   `-- sub/
+//       |-- weak.usda            <- merged into strong.usda
+//       |     /Wall.inputs:file = ./maps/wall.png
+//       |     subLayers         = [./weakSub.usda]
+//       `-- weakSub.usda
+//
+//   Stage root layer subLayers: [strong.usda, sub/weak.usda]
 class StitchLayersCmdRelativePathsTest : public ::testing::Test
 {
 protected:
