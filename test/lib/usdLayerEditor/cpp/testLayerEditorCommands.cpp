@@ -911,8 +911,8 @@ protected:
         _stage->GetRootLayer()->InsertSubLayerPath(_weak->GetIdentifier(), 1);
 
         auto prim = PXR_NS::SdfPrimSpec::New(_weak, "Wall", PXR_NS::SdfSpecifierDef);
-        auto attr = PXR_NS::SdfAttributeSpec::New(
-            prim, "inputs:file", PXR_NS::SdfValueTypeNames->Asset);
+        auto attr
+            = PXR_NS::SdfAttributeSpec::New(prim, "inputs:file", PXR_NS::SdfValueTypeNames->Asset);
         attr->SetDefaultValue(PXR_NS::VtValue(PXR_NS::SdfAssetPath("./maps/wall.png")));
         _weak->InsertSubLayerPath("./weakSub.usda", 0);
     }

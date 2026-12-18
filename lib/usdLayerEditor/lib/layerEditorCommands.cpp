@@ -872,8 +872,11 @@ SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHa
                 || SdfVariableExpression::IsExpression(authored)) {
                 return authored;
             }
-            // Search paths that don't resolve next to the layer, and resolver-specific
-            // identifiers, are not anchored to a file and still resolve from the target.
+            // A relative path without "./" or "../" is a search path: the default resolver looks
+            // for it next to the layer first, then in its search paths. Rewrite it only when it
+            // found a file next to the layer, so it keeps pointing at that file; otherwise keep it
+            // so the target still looks it up in the search paths. Resolver identifiers (for
+            // example "asset:foo") don't anchor to a file either and are kept.
             const std::string anchored = SdfComputeAssetPathRelativeToLayer(layer, authored);
             if (!fs::filesystem::path(anchored).is_absolute())
                 return authored;
