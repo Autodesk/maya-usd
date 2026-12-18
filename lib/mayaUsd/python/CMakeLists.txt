@@ -35,6 +35,7 @@ target_sources(${PYTHON_TARGET_NAME}
         wrapDiagnosticDelegate.cpp
         wrapLayerLocking.cpp
         wrapLoadRules.cpp
+        wrapMeshConverter.cpp
         wrapMeshWriteUtils.cpp
         wrapMetadata.cpp
         wrapOpUndoItem.cpp

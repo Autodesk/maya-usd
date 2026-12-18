@@ -59,6 +59,7 @@ We take security serious at Autodesk and the same goes for our open source contr
 + [Example Import and Export Plugin in C++](tutorials/import-export-plugin-c++/README.md)
 + [Adding new import or export option](lib/mayaUsd/fileio/doc/How-to-add-new-option.md)
 + [SchemaAPI Translators](lib/mayaUsd/fileio/doc/SchemaAPI_Import_Export_in_Python.md)
++ [Mesh conversion API](lib/mayaUsd/fileio/doc/Mesh_conversion_API.md)
 + [UFE Transform](lib/usdUfe/ufe/trf/UsdTransform3d.md)
 + [Undo/Redo Support](lib/mayaUsd/undo/README.md)
 + [MaterialX](doc/MaterialX.md)

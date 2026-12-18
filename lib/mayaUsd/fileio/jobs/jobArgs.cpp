@@ -755,6 +755,7 @@ UsdMayaJobExportArgs::UsdMayaJobExportArgs(
     , exportBlendShapes(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->exportBlendShapes))
     , exportVisibility(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->exportVisibility))
     , exportComponentTags(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->exportComponentTags))
+    , restPose(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->restPose))
     , exportStagesAsRefs(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->exportStagesAsRefs))
     , exportStageEdits(extractBoolean(userArgs, UsdMayaJobExportArgsTokens->exportStageEdits))
     , file(extractString(userArgs, UsdMayaJobExportArgsTokens->file))
@@ -907,6 +908,7 @@ std::ostream& operator<<(std::ostream& out, const UsdMayaJobExportArgs& exportAr
         << "exportBlendShapes: " << TfStringify(exportArgs.exportBlendShapes) << std::endl
         << "exportVisibility: " << TfStringify(exportArgs.exportVisibility) << std::endl
         << "exportComponentTags: " << TfStringify(exportArgs.exportComponentTags) << std::endl
+        << "restPose: " << TfStringify(exportArgs.restPose) << std::endl
         << "exportStagesAsRefs: " << TfStringify(exportArgs.exportStagesAsRefs) << std::endl
         << "exportStageEdits: " << TfStringify(exportArgs.exportStageEdits) << std::endl
         << "file: " << exportArgs.file << std::endl
@@ -1209,6 +1211,7 @@ const VtDictionary& UsdMayaJobExportArgs::GetDefaultDictionary()
             = UsdMayaJobExportArgsTokens->automatic.GetString();
         d[UsdMayaJobExportArgsTokens->exportVisibility] = true;
         d[UsdMayaJobExportArgsTokens->exportComponentTags] = true;
+        d[UsdMayaJobExportArgsTokens->restPose] = false;
         d[UsdMayaJobExportArgsTokens->exportStagesAsRefs] = true;
         d[UsdMayaJobExportArgsTokens->exportStageEdits] = true;
         d[UsdMayaJobExportArgsTokens->file] = std::string();
@@ -1325,6 +1328,7 @@ const VtDictionary& UsdMayaJobExportArgs::GetGuideDictionary()
         d[UsdMayaJobExportArgsTokens->exportRelativeTextures] = _string;
         d[UsdMayaJobExportArgsTokens->exportVisibility] = _boolean;
         d[UsdMayaJobExportArgsTokens->exportComponentTags] = _boolean;
+        d[UsdMayaJobExportArgsTokens->restPose] = _boolean;
         d[UsdMayaJobExportArgsTokens->exportStagesAsRefs] = _boolean;
         d[UsdMayaJobExportArgsTokens->exportStageEdits] = _boolean;
         d[UsdMayaJobExportArgsTokens->file] = _string;

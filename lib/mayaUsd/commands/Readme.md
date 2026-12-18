@@ -179,6 +179,7 @@ their own purposes, similar to the Alembic export chaser example.
 | `-exportRelativeTextures`        | `-rtx`     | string           | automatic           | Selects how textures filenames are generated: absolute, relative or automatic. When automatic, the filename is relative if the source filename of the texture being exported is relative                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `-exportVisibility`              | `-vis`     | bool             | true                | Export any state and animation on Maya `visibility` attributes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `-exportComponentTags`           | `-tag`     | bool             | true                | Export component tags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `-restPose`                      | `-rp`      | bool             | false               | Export the mesh points and topology from the start of the deformer chain (the rest pose, e.g. the "Orig" shape) instead of the deformed mesh. See [Rest pose](#rest-pose).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `-exportStagesAsRefs`            | `-sar`     | bool             | true                | Export USD stages as USD references                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `-exportStageEdits`              | `-sed`     | bool             | true                | When exporting USD stages as USD references, also write their unsaved edits (session layer, anonymous layers, changes to modified layers) to files next to the exported file, and reference those instead. Only the edits are written: the original USD files are not copied or modified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `-exportMaterialCollections`     | `-mcs`     | bool             | false               | Create collections representing sets of Maya geometry with the same material binding. These collections are created in the `material:` namespace on the prim at the specified `materialCollectionsPath` (see export option `-mcp`). These collections are encoded using the UsdCollectionAPI schema and are authored compactly using the API `UsdUtilsCreateCollections()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -330,6 +331,38 @@ further `kind`/model inference optional. The current behavior is:
 Currently, for Mesh export (and similarly for NurbsPatch, also),
 the UV set names will be renamed st, st1, st2,... based on ordering of the
 primitive. The original name will be preserved in custom data for roundtripping.
+
+#### Rest pose
+
+With `-restPose`, the points and topology of each mesh come from the start of
+its deformer chain (for example the `...Orig` intermediate shape) instead of
+the deformed mesh. All deformer types are walked through: skinCluster,
+blendShape, tweak, cluster, lattice, nonlinear, wire and others. UVs, color
+sets and component tags still come from the final mesh.
+
+The search stops at the first node upstream of the mesh that isn't a
+deformer:
+- A mesh shape, typically the `...Orig` shape: its points are used.
+- Mesh-editing history, such as `polySmooth`: the mesh data at that node is
+  used. If deformers sit further upstream, their effect stays in the points,
+  and a warning says so.
+
+If the rest mesh doesn't have the same topology as the final mesh, or if the
+deformer chain has a cycle, a warning is issued and the deformed mesh is used
+instead.
+
+In an export:
+- Meshes that get a rest pose are written at the default time only. Meshes
+  without deformers, or that fall back to the deformed mesh, are exported as
+  without `-restPose`, animation included.
+- Skinned meshes and meshes with exported blend shapes keep the input mesh of
+  their skinCluster or blendShape. The skinning and blend shape data are bound
+  to that mesh, so points from further up the chain wouldn't match them, and
+  UsdSkel wouldn't reproduce the Maya deformation. Their animation is still
+  exported.
+
+The same option is available to scripts through the
+[mesh conversion API](../fileio/doc/Mesh_conversion_API.md).
 
 #### Material Scopes
 
