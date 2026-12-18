@@ -21,6 +21,7 @@
 #include "material.h"
 #include "renderDelegate.h"
 #include "tokens.h"
+#include "holdoutDepthPass.h"
 
 #include <mayaUsd/base/tokens.h>
 #include <mayaUsd/render/vp2RenderDelegate/proxyRenderDelegate.h>
@@ -49,6 +50,7 @@
 #include <maya/MMatrix.h>
 #include <maya/MProfiler.h>
 #include <maya/MSelectionMask.h>
+#include <maya/MDagPath.h>
 
 #include <numeric>
 #include <type_traits>
@@ -60,6 +62,9 @@ namespace {
 //! Required primvars when there is no material binding.
 const TfTokenVector sFallbackShaderPrimvars
     = { HdTokens->displayColor, HdTokens->displayOpacity, HdTokens->normals };
+
+//! Primvar name used to mark a prim as a holdout/matte object.
+const TfToken kMayaHoldoutToken("maya:holdout", TfToken::Immortal);
 
 // Proper support for selection highlighting on/off switch in
 // MRenderItem starts only beyond Maya 2024.1
@@ -950,6 +955,25 @@ void HdVP2Mesh::Sync(
             _meshSharedData->_allRequiredPrimvars.push_back(HdTokens->points);
 
         _UpdatePrimvarSources(delegate, *dirtyBits, _meshSharedData->_allRequiredPrimvars);
+
+        // Holdout detection: a constant primvar named "maya:holdout".
+        {
+            const VtValue holdoutVal = delegate->Get(id, kMayaHoldoutToken);
+            bool           isHoldout = false;
+            if (holdoutVal.IsHolding<bool>())
+                isHoldout = holdoutVal.UncheckedGet<bool>();
+            else if (holdoutVal.IsHolding<int>())
+                isHoldout = (holdoutVal.UncheckedGet<int>() != 0);
+            else if (holdoutVal.IsHolding<float>())
+                isHoldout = (holdoutVal.UncheckedGet<float>() != 0.0f);
+
+            // GL-only: this feature draws via raw OpenGL, so under DirectX we leave the
+            // prim as a normal shaded mesh rather than a (broken) holdout.
+            const bool glOK = MHWRender::MRenderer::theRenderer()
+                && MHWRender::MRenderer::theRenderer()->drawAPIIsOpenGL();
+
+            _meshSharedData->_isHoldout = glOK && isHoldout;
+        }
 
         // update the type of vertex layout to use (shared/unshared)
         bool requireUnsharedVertexLayout
@@ -2169,12 +2193,21 @@ void HdVP2Mesh::_UpdateDrawItem(
         }
     }
 
+    // Baseline holdout eligibility, computed unconditionally so a commit that runs
+    // while the enable block below is skipped (e.g. a transform-only change) still
+    // publishes the correct state. Mirrors the pre-holdout 'enable' terms.
+    bool holdoutEligible = _meshSharedData->_isHoldout
+        && drawItem->GetVisible()
+        && !_points(_meshSharedData->_primvarInfo).empty()
+        && !instancerWithNoInstances
+        && drawScene.DrawRenderTag(_meshSharedData->_renderTag);
+
     // Determine if the render item should be enabled or not.
     if (!GetInstancerId().IsEmpty()
         || (itemDirtyBits
             & (HdChangeTracker::DirtyVisibility | HdChangeTracker::DirtyRenderTag
                | HdChangeTracker::DirtyPoints | HdChangeTracker::DirtyExtent
-               | DirtySelectionHighlight))) {
+               | HdChangeTracker::DirtyPrimvar | DirtySelectionHighlight))) {
         bool enable = drawItem->GetVisible() && !_points(_meshSharedData->_primvarInfo).empty()
             && !instancerWithNoInstances;
 
@@ -2193,6 +2226,14 @@ void HdVP2Mesh::_UpdateDrawItem(
         }
 
         enable = enable && drawScene.DrawRenderTag(_meshSharedData->_renderTag);
+
+        // Holdout: this prim contributes depth via the holdout depth pass, not
+        // color. Disable its beauty draw so it becomes an invisible occluder.
+        if (_meshSharedData->_isHoldout) {
+            holdoutEligible = enable;
+            HdVP2HoldoutDepthPass::SetVisible(renderItem, holdoutEligible);
+            enable = false;
+        }
 
         if (drawItemData._enabled != enable) {
             drawItemData._enabled = enable;
@@ -2243,6 +2284,36 @@ void HdVP2Mesh::_UpdateDrawItem(
         indexBuffer = const_cast<MHWRender::MIndexBuffer*>(sharedBBoxGeom.GetIndexBuffer());
     }
 
+    const bool     isHoldout = _meshSharedData->_isHoldout;
+    const bool     holdoutVisible = isHoldout ? holdoutEligible : false;
+    const MDagPath holdoutProxyPath = isHoldout ? drawScene.GetProxyShapeDagPath() : MDagPath();
+
+    // Snapshot the holdout's full-mesh geometry for the depth pass to OWN and
+    // upload itself (it must not cache VP2 buffers). Only when the mesh actually
+    // changed -- a transform-only commit reuses the pass's existing copy.
+    const bool holdoutGeomDirty = isHoldout
+        && (itemDirtyBits & (HdChangeTracker::DirtyPoints | HdChangeTracker::DirtyTopology)) != 0;
+    std::shared_ptr<std::vector<float>>        holdoutPos;
+    std::shared_ptr<std::vector<unsigned int>> holdoutIdx;
+
+    if (holdoutGeomDirty) {
+        // Positions: scene points directly (shared verts) — no per-vertex expansion.
+        const VtVec3fArray& pts = _points(_meshSharedData->_primvarInfo);
+        const float*        pf  = reinterpret_cast<const float*>(pts.data());
+        holdoutPos = std::make_shared<std::vector<float>>(pf, pf + pts.size() * 3);
+
+        // Indices: remap rendering-space triangle indices to scene space so they
+        // address the (smaller) scene points.
+        const VtVec3iArray& tris = _meshSharedData->_trianglesFaceVertexIndices;
+        const VtIntArray&   r2s  = _meshSharedData->_renderingToSceneFaceVtxIds;
+        holdoutIdx = std::make_shared<std::vector<unsigned int>>(tris.size() * 3);
+        for (size_t t = 0; t < tris.size(); ++t) {
+            (*holdoutIdx)[t * 3 + 0] = static_cast<unsigned int>(r2s[tris[t][0]]);
+            (*holdoutIdx)[t * 3 + 1] = static_cast<unsigned int>(r2s[tris[t][1]]);
+            (*holdoutIdx)[t * 3 + 2] = static_cast<unsigned int>(r2s[tris[t][2]]);
+        }
+    }
+
     // We can get an empty stateToCommit when viewport draw modes change. In this case every
     // rprim is marked dirty to give any stale render items a chance to update. If there are
     // no stale render items then stateToCommit can be empty!
@@ -2253,6 +2324,12 @@ void HdVP2Mesh::_UpdateDrawItem(
                                                            primvars,
                                                            indexBuffer,
                                                            isBBoxItem,
+                                                           isHoldout,
+                                                           holdoutVisible,
+                                                           holdoutProxyPath,
+                                                           holdoutGeomDirty,
+                                                           holdoutPos,
+                                                           holdoutIdx,
                                                            &sharedBBoxGeom]() {
             // This code executes serially, once per mesh updated. Keep
             // performance in mind while modifying this code.
@@ -2437,6 +2514,25 @@ void HdVP2Mesh::_UpdateDrawItem(
                 drawScene.setUfeIdentifiers(*renderItem, stateToCommit._ufeIdentifiers);
             }
 #endif
+            // [holdout] publish shaded (triangle) hull items for the pre-scene
+            // depth stamp. No bbox, no instanced draw -- minimal increment.
+            // Gate on prim visibility too: a hidden holdout (USD visibility =
+            // "invisible", possibly inherited) must stop participating. A
+            // visibility change raises DirtyVisibility, which re-Syncs this item,
+            // so the gate re-evaluates and Unpublishes/Republishes on toggle.
+            const bool publishable = !isBBoxItem
+                && renderItem->primitive() == MHWRender::MGeometry::kTriangles
+                && !drawItemData._usingInstancedDraw && indexBuffer;
+
+            if (isHoldout && publishable) {
+                const MMatrix world = stateToCommit._worldMatrix ? *stateToCommit._worldMatrix
+                                                                 : drawItemData._worldMatrix;
+                HdVP2HoldoutDepthPass::Publish(
+                    renderItem, holdoutGeomDirty, holdoutPos, holdoutIdx, world,
+                    holdoutProxyPath, holdoutVisible);
+            } else {
+                HdVP2HoldoutDepthPass::Unpublish(renderItem);
+            }
         });
     }
 
