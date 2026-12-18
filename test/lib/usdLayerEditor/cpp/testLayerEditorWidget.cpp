@@ -60,6 +60,17 @@ TEST_F(LayerEditorTestFixture, Widget_GetSelectedLayers_RootSelected_ReturnsId)
     EXPECT_EQ(layers[0], rootItem->layer()->GetIdentifier());
 }
 
+// An unresolved sublayer has no layer, hence no identifier to report.
+TEST_F(LayerEditorTestFixture, Widget_GetSelectedLayers_UnresolvedSublayer_IsSkipped)
+{
+    _sessionState.stage()->GetRootLayer()->InsertSubLayerPath("does_not_exist.usda", 0);
+    QApplication::processEvents();
+    selectRow(firstSublayerIndex());
+    ASSERT_TRUE(_window->isInvalidLayer());
+
+    EXPECT_TRUE(_widget->getSelectedLayers().empty());
+}
+
 // selectLayers with an empty vector clears the selection and current index.
 TEST_F(LayerEditorTestFixture, Widget_SelectLayers_Empty_ClearsSelection)
 {
