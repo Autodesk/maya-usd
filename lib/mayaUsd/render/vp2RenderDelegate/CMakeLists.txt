@@ -8,7 +8,6 @@ target_sources(${PROJECT_NAME}
         debugCodes.cpp
         drawItem.cpp
         extComputation.cpp
-        gaussianSplat.cpp
         instancer.cpp
         material.cpp
         mayaPrimCommon.cpp
@@ -21,6 +20,7 @@ target_sources(${PROJECT_NAME}
         renderDelegate.cpp
         renderParam.cpp
         sampler.cpp
+        selectionProfiler.cpp
         shader.cpp
         tokens.cpp
         usdImagingDelegateProducer.cpp
@@ -33,6 +33,14 @@ if(USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
         PRIVATE
             renderPassResolver.cpp
             sceneIndex/renderPassSceneIndex.cpp
+    )
+endif()
+
+# Gaussian splats need the UsdVol particle field schema from USD 26.05.
+if(PXR_VERSION GREATER_EQUAL 2605)
+    target_sources(${PROJECT_NAME}
+        PRIVATE
+            gaussianSplat.cpp
     )
 endif()
 

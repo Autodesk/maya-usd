@@ -136,6 +136,7 @@ BUILD_SHARED_LIBS           | build libraries as shared or static.              
 BUILD_UB2                   | build Universal binary 2 (UB2) Intel64+arm64 (OSX only)<br><b>note</b>: mutually exclusive with BUILD_ARM64 | ON
 BUILD_ARM64                 | build arm64 architecture (OSX only)<br><b>note</b>: mutually exclusive with BUILD_UB2 | OFF
 CMAKE_WANT_MATERIALX_BUILD  | enable building with MaterialX (experimental).             | OFF
+CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX | enable USD data to Viewport 2.0 through Hydra 2.0 scene indices. OFF selects the legacy UsdImagingDelegate path. Requires USD 26.05 or later, otherwise forced OFF. | ON
 
 ##### Stages
 

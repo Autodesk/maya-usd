@@ -45,6 +45,7 @@ target_sources(${PROJECT_NAME}
     PRIVATE
         fileDialogUtils.cpp
         initStringResources.cpp
+        keyEventUtils.cpp
         stringResources.cpp
 )
 
@@ -131,6 +132,7 @@ set(HEADERS
     api.h
     fileDialogUtils.h
     initStringResources.h
+    keyEventUtils.h
     stringResources.h
     undoChunkUtils.h
 )

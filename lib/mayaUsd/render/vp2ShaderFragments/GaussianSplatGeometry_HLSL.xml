@@ -1,0 +1,182 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<!--
+  HLSL (DirectX 11) version of GaussianSplatGeometry_GLSL.xml, see it for the inputs and outputs.
+  NOT VERIFIED: no DirectX 11 machine was available.
+-->
+<fragment uiName="GaussianSplatGeometry" name="GaussianSplatGeometry" type="geometryShader" class="ShadeFragment" version="1.0" feature_level="40">
+  <description><![CDATA[Expand a Gaussian splat to a quad bounding its projected ellipse]]></description>
+  <keyword value="geometryShader" />
+  <properties>
+    <float3 name="Pw" semantic="Pw" flags="isRequirementOnly" />
+    <float4 name="diffuseColorOpacity" semantic="diffuseColorOpacity" flags="isRequirementOnly,varyingInputParam" />
+    <float3 name="splatCovarianceBottomLeft" semantic="splatCovarianceBottomLeft" flags="isRequirementOnly,varyingInputParam" />
+    <float3 name="splatCovarianceDiagonal" semantic="splatCovarianceDiagonal" flags="isRequirementOnly,varyingInputParam" />
+    <float2 name="splatGaussianPosition" semantic="splatGaussianPosition" flags="isRequirementOnly,varyingInputParam" />
+    <float name="splatOpacity" semantic="splatOpacity" flags="isRequirementOnly,varyingInputParam" />
+    <float name="splatNumber" semantic="splatNumber" flags="isRequirementOnly,varyingInputParam" />
+    <undefined name="GPUStage" semantic="GPUStage" />
+    <struct name="inputs" size="1" struct_name="geometryInS" />
+    <float4x4 name="viewProjection" semantic="viewProjection" />
+    <float4x4 name="world" semantic="world" />
+    <float2 name="viewportPixelSize" semantic="ViewportPixelSize" />
+    <float2 name="quadPositionUV" semantic="quadPositionUVType5" size="4" />
+    <int name="primitiveID" semantic="SV_PrimitiveID" flags="varyingInputParam" />
+  </properties>
+  <values>
+  </values>
+  <outputs>
+    <triStream name="outStream" size="4" struct_name="geometryInS" isInOutParam="true" />
+    <undefined name="GPUStage" semantic="geometryShader" />
+  </outputs>
+  <implementation>
+    <implementation render="OGSRenderer" language="HLSL" lang_version="11.0">
+      <function_name val="splatGeometry" />
+      <source><![CDATA[
+// Symmetric object-space covariance from its diagonal (xx, yy, zz) and bottom left (yx, zx, zy).
+float3x3 splatCovarianceMatrix(float3 diagonal, float3 bottomLeft)
+{
+    return float3x3(
+        diagonal.x, bottomLeft.x, bottomLeft.y,
+        bottomLeft.x, diagonal.y, bottomLeft.z,
+        bottomLeft.y, bottomLeft.z, diagonal.z);
+}
+
+// 2D covariance (xx, xy, yy) of the splat in NDC: J * covariance * transpose(J), with J the
+// Jacobian of the NDC position at the splat center. A 0.3 pixel low-pass keeps tiny splats visible.
+float3 splatProjectedCovariance(
+    float3x3 covariance, float4x4 world, float4x4 viewProjection, float4 clip, float2 viewportPixelSize)
+{
+    float invW = 1.0 / clip.w;
+    // The position is clamped to a bit outside the view, as the linearization is poor far from it.
+    float2 ndc = clamp(clip.xy * invW, -1.3, 1.3);
+    float3 dClipW = float3(viewProjection[0].w, viewProjection[1].w, viewProjection[2].w);
+    float3 jacobianX = float3(viewProjection[0].x, viewProjection[1].x, viewProjection[2].x) * invW
+        - dClipW * (ndc.x * invW);
+    float3 jacobianY = float3(viewProjection[0].y, viewProjection[1].y, viewProjection[2].y) * invW
+        - dClipW * (ndc.y * invW);
+    // world[k].xyz is the image of the object axis k.
+    float3 rowX = float3(dot(jacobianX, world[0].xyz), dot(jacobianX, world[1].xyz), dot(jacobianX, world[2].xyz));
+    float3 rowY = float3(dot(jacobianY, world[0].xyz), dot(jacobianY, world[1].xyz), dot(jacobianY, world[2].xyz));
+    float3 covarianceRowX = mul(covariance, rowX);
+    float3 covarianceRowY = mul(covariance, rowY);
+
+    float2 lowPass = 0.6 / viewportPixelSize;
+    return float3(dot(rowX, covarianceRowX) + lowPass.x * lowPass.x,
+                  dot(rowX, covarianceRowY),
+                  dot(rowY, covarianceRowY) + lowPass.y * lowPass.y);
+}
+
+// Quad extent in sigmas: where opacity * exp(-d^2 / 2) falls under 1/255, at most 3 (as in the
+// pixel stage).
+float splatExtent(float opacity)
+{
+    return min(3.0, sqrt(2.0 * log(max(255.0 * opacity, 1.0))));
+}
+
+// True when the ellipse bounding box is off screen. Also true for NaN.
+bool splatIsOffScreen(float4 clip, float3 covariance, float extent)
+{
+    float2 ndc = clip.xy / clip.w;
+    float2 halfSize = extent * sqrt(float2(covariance.x, covariance.z));
+    return !(abs(ndc.x) <= 1.0 + halfSize.x && abs(ndc.y) <= 1.0 + halfSize.y);
+}
+
+// Principal axes of the 2D covariance, as directions scaled by their standard deviation.
+// Returns false for a non-finite or huge covariance.
+bool splatEllipseAxes(float3 covariance, out float2 axis1, out float2 axis2)
+{
+    float covXX = covariance.x, covXY = covariance.y, covYY = covariance.z;
+    float mid = 0.5 * (covXX + covYY);
+    float radius = sqrt(max(0.25 * (covXX - covYY) * (covXX - covYY) + covXY * covXY, 0.0));
+    float lambda1 = mid + radius;
+    float lambda2 = max(mid - radius, 0.0);
+    axis1 = float2(0.0, 0.0);
+    axis2 = float2(0.0, 0.0);
+    if (!(lambda1 < 1.0e12))
+        return false;
+
+    // Both are eigenvectors of lambda1, take the better conditioned one.
+    float2 directionA = float2(lambda1 - covYY, covXY);
+    float2 directionB = float2(covXY, lambda1 - covXX);
+    float2 direction1 = directionB;
+    if (dot(directionA, directionA) >= dot(directionB, directionB))
+        direction1 = directionA;
+    float directionLength = length(direction1);
+    if (directionLength > 1.0e-30)
+        direction1 = direction1 / directionLength;
+    else
+        direction1 = float2(1.0, 0.0);
+    float2 direction2 = float2(-direction1.y, direction1.x);
+
+    axis1 = direction1 * sqrt(lambda1);
+    axis2 = direction2 * sqrt(lambda2);
+    return true;
+}
+
+void splatGeometry(
+    geometryInS inputs[1],
+    float4x4 viewProjection,
+    float4x4 world,
+    float2 viewportPixelSize,
+    float2 quadPosition[4],
+    int primitiveID,
+    inout TriangleStream<geometryInS> outStream)
+{
+    geometryInS outS = inputs[0];
+
+    // Skip invisible splats (opacity under 1/255), and NaN.
+    float opacity = outS.diffuseColorOpacity.w;
+    if (!(opacity >= 1.0 / 255.0))
+        return;
+
+    // Cull the center against near, far and behind the eye (DirectX clip: 0 <= z <= w). The sides
+    // are culled below, with the quad size. HLSL matrices are for row vectors, so row k is column
+    // k of the GLSL matrix.
+    float4 clip = mul(float4(outS.Pw, 1.0), viewProjection);
+    if (clip.w <= 1.0e-6 || clip.z < 0.0 || clip.z > clip.w)
+        return;
+
+    // Project the splat to an ellipse in NDC.
+    float3x3 objectCovariance
+        = splatCovarianceMatrix(outS.splatCovarianceDiagonal, outS.splatCovarianceBottomLeft);
+    float3 covariance
+        = splatProjectedCovariance(objectCovariance, world, viewProjection, clip, viewportPixelSize);
+    float extent = splatExtent(opacity);
+    if (splatIsOffScreen(clip, covariance, extent))
+        return;
+    float2 ellipseAxis1, ellipseAxis2;
+    if (!splatEllipseAxes(covariance, ellipseAxis1, ellipseAxis2))
+        return;
+
+    // Quad corners are -0.5 to 0.5, so the quad spans twice the extent.
+    float uvScale = 2.0 * extent;
+    float2 quadAxis1 = ellipseAxis1 * uvScale;
+    float2 quadAxis2 = ellipseAxis2 * uvScale;
+
+    // Shared by the four vertices.
+    outS.splatOpacity = opacity;
+    // Noise seed for the stochastic opacity.
+    // Masked to 24 bits, the largest integer a float holds exactly, so it loops back to 0 after.
+    outS.splatNumber = (float)(primitiveID & 0xFFFFFF);
+
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        float2 corner = quadPosition[i];
+        outS.Pc = float4(clip.xy + (quadAxis1 * corner.x + quadAxis2 * corner.y) * clip.w, clip.zw);
+        outS.splatGaussianPosition = corner * uvScale;
+        outStream.Append(outS);
+    }
+    outStream.RestartStrip();
+}
+]]></source>
+    </implementation>
+  </implementation>
+</fragment>

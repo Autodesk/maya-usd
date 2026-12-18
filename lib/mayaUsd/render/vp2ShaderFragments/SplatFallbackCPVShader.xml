@@ -1,0 +1,29 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<fragment_graph name="SplatFallbackCPVShader" ref="SplatFallbackCPVShader" class="FragmentGraph" version="1.0" feature_level="0">
+    <fragments>
+        <fragment_ref name="mayaSurfaceShaderOutput" ref="mayaSurfaceShaderOutput" />
+        <fragment_ref name="mayaComputeSurfaceFinal" ref="mayaComputeSurfaceFinal" />
+        <fragment_ref name="SplatPixel" ref="SplatPixel" />
+        <fragment_ref name="mayaCPVPassing" ref="mayaCPVPassing" />
+    </fragments>
+    <connections>
+        <connect from="mayaComputeSurfaceFinal.mayaComputeSurfaceFinal" to="mayaSurfaceShaderOutput.mayaSurfaceShaderOutput" name="mayaSurfaceShaderOutput" />
+        <connect from="SplatPixel.SplatPixel" to="mayaComputeSurfaceFinal.input" name="input" />
+        <connect from="mayaCPVPassing.C_4F" to="SplatPixel.color" name="color" />
+    </connections>
+    <properties>
+        <undefined name="GPUStage" ref="SplatPixel.GPUStage" semantic="GPUStage" />
+        <float4 name="diffuseColorOpacity" ref="mayaCPVPassing.colorIn" flags="varyingInputParam" />
+    </properties>
+    <outputs>
+        <struct name="mayaSurfaceShaderOutput" ref="mayaSurfaceShaderOutput.mayaSurfaceShaderOutput" />
+    </outputs>
+</fragment_graph>

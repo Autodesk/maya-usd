@@ -16,6 +16,7 @@ set(TEST_SCRIPT_FILES
 set(INTERACTIVE_TEST_SCRIPT_FILES
     testAttributeEditorTemplate.py
     testMayaUsdInteractiveLayerEditorCommands.py
+    testMayaUsdInteractiveWindowKeys.py
     testMayaUsdPluginUIDeletion.py
 )
 

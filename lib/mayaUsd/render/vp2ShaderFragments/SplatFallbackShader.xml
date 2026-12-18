@@ -1,0 +1,30 @@
+<!--
+===========================================================================
+Copyright 2026 Autodesk, Inc. All rights reserved.
+
+Use of this software is subject to the terms of the Autodesk license
+agreement provided at the time of installation or download, or which
+otherwise accompanies this software in either electronic or hard copy form.
+===========================================================================
+-->
+<fragment_graph name="SplatFallbackShader" ref="SplatFallbackShader" class="FragmentGraph" version="1.0" feature_level="0">
+    <fragments>
+        <fragment_ref name="mayaSurfaceShaderOutput" ref="mayaSurfaceShaderOutput" />
+        <fragment_ref name="mayaComputeSurfaceFinal" ref="mayaComputeSurfaceFinal" />
+        <fragment_ref name="SplatPixel" ref="SplatPixel" />
+    </fragments>
+    <connections>
+        <connect from="mayaComputeSurfaceFinal.mayaComputeSurfaceFinal" to="mayaSurfaceShaderOutput.mayaSurfaceShaderOutput" name="mayaSurfaceShaderOutput" />
+        <connect from="SplatPixel.SplatPixel" to="mayaComputeSurfaceFinal.input" name="input" />
+    </connections>
+    <properties>
+        <undefined name="GPUStage" ref="SplatPixel.GPUStage" semantic="GPUStage" />
+        <float4 name="diffuseColor" ref="SplatPixel.color" />
+    </properties>
+    <values>
+        <float4 name="diffuseColor" value="0.18,0.18,0.18,1.00" />
+    </values>
+    <outputs>
+        <struct name="mayaSurfaceShaderOutput" ref="mayaSurfaceShaderOutput.mayaSurfaceShaderOutput" />
+    </outputs>
+</fragment_graph>
