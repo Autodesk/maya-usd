@@ -852,8 +852,9 @@ void RefreshSystemLockLayerCmd::_notifySystemLockIsRefreshed()
 
 namespace {
 
-// Returns the layer, or a copy of it with its relative asset and sublayer paths rewritten to
-// resolve to the same files from the target layer.
+// Returns the content of `layer`, ready for the caller to stitch into `target`: `layer` itself,
+// or an in-memory copy with its relative asset and sublayer paths rewritten to resolve to the
+// same files from `target`'s folder.
 SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
 {
     const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
