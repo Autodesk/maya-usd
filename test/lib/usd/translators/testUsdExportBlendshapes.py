@@ -23,6 +23,7 @@ import maya.OpenMaya as om
 from maya import cmds
 from maya import standalone
 from pxr import Usd
+from pxr import UsdGeom
 from pxr import UsdSkel
 
 
@@ -127,6 +128,48 @@ class TestUsdExportBlendshapes(unittest.TestCase):
         self.assertEqual(len(blendShapes), 2)
         self.assertEqual(blendShapes[0].GetName(), "tgt1")
         self.assertEqual(blendShapes[1].GetName(), "tgt0")
+
+    def testBlendShapesExportWithWeightFeedback(self):
+        # A weight driven by other weights of the same deformer (combination shape) connects
+        # the blendshape to itself. The base points must still be found and written.
+        om.MFileIO.newFile(True)
+        parent = cmds.group(name="root", empty=True)
+        base, _ = cmds.polyCube(name="base")
+        cmds.parent(base, parent)
+        targets = []
+        for i in range(3):
+            target = cmds.duplicate(base, name="target{}".format(i))[0]
+            cmds.move(0.0, 0.25 * (i + 1), 0.0, '{}.vtx[0]'.format(target), relative=True)
+            targets.append(target)
+        blendShape = cmds.blendShape(*(targets + [base]))[0]
+        cmds.delete(targets)
+
+        cmds.select(clear=True)
+        joint = cmds.joint(name="joint")
+        cmds.parent(joint, parent)
+        cmds.skinCluster(joint, base, toSelectedBones=True)
+
+        combo = cmds.createNode("multDoubleLinear")
+        cmds.connectAttr('{}.weight[1]'.format(blendShape), '{}.input1'.format(combo))
+        cmds.connectAttr('{}.weight[2]'.format(blendShape), '{}.input2'.format(combo))
+        cmds.connectAttr('{}.output'.format(combo), '{}.weight[0]'.format(blendShape))
+
+        cmds.select(parent, replace=True)
+        temp_file = os.path.join(self.temp_dir, 'blendshapeWeightFeedback.usda')
+        cmds.mayaUSDExport(f=temp_file, v=True, sl=True, ebs=True, skl="auto", skn="auto")
+
+        stage = Usd.Stage.Open(temp_file)
+        mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/root/base"))
+        self.assertTrue(mesh)
+        points = mesh.GetPointsAttr().Get()
+        self.assertIsNotNone(points)
+        self.assertEqual(len(points), 8)
+        self.assertEqual(list(mesh.GetFaceVertexCountsAttr().Get()), [4] * 6)
+        self.assertEqual(len(mesh.GetFaceVertexIndicesAttr().Get()), 24)
+
+        blendShapes = [
+            child for child in mesh.GetPrim().GetChildren() if child.IsA(UsdSkel.BlendShape)]
+        self.assertEqual(len(blendShapes), 3)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
