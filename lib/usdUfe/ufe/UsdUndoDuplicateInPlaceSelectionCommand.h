@@ -13,14 +13,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-#ifndef MAYAUSD_UFE_USDUNDODUPLICATESELECTIONCOMMAND_H
-#define MAYAUSD_UFE_USDUNDODUPLICATESELECTIONCOMMAND_H
+#ifndef USDUFE_USDUNDODUPLICATEINPLACESELECTIONCOMMAND_H
+#define USDUFE_USDUNDODUPLICATEINPLACESELECTIONCOMMAND_H
 
-#include <mayaUsd/base/api.h>
-#include <mayaUsd/ufe/UsdUndoDuplicateCommand.h>
-
+#include <usdUfe/base/api.h>
 #include <usdUfe/ufe/UfeVersionCompat.h>
 #include <usdUfe/ufe/UsdSceneItem.h>
+#include <usdUfe/ufe/UsdUndoDuplicateCommand.h>
 #include <usdUfe/undo/UsdUndoableItem.h>
 
 #include <ufe/path.h>
@@ -31,22 +30,24 @@
 #include <map>
 #include <unordered_map>
 
-namespace MAYAUSD_NS_DEF {
-namespace ufe {
+namespace USDUFE_NS_DEF {
 
-//! \brief UsdUndoDuplicateSelectionCommand
-class MAYAUSD_CORE_PUBLIC UsdUndoDuplicateSelectionCommand : public Ufe::SelectionUndoableCommand
+//! \brief UsdUndoDuplicateInPlaceSelectionCommand
+//!
+//! \details Duplicates each item of the selection in place, see UsdUndoDuplicateCommand,
+//!          then fixes up the relationships and connections between the duplicates.
+class USDUFE_PUBLIC UsdUndoDuplicateInPlaceSelectionCommand : public Ufe::SelectionUndoableCommand
 {
 public:
-    typedef std::shared_ptr<UsdUndoDuplicateSelectionCommand> Ptr;
+    typedef std::shared_ptr<UsdUndoDuplicateInPlaceSelectionCommand> Ptr;
 
-    UsdUndoDuplicateSelectionCommand(
+    UsdUndoDuplicateInPlaceSelectionCommand(
         const Ufe::Selection&       selection,
         const Ufe::ValueDictionary& duplicateOptions);
 
-    MAYAUSD_DISALLOW_COPY_MOVE_AND_ASSIGNMENT(UsdUndoDuplicateSelectionCommand);
+    USDUFE_DISALLOW_COPY_MOVE_AND_ASSIGNMENT(UsdUndoDuplicateInPlaceSelectionCommand);
 
-    //! Create a UsdUndoDuplicateSelectionCommand from a USD prim and UFE path.
+    //! Create a UsdUndoDuplicateInPlaceSelectionCommand from a USD prim and UFE path.
     static Ptr
     create(const Ufe::Selection& selection, const Ufe::ValueDictionary& duplicateOptions);
 
@@ -58,11 +59,11 @@ public:
     Ufe::SceneItem::Ptr targetItem(const Ufe::Path& sourcePath) const override;
 
 private:
-    UsdUfe::UsdUndoableItem _undoableItem;
-    const bool              _copyExternalInputs;
+    UsdUndoableItem _undoableItem;
+    const bool      _copyExternalInputs;
 
     // Transient list of items to duplicate. Needed by execute.
-    std::vector<UsdUfe::UsdSceneItem::Ptr> _sourceItems;
+    std::vector<UsdSceneItem::Ptr> _sourceItems;
 
     using CommandMap = std::unordered_map<Ufe::Path, UsdUndoDuplicateCommand::Ptr>;
     CommandMap _perItemCommands;
@@ -77,9 +78,8 @@ private:
         const DuplicatePathsMap::value_type& duplicatePair,
         const DuplicatePathsMap&             otherPairs,
         const bool                           keepExternal);
-}; // UsdUndoDuplicateSelectionCommand
+}; // UsdUndoDuplicateInPlaceSelectionCommand
 
-} // namespace ufe
-} // namespace MAYAUSD_NS_DEF
+} // namespace USDUFE_NS_DEF
 
 #endif

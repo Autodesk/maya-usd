@@ -84,6 +84,7 @@ struct USDUFE_PUBLIC DCCFunctions
     GetComponentMaterialScopeNameFn getComponentMaterialScopeNameFn = nullptr;
     GetComponentMeshScopeNameFn     getComponentMeshScopeNameFn = nullptr;
     SetComponentVariantSelectionFn  setComponentVariantSelectionFn = nullptr;
+    DuplicateExtrasFn               duplicateExtrasFn = nullptr;
 };
 
 /*! Ufe runtime handlers used to initialize the plugin.

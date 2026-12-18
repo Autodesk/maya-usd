@@ -16,7 +16,6 @@
 #include "MayaUsdSceneItemOps.h"
 
 #include <mayaUsd/ufe/MayaUsdUndoRenameCommand.h>
-#include <mayaUsd/ufe/UsdUndoDuplicateCommand.h>
 
 namespace MAYAUSD_NS_DEF {
 namespace ufe {
@@ -37,20 +36,6 @@ MayaUsdSceneItemOps::Ptr MayaUsdSceneItemOps::create(const UsdUfe::UsdSceneItem:
 //------------------------------------------------------------------------------
 // Ufe::SceneItemOps overrides
 //------------------------------------------------------------------------------
-
-#ifdef UFE_V4_FEATURES_AVAILABLE
-Ufe::SceneItemResultUndoableCommand::Ptr MayaUsdSceneItemOps::duplicateItemCmdNoExecute()
-{
-    return UsdUndoDuplicateCommand::create(usdSceneItem());
-}
-#endif
-
-Ufe::Duplicate MayaUsdSceneItemOps::duplicateItemCmd()
-{
-    auto duplicateCmd = UsdUndoDuplicateCommand::create(usdSceneItem());
-    duplicateCmd->execute();
-    return Ufe::Duplicate(duplicateCmd->duplicatedItem(), duplicateCmd);
-}
 
 #ifdef UFE_V4_FEATURES_AVAILABLE
 Ufe::SceneItemResultUndoableCommand::Ptr

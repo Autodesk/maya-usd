@@ -19,7 +19,6 @@ target_sources(${PROJECT_NAME}
         ProxyShapeHandler.cpp
         UsdStageMap.cpp
         UsdUIUfeObserver.cpp
-        UsdUndoDuplicateCommand.cpp
         Utils.cpp
         moduleDeps.cpp
 )
@@ -92,12 +91,6 @@ endif()
 
 if (v4_BatchOps IN_LIST UFE_PREVIEW_FEATURES)
     message(STATUS "UFE_PREVIEW has V4 BatchOps support")
-    target_sources(${PROJECT_NAME}
-    PRIVATE
-        UsdBatchOpsHandler.cpp
-        UsdUndoDuplicateSelectionCommand.cpp
-    )
-
     target_compile_definitions(${PROJECT_NAME}
     PRIVATE
         UFE_PREVIEW_BATCHOPS_SUPPORT=1
@@ -136,13 +129,6 @@ if (UFE_CAMERAHANDLER_HAS_FINDALL)
     target_compile_definitions(${PROJECT_NAME}
     PRIVATE
         UFE_CAMERAHANDLER_HAS_FINDALL=1
-    )
-endif()
-
-if (UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET)
-    target_compile_definitions(${PROJECT_NAME}
-    PRIVATE
-        UFE_BATCH_OPS_HAS_DUPLICATE_TO_TARGET=1
     )
 endif()
 
@@ -199,7 +185,6 @@ set(HEADERS
     ProxyShapeHandler.h
     UsdStageMap.h
     UsdUIUfeObserver.h
-    UsdUndoDuplicateCommand.h
     Utils.h
 )
 
@@ -235,13 +220,6 @@ endif()
 if (UFE_SCENE_SEGMENT_SUPPORT)
     list(APPEND HEADERS
         ProxyShapeSceneSegmentHandler.h
-    )
-endif()
-
-if (v4_BatchOps IN_LIST UFE_PREVIEW_FEATURES)
-    list(APPEND HEADERS
-        UsdBatchOpsHandler.h
-        UsdUndoDuplicateSelectionCommand.h
     )
 endif()
 
