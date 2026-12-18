@@ -50,11 +50,6 @@ public:
     {
     }
 
-    static std::shared_ptr<This> New(uintptr_t createdWrapper)
-    {
-        return *((std::shared_ptr<This>*)createdWrapper);
-    }
-
     virtual ~SchemaAdaptorWrapper() { }
 
     UsdMayaAttributeAdaptor default_GetAttribute(const TfToken& attrName) const
@@ -327,7 +322,6 @@ void wrapAdaptor()
     PXR_BOOST_PYTHON_NAMESPACE::scope s(c);
 
     c.def(!self)
-        .def("__init__", make_constructor(&SchemaAdaptorWrapper::New))
         .def("__repr__", _SchemaAdaptor__repr__)
         .def("GetName", &UsdMayaSchemaAdaptor::GetName)
         .def(

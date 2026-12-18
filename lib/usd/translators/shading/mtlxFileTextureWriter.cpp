@@ -384,7 +384,8 @@ void MtlxUsd_FileWriter::Write(const UsdTimeCode& usdTime)
     if (status == MS::kSuccess) {
         MString colorRuleCmd;
         colorRuleCmd.format(
-            "colorManagementFileRules -evaluate \"^1s\";", fileTextureNamePlug.asString());
+            "colorManagementFileRules -evaluate \"^1s\";",
+            UsdMayaUtil::EscapeForMel(fileTextureNamePlug.asString()));
         const MString colorSpaceByRule(MGlobal::executeCommandStringResult(colorRuleCmd));
         const MString colorSpace(colorSpacePlug.asString(&status));
         if (status == MS::kSuccess && colorSpace != colorSpaceByRule) {

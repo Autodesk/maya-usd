@@ -40,7 +40,7 @@ public:
 
     static std::shared_ptr<This> New(uintptr_t createdWrapper)
     {
-        return *((std::shared_ptr<This>*)createdWrapper);
+        return *UsdMayaPythonWrapperHandshake<std::shared_ptr<This>>::Take(createdWrapper);
     }
 
     PrimUpdaterWrapper() = default;
@@ -126,6 +126,7 @@ public:
             }
             auto     primUpdater = std::make_shared<This>(context, node, path);
             TfPyLock pyLock;
+            UsdMayaPythonWrapperHandshake<decltype(primUpdater)>::Scope handshake(&primUpdater);
             PXR_BOOST_PYTHON_NAMESPACE::object instance = pyClass((uintptr_t)&primUpdater);
             PXR_BOOST_PYTHON_NAMESPACE::incref(instance.ptr());
             initialize_wrapper(instance.ptr(), primUpdater.get());

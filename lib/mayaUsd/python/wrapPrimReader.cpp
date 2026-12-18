@@ -52,7 +52,7 @@ public:
 
     static std::shared_ptr<This> New(uintptr_t createdWrapper)
     {
-        return *((std::shared_ptr<This>*)createdWrapper);
+        return *UsdMayaPythonWrapperHandshake<std::shared_ptr<This>>::Take(createdWrapper);
     }
 
     virtual ~PrimReaderWrapper() = default;
@@ -98,8 +98,9 @@ public:
                 // Prototype was unregistered
                 return nullptr;
             }
-            auto                               sptr = std::make_shared<This>(args);
-            TfPyLock                           pyLock;
+            auto     sptr = std::make_shared<This>(args);
+            TfPyLock pyLock;
+            typename UsdMayaPythonWrapperHandshake<decltype(sptr)>::Scope handshake(&sptr);
             PXR_BOOST_PYTHON_NAMESPACE::object instance = pyClass((uintptr_t)&sptr);
             PXR_BOOST_PYTHON_NAMESPACE::incref(instance.ptr());
             initialize_wrapper(instance.ptr(), sptr.get());
@@ -192,7 +193,7 @@ public:
 
     static std::shared_ptr<This> New(uintptr_t createdWrapper)
     {
-        return *((std::shared_ptr<This>*)createdWrapper);
+        return *UsdMayaPythonWrapperHandshake<std::shared_ptr<This>>::Take(createdWrapper);
     }
 
     virtual ~ShaderReaderWrapper() { _downstreamReader = nullptr; }
@@ -304,8 +305,9 @@ public:
                 // Prototype was unregistered
                 return nullptr;
             }
-            auto                               sptr = std::make_shared<This>(args);
-            TfPyLock                           pyLock;
+            auto     sptr = std::make_shared<This>(args);
+            TfPyLock pyLock;
+            typename UsdMayaPythonWrapperHandshake<decltype(sptr)>::Scope handshake(&sptr);
             PXR_BOOST_PYTHON_NAMESPACE::object instance = pyClass((uintptr_t)&sptr);
             PXR_BOOST_PYTHON_NAMESPACE::incref(instance.ptr());
             initialize_wrapper(instance.ptr(), sptr.get());

@@ -28,6 +28,7 @@
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/tf/getenv.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/extComputation.h>
 #include <pxr/imaging/hd/meshUtil.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
@@ -50,6 +51,8 @@
 #include <maya/MProfiler.h>
 #include <maya/MSelectionMask.h>
 
+#include <algorithm>
+#include <limits>
 #include <numeric>
 #include <type_traits>
 
@@ -261,6 +264,60 @@ bool _IsUnsharedVertexLayoutRequired(const PrimvarInfoMap& primvarInfo)
     return false;
 }
 
+//! Returns the reason \p topology cannot be drawn, or an empty string. The face vertex counts and
+//! indices come from scene data and size and index the lookup tables, adjacency data and vertex
+//! buffers. Faces with fewer than 3 vertices are allowed: triangulation skips them.
+//! \p numPoints is the number of authored points, or 0 when the points are not known up front,
+//! for example when they are computed.
+std::string _GetFaceVertexDataProblem(const HdMeshTopology& topology, size_t numPoints)
+{
+    const VtIntArray& faceVertexCounts = topology.GetFaceVertexCounts();
+    const VtIntArray& faceVertexIndices = topology.GetFaceVertexIndices();
+
+    size_t numIndicesInFaces = 0;
+    for (const int count : faceVertexCounts) {
+        if (count < 0) {
+            return TfStringPrintf("negative face vertex count %d", count);
+        }
+        numIndicesInFaces += static_cast<size_t>(count);
+    }
+    if (numIndicesInFaces != faceVertexIndices.size()) {
+        return TfStringPrintf(
+            "face vertex counts add up to %zu, but there are %zu face vertex indices",
+            numIndicesInFaces,
+            faceVertexIndices.size());
+    }
+
+    for (const int index : faceVertexIndices) {
+        if (index < 0) {
+            return TfStringPrintf("negative face vertex index %d", index);
+        }
+        // The point count derived from the indices is the largest index plus one.
+        if (index == std::numeric_limits<int>::max()) {
+            return TfStringPrintf("face vertex index %d is too large", index);
+        }
+        if (numPoints > 0 && static_cast<size_t>(index) >= numPoints) {
+            return TfStringPrintf(
+                "face vertex index %d is out of range for %zu points", index, numPoints);
+        }
+    }
+    return {};
+}
+
+//! Returns \p topology, or an empty topology, with a warning, if it cannot be drawn.
+HdMeshTopology
+_ValidateFaceVertexData(const HdMeshTopology& topology, size_t numPoints, const SdfPath& meshId)
+{
+    const std::string problem = _GetFaceVertexDataProblem(topology, numPoints);
+    if (problem.empty()) {
+        return topology;
+    }
+
+    TF_WARN("Not drawing mesh <%s>, invalid topology: %s", meshId.GetText(), problem.c_str());
+    return HdMeshTopology(
+        topology.GetScheme(), topology.GetOrientation(), VtIntArray(), VtIntArray());
+}
+
 //! Helper utility function to get number of edge indices
 unsigned int _GetNumOfEdgeIndices(const HdMeshTopology& topology)
 {
@@ -268,7 +325,10 @@ unsigned int _GetNumOfEdgeIndices(const HdMeshTopology& topology)
 
     unsigned int numIndex = 0;
     for (std::size_t i = 0; i < faceVertexCounts.size(); i++) {
-        numIndex += faceVertexCounts[i];
+        // Must match _FillEdgeIndices, which skips faces with fewer than 2 vertices.
+        if (faceVertexCounts[i] >= 2) {
+            numIndex += faceVertexCounts[i];
+        }
     }
     numIndex *= 2; // each edge has two ends.
     return numIndex;
@@ -851,7 +911,8 @@ void HdVP2Mesh::Sync(
                 MProfiler::kColorC_L2,
                 _rprimId.asChar(),
                 "HdVP2Mesh::GetMeshTopology");
-            HdMeshTopology newTopology = GetMeshTopology(delegate);
+            HdMeshTopology newTopology = _ValidateFaceVertexData(
+                GetMeshTopology(delegate), GetPoints(delegate).GetArraySize(), GetId());
 
             // Test to see if the topology actually changed. If not, we don't have to do anything!
             // Don't test IsTopologyDirty anywhere below this because it is not accurate. Instead
@@ -985,7 +1046,8 @@ void HdVP2Mesh::Sync(
 
                 // Scene index is actually greater than anticipated, increase the buffer size.
                 if (size_t(sceneFaceVtxId) >= _meshSharedData->_sceneToRenderingFaceVtxIds.size()) {
-                    _meshSharedData->_sceneToRenderingFaceVtxIds.resize(sceneFaceVtxId + 1, -1);
+                    _meshSharedData->_sceneToRenderingFaceVtxIds.resize(
+                        size_t(sceneFaceVtxId) + 1, -1);
                 }
 
                 _meshSharedData->_sceneToRenderingFaceVtxIds[sceneFaceVtxId]
@@ -1018,7 +1080,8 @@ void HdVP2Mesh::Sync(
 
                 // Scene index is actually greater than anticipated, increase the buffer size.
                 if (size_t(sceneFaceVtxId) >= _meshSharedData->_sceneToRenderingFaceVtxIds.size()) {
-                    _meshSharedData->_sceneToRenderingFaceVtxIds.resize(sceneFaceVtxId + 1, -1);
+                    _meshSharedData->_sceneToRenderingFaceVtxIds.resize(
+                        size_t(sceneFaceVtxId) + 1, -1);
                 }
 
                 int renderFaceVtxId = _meshSharedData->_sceneToRenderingFaceVtxIds[sceneFaceVtxId];

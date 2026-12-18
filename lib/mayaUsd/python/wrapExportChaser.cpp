@@ -23,6 +23,8 @@
 #include <pxr/base/tf/pyPolymorphic.h>
 #include <pxr_python.h>
 
+#include <memory>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -36,10 +38,13 @@ public:
     typedef ExportChaserWrapper This;
     typedef UsdMayaExportChaser base_t;
 
-    static ExportChaserWrapper*
+    // The registry's caller owns the chaser, so the Python instance must not delete it.
+    static std::shared_ptr<ExportChaserWrapper>
     New(const UsdMayaExportChaserRegistry::FactoryContext& factoryContext, uintptr_t createdWrapper)
     {
-        return (ExportChaserWrapper*)createdWrapper;
+        return std::shared_ptr<ExportChaserWrapper>(
+            UsdMayaPythonWrapperHandshake<ExportChaserWrapper>::Take(createdWrapper),
+            [](ExportChaserWrapper*) {});
     }
 
     virtual ~ExportChaserWrapper() = default;
@@ -79,9 +84,10 @@ public:
                 // Prototype was unregistered
                 return nullptr;
             }
-            auto                               chaser = new ExportChaserWrapper();
-            TfPyLock                           pyLock;
-            PXR_BOOST_PYTHON_NAMESPACE::object instance
+            auto     chaser = new ExportChaserWrapper();
+            TfPyLock pyLock;
+            UsdMayaPythonWrapperHandshake<ExportChaserWrapper>::Scope handshake(chaser);
+            PXR_BOOST_PYTHON_NAMESPACE::object                        instance
                 = pyClass(factoryContext, (uintptr_t)chaser);
             PXR_BOOST_PYTHON_NAMESPACE::incref(instance.ptr());
             initialize_wrapper(instance.ptr(), chaser);

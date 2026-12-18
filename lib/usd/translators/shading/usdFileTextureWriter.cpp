@@ -318,7 +318,8 @@ void PxrUsdTranslators_FileTextureWriter::Write(const UsdTimeCode& usdTime)
             = TfGetEnvSetting(MAYAUSD_EXPORT_EXPANDED_COLORSPACE_ATTRIBUTE);
         MString colorRuleCmd;
         colorRuleCmd.format(
-            "colorManagementFileRules -evaluate \"^1s\";", fileTextureNamePlug.asString());
+            "colorManagementFileRules -evaluate \"^1s\";",
+            UsdMayaUtil::EscapeForMel(fileTextureNamePlug.asString()));
         const MString colorSpaceByRule(MGlobal::executeCommandStringResult(colorRuleCmd));
         const MString colorSpace(colorSpacePlug.asString(&status));
         if (status == MS::kSuccess && (verboseColorspace || colorSpace != colorSpaceByRule)) {
