@@ -683,7 +683,7 @@ std::vector<std::string> LayerEditorWidget::getSelectedLayers()
     std::vector<std::string> selectedLayerIDs;
     selectedLayerIDs.reserve(selectedLayerItems.size());
     for (const auto& item : selectedLayerItems) {
-        if (item) {
+        if (item && !item->isInvalidLayer()) {
             selectedLayerIDs.emplace_back(item->layer()->GetIdentifier());
         }
     }
