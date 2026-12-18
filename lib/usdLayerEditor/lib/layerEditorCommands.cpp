@@ -29,9 +29,12 @@
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/usd/pcp/layerStack.h>
+#include <pxr/usd/sdf/layerUtils.h>
+#include <pxr/usd/sdf/variableExpression.h>
 #include <pxr/usd/usd/flattenUtils.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdUtils/dependencies.h>
 #include <pxr/usd/usdUtils/stageCache.h>
 #include <pxr/usd/usdUtils/stitch.h>
 
@@ -847,6 +850,54 @@ void RefreshSystemLockLayerCmd::_notifySystemLockIsRefreshed()
     UsdUfe::triggerUICallback(TfToken("onRefreshSystemLock"), callbackContext, callbackData);
 }
 
+namespace {
+
+// Returns the content of `layer`, ready for the caller to stitch into `target`: `layer` itself,
+// or an in-memory copy with its relative asset and sublayer paths rewritten to resolve to the
+// same files from `target`'s folder.
+SdfLayerRefPtr withPathsRelativeTo(const SdfLayerHandle& layer, const SdfLayerHandle& target)
+{
+    const std::string targetDir = UsdUfe::FileSystem::getLayerFileDir(target);
+    const std::string layerDir = UsdUfe::FileSystem::getLayerFileDir(layer);
+    if (targetDir.empty() || layerDir.empty() || targetDir == layerDir)
+        return layer;
+
+    auto copy = SdfLayer::CreateAnonymous();
+    copy->TransferContent(layer);
+
+    UsdUtilsModifyAssetPaths(
+        copy,
+        [&](const std::string& authored) {
+            if (authored.empty() || fs::filesystem::path(authored).is_absolute()
+                || SdfVariableExpression::IsExpression(authored)) {
+                return authored;
+            }
+            // A relative path without "./" or "../" is a search path: the default resolver looks
+            // for it next to the layer first, then in its search paths. Rewrite it only when it
+            // found a file next to the layer, so it keeps pointing at that file; otherwise keep it
+            // so the target still looks it up in the search paths. Resolver identifiers (for
+            // example "asset:foo") don't anchor to a file either and are kept.
+            const std::string anchored = SdfComputeAssetPathRelativeToLayer(layer, authored);
+            if (!fs::filesystem::path(anchored).is_absolute())
+                return authored;
+
+            std::string relative
+                = UsdUfe::FileSystem::getPathRelativeToDirectory(anchored, targetDir);
+            // Without "./", USD treats the path as a search path instead of anchoring it.
+            if (fs::filesystem::path(relative).is_relative() && relative.rfind("..", 0) != 0)
+                relative.insert(0, "./");
+            return relative;
+        }
+#if PXR_VERSION >= 2408
+        ,
+        /*keepEmptyPathsInArrays*/ true
+#endif
+    );
+    return copy;
+}
+
+} // namespace
+
 bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
 {
     if (_layerIdentifiersByStrength.empty())
@@ -985,8 +1036,9 @@ bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
         std::vector<std::vector<std::string>> movedSubLayers;
         movedSubLayers.reserve(layersByStrength.size());
         for (auto& weakLayer : layersByStrength) {
-            movedSubLayers.push_back(weakLayer->GetSubLayerPaths());
-            UsdUtilsStitchLayers(strongestLayer, weakLayer);
+            const auto relocatedLayer = withPathsRelativeTo(weakLayer, strongestLayer);
+            movedSubLayers.push_back(relocatedLayer->GetSubLayerPaths());
+            UsdUtilsStitchLayers(strongestLayer, relocatedLayer);
         }
 
         // Add all collected subLayers to the strongest layer, preventing duplicates.
@@ -1020,9 +1072,14 @@ bool StitchLayersCmd::doIt(const SdfLayerHandle& /*layer*/)
         // Remove any merged weak layers from the sublayer list before setting, to prevent
         // them from being both stitched (merged) and referenced as subLayers.
         for (const auto& weakLayer : layersByStrength) {
-            const std::string weakLayerId = weakLayer->GetIdentifier();
-            const auto        it
-                = std::find(strongLayerSubLayers.begin(), strongLayerSubLayers.end(), weakLayerId);
+            // Compare resolved layers: a merged layer may be listed by a relative path.
+            const auto it = std::find_if(
+                strongLayerSubLayers.begin(),
+                strongLayerSubLayers.end(),
+                [&](const std::string& path) {
+                    return SdfLayerHandle(SdfLayer::FindRelativeToLayer(strongestLayer, path))
+                        == weakLayer;
+                });
             if (it != strongLayerSubLayers.end())
                 strongLayerSubLayers.erase(it);
         }

@@ -19,9 +19,14 @@
 
 #include <usdUfe/ufe/Utils.h>
 
+#include <pxr/base/tf/pathUtils.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/layerUtils.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/stage.h>
 
 #include <ufe/globalSelection.h>
@@ -31,6 +36,7 @@
 #include <ghc/fs_std.hpp>
 #include <gtest/gtest.h>
 
+#include <scopedTempDir.h>
 #include <testUtils.h>
 
 namespace UsdLayerEditor {
@@ -878,6 +884,86 @@ TEST(StitchLayersCmdPartialMergeTest, DoIt_SkipsWeakWithLockedParent_MergesRest)
     EXPECT_NE(root->GetSubLayerPaths().Find(layerB->GetIdentifier()), static_cast<size_t>(-1));
 
     layerA->SetPermissionToEdit(true);
+}
+
+// Merging a layer into one in another folder must keep its relative paths resolving to the same
+// files.
+//
+//   le_stitch_relative_paths_test/
+//   |-- strong.usda              <- merge target
+//   `-- sub/
+//       |-- weak.usda            <- merged into strong.usda
+//       |     /Wall.inputs:file = ./maps/wall.png
+//       |     subLayers         = [./weakSub.usda]
+//       `-- weakSub.usda
+//
+//   Stage root layer subLayers: [strong.usda, sub/weak.usda]
+class StitchLayersCmdRelativePathsTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        _stage = PXR_NS::UsdStage::CreateInMemory();
+        _strong = PXR_NS::SdfLayer::CreateNew(_dir.file("strong.usda"));
+        _weak = PXR_NS::SdfLayer::CreateNew(_subDir.file("weak.usda"));
+        _weakSubLayer = PXR_NS::SdfLayer::CreateNew(_subDir.file("weakSub.usda"));
+        _stage->GetRootLayer()->InsertSubLayerPath(_strong->GetIdentifier(), 0);
+        _stage->GetRootLayer()->InsertSubLayerPath(_weak->GetIdentifier(), 1);
+
+        auto prim = PXR_NS::SdfPrimSpec::New(_weak, "Wall", PXR_NS::SdfSpecifierDef);
+        auto attr
+            = PXR_NS::SdfAttributeSpec::New(prim, "inputs:file", PXR_NS::SdfValueTypeNames->Asset);
+        attr->SetDefaultValue(PXR_NS::VtValue(PXR_NS::SdfAssetPath("./maps/wall.png")));
+        _weak->InsertSubLayerPath("./weakSub.usda", 0);
+    }
+
+    std::vector<std::string> identifiers() const
+    {
+        return { _strong->GetIdentifier(), _weak->GetIdentifier() };
+    }
+
+    // Declared before the layers so they release their files before the directories are removed.
+    ScopedTempDir          _dir { "le_stitch_relative_paths_test" };
+    ScopedTempDir          _subDir { "le_stitch_relative_paths_test/sub" };
+    PXR_NS::UsdStageRefPtr _stage;
+    PXR_NS::SdfLayerRefPtr _strong;
+    PXR_NS::SdfLayerRefPtr _weak;
+    PXR_NS::SdfLayerRefPtr _weakSubLayer;
+};
+
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_AssetPathsStillResolveToSameFiles)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(_stage, identifiers());
+    cmd->execute();
+
+    auto attr = _strong->GetAttributeAtPath(PXR_NS::SdfPath("/Wall.inputs:file"));
+    ASSERT_TRUE(attr);
+    const auto authored = attr->GetDefaultValue().Get<PXR_NS::SdfAssetPath>().GetAssetPath();
+    EXPECT_EQ(
+        PXR_NS::TfNormPath(PXR_NS::SdfComputeAssetPathRelativeToLayer(_strong, authored)),
+        PXR_NS::TfNormPath(_subDir.file("maps/wall.png")));
+}
+
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MovedSubLayersStillResolveToSameLayers)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(_stage, identifiers());
+    cmd->execute();
+
+    std::vector<PXR_NS::SdfLayerHandle> subLayers;
+    for (const auto& path : _strong->GetSubLayerPaths())
+        subLayers.push_back(PXR_NS::SdfLayer::FindRelativeToLayer(_strong, path));
+    EXPECT_EQ(subLayers, std::vector<PXR_NS::SdfLayerHandle> { _weakSubLayer });
+}
+
+TEST_F(StitchLayersCmdRelativePathsTest, DoIt_MergedSubLayerIsNotKeptAsSubLayer)
+{
+    auto cmd = std::make_shared<StitchLayersCmd>(
+        _stage,
+        std::vector<std::string> {
+            _strong->GetIdentifier(), _weak->GetIdentifier(), _weakSubLayer->GetIdentifier() });
+    cmd->execute();
+
+    EXPECT_TRUE(_strong->GetSubLayerPaths().empty());
 }
 
 // RefreshSystemLockLayerCmd (needs a real read-only file on disk)
