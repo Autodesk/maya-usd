@@ -43,14 +43,11 @@ target_sources(${TARGET_NAME}
 )
 
 if(USD_VERSION VERSION_GREATER_EQUAL "0.26.05")
-    target_sources(${TARGET_NAME}
-        PRIVATE
-            gaussianSplatData.cpp
-    )
     # Creating and reading the splats of a shape needs MFnGaussianSplats.
     if(MAYA_HAS_GAUSSIAN_SPLATS_API)
         target_sources(${TARGET_NAME}
             PRIVATE
+                gaussianSplatData.cpp
                 gaussianSplatReader.cpp
                 gaussianSplatWriter.cpp
         )

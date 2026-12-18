@@ -38,6 +38,14 @@ _OPACITIES = [0.5, 0.25, 1.0, 0.75]
 _SAMPLES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'testSamples', '3dgs')
 
+def _elements(values):
+    """
+    Returns the elements of a Vt array or a Gf vector as a list, read by index. Iterating them
+    makes the USD Python bindings create a static object which is destroyed after Python is
+    finalized, and that crashes Maya on exit with a debug Python.
+    """
+    return [values[i] for i in range(len(values))]
+
 def _hasGaussianSplatShape():
     try:
         return (hasattr(om, 'MFnGaussianSplats')
@@ -102,16 +110,21 @@ class testUsdExportGaussianSplat(unittest.TestCase):
         return splat
 
     def _assertArraysClose(self, actual, expected, places=5):
+        actual = _elements(actual)
+        expected = _elements(expected)
         self.assertEqual(len(actual), len(expected))
-        for i, (a, e) in enumerate(zip(actual, expected)):
+        for i in range(len(expected)):
+            a, e = actual[i], expected[i]
             if isinstance(e, (Gf.Quatf, Gf.Quath)):
-                a = (a.GetReal(),) + tuple(a.GetImaginary())
-                e = (e.GetReal(),) + tuple(e.GetImaginary())
+                a = [a.GetReal()] + _elements(a.GetImaginary())
+                e = [e.GetReal()] + _elements(e.GetImaginary())
             if isinstance(e, float):
                 self.assertAlmostEqual(a, e, places=places, msg='element %d' % i)
             else:
-                for x, y in zip(a, e):
-                    self.assertAlmostEqual(x, y, places=places, msg='element %d' % i)
+                a, e = _elements(a), _elements(e)
+                self.assertEqual(len(a), len(e))
+                for k in range(len(e)):
+                    self.assertAlmostEqual(a[k], e[k], places=places, msg='element %d' % i)
 
     def _assertSameSplats(self, exported, source):
         """The exported prim holds the same splats as the source prim, in the same order."""
@@ -223,13 +236,13 @@ class testUsdExportGaussianSplat(unittest.TestCase):
         source = self._openSplat(os.path.join(_SAMPLES_DIR, 'usd', 'tennisball_degree3_10.usda'))
 
         self.assertEqual(exported.GetRadianceSphericalHarmonicsDegreeAttr().Get(), 3)
-        self._assertArraysClose(sorted(exported.GetOpacitiesAttr().Get()),
-            sorted(source.GetOpacitiesAttr().Get()), places=4)
-        positions = exported.GetPositionsAttr().Get()
+        self._assertArraysClose(sorted(_elements(exported.GetOpacitiesAttr().Get())),
+            sorted(_elements(source.GetOpacitiesAttr().Get())), places=4)
+        positions = _elements(exported.GetPositionsAttr().Get())
         self.assertEqual(len(positions), len(source.GetPositionsAttr().Get()))
         center = sum(positions, Gf.Vec3f(0.0)) / len(positions)
-        for c in center:
-            self.assertAlmostEqual(c, 0.0, places=4)
+        for k in range(3):
+            self.assertAlmostEqual(center[k], 0.0, places=4)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

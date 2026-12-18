@@ -33,11 +33,20 @@
 #include <pxr/usd/usdVol/particleField3DGaussianSplat.h>
 
 #include <maya/MDagPath.h>
+#include <maya/MFloatArray.h>
+#include <maya/MFloatPoint.h>
+#include <maya/MFloatPointArray.h>
+#include <maya/MFloatVector.h>
+#include <maya/MFloatVectorArray.h>
 #include <maya/MFnDagNode.h>
 #include <maya/MFnDependencyNode.h>
+#include <maya/MFnGaussianSplats.h>
+#include <maya/MUintArray.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <iterator>
 #include <utility>
 
 // The TF diagnostic macros expect the pxr namespace.
@@ -168,6 +177,387 @@ void authorAttrEdits(
     }
 }
 
+// What the comparisons of the channels share. The original values are the ones the reader
+// loaded from the prim, which the splats of an unedited shape equal: the values Maya does not
+// accept were replaced when the shape was created, so they are replaced here too. A slot is the
+// position of a splat in the arrays of MFnGaussianSplats, and pointIndices gives its particle.
+struct SplatDiff
+{
+    SplatDiff(const UsdVolParticleField3DGaussianSplat& s, const MFnGaussianSplats& f)
+        : splat(s)
+        , fn(f)
+    {
+    }
+
+    const UsdVolParticleField3DGaussianSplat& splat;
+    const MFnGaussianSplats&                  fn;
+    // Number of particles of the prim.
+    unsigned int numPoints = 0;
+    // Number of splats of the shape.
+    unsigned int count = 0;
+    // The point index of each slot, in increasing order.
+    MUintArray pointIndices;
+    // The particles whose position was replaced, so made transparent.
+    std::vector<unsigned int> hiddenSplats;
+    // Needed by the read functions, not used.
+    std::vector<bool> fixedSplats;
+    // The slots with an edit, and the ones with an edited color.
+    std::vector<bool> editedSlots;
+    std::vector<bool> colorSlots;
+};
+
+// Moves forward an iterator of the original values, which is at the element *at, to the element
+// target. The point indices increase, so the iterators only move forward.
+template <typename ITERATOR> void advanceTo(ITERATOR& it, size_t* at, size_t target)
+{
+    std::advance(it, std::ptrdiff_t(target) - std::ptrdiff_t(*at));
+    *at = target;
+}
+
+// Maya may normalize the quaternions, and q and -q are the same rotation.
+bool sameRotation(const float a[4], const float b[4])
+{
+    const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+    const float lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
+    const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    return std::fabs(dot) >= (1.0f - 1e-6f) * la * lb;
+}
+
+bool samePoint(const MFloatPoint& a, const MFloatPoint& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+bool sameVector(const MFloatVector& a, const MFloatVector& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+bool sameOpacity(const float& a, const float& b) { return a == b; }
+
+// Maya stores the base color as a color, so it comes back with a rounding error.
+bool sameBaseColor(const GfVec3f& a, const GfVec3f& b)
+{
+    for (size_t c = 0; c < 3; ++c) {
+        const float scale = std::max(1.0f, std::max(std::fabs(a[c]), std::fabs(b[c])));
+        if (std::fabs(a[c] - b[c]) > 1e-5f * scale) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Compares the next n values of a and b, and advances both by n.
+bool sameCoefficients(MFloatArray::ConstIterator& a, MFloatArray::ConstIterator& b, unsigned int n)
+{
+    bool same = true;
+    for (unsigned int k = 0; k < n; ++k) {
+        if (*a != *b) {
+            same = false;
+        }
+        ++a;
+        ++b;
+    }
+    return same;
+}
+
+// Marks the slots whose value, one per splat, differs from the one of its particle. Returns true
+// if any does.
+template <typename ARRAY, typename ELEM>
+bool diffChannel(
+    const ARRAY&      original,
+    const ARRAY&      current,
+    const MUintArray& pointIndices,
+    bool (*same)(const ELEM&, const ELEM&),
+    std::vector<bool>* editedSlots)
+{
+    bool                          edited = false;
+    typename ARRAY::ConstIterator orig = original.cbegin();
+    typename ARRAY::ConstIterator cur = current.cbegin();
+    size_t                        at = 0;
+    unsigned int                  slot = 0;
+    for (MUintArray::ConstIterator index = pointIndices.cbegin(); index != pointIndices.cend();
+         ++index, ++cur, ++slot) {
+        advanceTo(orig, &at, *index);
+        if (!same(*cur, *orig)) {
+            (*editedSlots)[slot] = true;
+            edited = true;
+        }
+    }
+    return edited;
+}
+
+// Reads the positions of the prim, which give the particle count, and compares them.
+bool diffPositions(SplatDiff* diff, bool* edited, std::string* reason)
+{
+    MFloatPointArray original;
+    if (!readSplatPositions(diff->splat, &original, &diff->fixedSplats, &diff->hiddenSplats)) {
+        *reason = "the particles of the prim could not be read";
+        return false;
+    }
+    diff->numPoints = original.length();
+    if (diff->count == 0) {
+        return true;
+    }
+    if (diff->pointIndices[diff->count - 1] >= diff->numPoints) {
+        *reason = "the splats of the shape don't match the particles of the prim";
+        return false;
+    }
+    MFloatPointArray current;
+    if (!getShapePositions(diff->fn, diff->count, &current, reason)) {
+        return false;
+    }
+    *edited = diffChannel(original, current, diff->pointIndices, samePoint, &diff->editedSlots);
+    return true;
+}
+
+bool diffOrientations(SplatDiff* diff, bool* edited, std::string* reason)
+{
+    MFloatArray original;
+    readSplatOrientations(diff->splat, diff->numPoints, &original, &diff->fixedSplats);
+    MFloatArray current;
+    if (!getShapeOrientations(diff->fn, diff->count, &current, reason)) {
+        return false;
+    }
+    MFloatArray::ConstIterator orig = original.cbegin();
+    MFloatArray::ConstIterator cur = current.cbegin();
+    size_t                     at = 0;
+    unsigned int               slot = 0;
+    for (MUintArray::ConstIterator index = diff->pointIndices.cbegin();
+         index != diff->pointIndices.cend();
+         ++index, ++slot) {
+        advanceTo(orig, &at, 4 * size_t(*index));
+        float originalRotation[4];
+        float currentRotation[4];
+        takeQuaternion(orig, originalRotation);
+        at += 4;
+        takeQuaternion(cur, currentRotation);
+        if (!sameRotation(currentRotation, originalRotation)) {
+            diff->editedSlots[slot] = true;
+            *edited = true;
+        }
+    }
+    return true;
+}
+
+bool diffScales(SplatDiff* diff, bool* edited, std::string* reason)
+{
+    MFloatVectorArray original;
+    readSplatScales(diff->splat, diff->numPoints, &original, &diff->fixedSplats);
+    MFloatVectorArray current;
+    if (!getShapeScales(diff->fn, diff->count, &current, reason)) {
+        return false;
+    }
+    *edited = diffChannel(original, current, diff->pointIndices, sameVector, &diff->editedSlots);
+    return true;
+}
+
+bool diffOpacities(SplatDiff* diff, bool* edited, std::string* reason)
+{
+    MFloatArray original;
+    readSplatOpacities(
+        diff->splat, diff->numPoints, diff->hiddenSplats, &original, &diff->fixedSplats);
+    MFloatArray current;
+    if (!getShapeOpacities(diff->fn, diff->count, &current, reason)) {
+        return false;
+    }
+    *edited = diffChannel(original, current, diff->pointIndices, sameOpacity, &diff->editedSlots);
+    return true;
+}
+
+// Compares the colors, and gives the degree of the spherical harmonics, which must be the same
+// in the shape and the prim.
+bool diffColors(SplatDiff* diff, int* shDegree, bool* edited, std::string* reason)
+{
+    MFloatArray  original;
+    UsdAttribute radianceAttr;
+    *shDegree = readSplatHarmonics(
+        diff->splat, diff->numPoints, &original, &radianceAttr, &diff->fixedSplats);
+    int         currentDegree = 0;
+    MFloatArray harmonics;
+    MFloatArray baseColor;
+    if (!getShapeHarmonics(diff->fn, diff->count, &currentDegree, &harmonics, &baseColor, reason)) {
+        return false;
+    }
+    if (currentDegree != *shDegree) {
+        *reason = "the spherical harmonics degree of the shape is not the one of the prim";
+        return false;
+    }
+
+    const unsigned int perSplat
+        = 3 * static_cast<unsigned int>(utils::splatShCoeffCount(*shDegree));
+    MFloatArray::ConstIterator orig = original.cbegin();
+    MFloatArray::ConstIterator h = harmonics.cbegin();
+    MFloatArray::ConstIterator b = baseColor.cbegin();
+    size_t                     at = 0;
+    unsigned int               slot = 0;
+    for (MUintArray::ConstIterator index = diff->pointIndices.cbegin();
+         index != diff->pointIndices.cend();
+         ++index, ++slot) {
+        advanceTo(orig, &at, perSplat * size_t(*index));
+        const GfVec3f originalBase = takeVec3(orig);
+        const GfVec3f currentBase = takeVec3(b);
+        // The base color of the harmonics is clamped, the one of baseColor is not.
+        std::advance(h, 3);
+        const bool sameRest = sameCoefficients(h, orig, perSplat - 3);
+        at += perSplat;
+        if (!sameRest || !sameBaseColor(currentBase, originalBase)) {
+            diff->colorSlots[slot] = true;
+            diff->editedSlots[slot] = true;
+            *edited = true;
+        }
+    }
+    return true;
+}
+
+// Lists the particles which have no splat: the gaps between the point indices, and the ones after
+// the last: a shape created by the reader has all the particles, and deleting splats does not
+// renumber the others.
+void findDeletedSplats(
+    const MUintArray& pointIndices,
+    unsigned int      numPoints,
+    std::vector<int>* deleted)
+{
+    unsigned int next = 0;
+    for (MUintArray::ConstIterator index = pointIndices.cbegin(); index != pointIndices.cend();
+         ++index) {
+        for (; next < *index; ++next) {
+            deleted->push_back(int(next));
+        }
+        next = *index + 1;
+    }
+    for (; next < numPoints; ++next) {
+        deleted->push_back(int(next));
+    }
+}
+
+void collectIndices(const SplatDiff& diff, std::vector<int>* indices)
+{
+    unsigned int slot = 0;
+    for (MUintArray::ConstIterator index = diff.pointIndices.cbegin();
+         index != diff.pointIndices.cend();
+         ++index, ++slot) {
+        if (diff.editedSlots[slot]) {
+            indices->push_back(int(*index));
+        }
+    }
+}
+
+bool collectPositions(const SplatDiff& diff, std::vector<GfVec3f>* out, std::string* reason)
+{
+    MFloatPointArray current;
+    if (!getShapePositions(diff.fn, diff.count, &current, reason)) {
+        return false;
+    }
+    unsigned int slot = 0;
+    for (MFloatPointArray::ConstIterator p = current.cbegin(); p != current.cend(); ++p, ++slot) {
+        if (diff.editedSlots[slot]) {
+            const MFloatPoint& point = *p;
+            out->emplace_back(point.x, point.y, point.z);
+        }
+    }
+    return true;
+}
+
+bool collectOrientations(const SplatDiff& diff, std::vector<GfQuatf>* out, std::string* reason)
+{
+    MFloatArray current;
+    if (!getShapeOrientations(diff.fn, diff.count, &current, reason)) {
+        return false;
+    }
+    MFloatArray::ConstIterator q = current.cbegin();
+    for (unsigned int slot = 0; slot < diff.count; ++slot) {
+        float rotation[4];
+        takeQuaternion(q, rotation);
+        if (diff.editedSlots[slot]) {
+            out->push_back(toUsdQuaternion(rotation));
+        }
+    }
+    return true;
+}
+
+bool collectScales(const SplatDiff& diff, std::vector<GfVec3f>* out, std::string* reason)
+{
+    MFloatVectorArray current;
+    if (!getShapeScales(diff.fn, diff.count, &current, reason)) {
+        return false;
+    }
+    unsigned int slot = 0;
+    for (MFloatVectorArray::ConstIterator s = current.cbegin(); s != current.cend(); ++s, ++slot) {
+        if (diff.editedSlots[slot]) {
+            const MFloatVector& scale = *s;
+            out->emplace_back(scale.x, scale.y, scale.z);
+        }
+    }
+    return true;
+}
+
+bool collectOpacities(const SplatDiff& diff, std::vector<float>* out, std::string* reason)
+{
+    MFloatArray current;
+    if (!getShapeOpacities(diff.fn, diff.count, &current, reason)) {
+        return false;
+    }
+    unsigned int slot = 0;
+    for (MFloatArray::ConstIterator o = current.cbegin(); o != current.cend(); ++o, ++slot) {
+        if (diff.editedSlots[slot]) {
+            out->push_back(*o);
+        }
+    }
+    return true;
+}
+
+bool collectColors(
+    const SplatDiff&      diff,
+    int                   shDegree,
+    std::vector<GfVec3f>* out,
+    std::string*          reason)
+{
+    int         currentDegree = 0;
+    MFloatArray harmonics;
+    MFloatArray baseColor;
+    if (!getShapeHarmonics(diff.fn, diff.count, &currentDegree, &harmonics, &baseColor, reason)) {
+        return false;
+    }
+    MFloatArray       original;
+    UsdAttribute      radianceAttr;
+    std::vector<bool> fixedSplats(diff.numPoints, false);
+    readSplatHarmonics(diff.splat, diff.numPoints, &original, &radianceAttr, &fixedSplats);
+
+    const unsigned int coeffCount = static_cast<unsigned int>(utils::splatShCoeffCount(shDegree));
+    const unsigned int perSplat = 3 * coeffCount;
+    MFloatArray::ConstIterator orig = original.cbegin();
+    MFloatArray::ConstIterator h = harmonics.cbegin();
+    MFloatArray::ConstIterator b = baseColor.cbegin();
+    size_t                     at = 0;
+    unsigned int               slot = 0;
+    for (MUintArray::ConstIterator index = diff.pointIndices.cbegin();
+         index != diff.pointIndices.cend();
+         ++index, ++slot) {
+        if (!diff.editedSlots[slot]) {
+            std::advance(h, perSplat);
+            std::advance(b, 3);
+            continue;
+        }
+        const std::vector<GfVec3f>::iterator splat
+            = out->insert(out->end(), coeffCount, GfVec3f(0.0f));
+        if (diff.colorSlots[slot]) {
+            takeSplatCoefficients(h, coeffCount, splat);
+            // The base color of the harmonics is clamped, the one of baseColor is not.
+            *splat = takeVec3(b);
+        } else {
+            // The color of a splat that was not edited is the one of the prim, not the one read
+            // back from Maya with its rounding error.
+            std::advance(h, perSplat);
+            std::advance(b, 3);
+            advanceTo(orig, &at, perSplat * size_t(*index));
+            takeSplatCoefficients(orig, coeffCount, splat);
+            at += perSplat;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 MObject findGaussianSplatShape(const MObject& node)
@@ -197,136 +587,72 @@ bool readGaussianSplatShapeEdits(
 {
     *edits = GaussianSplatShapeEdits();
 
-    // What the reader loaded from the prim, which the splats of an unedited shape equal. The
-    // values Maya does not accept were replaced when the shape was created, so they are here too.
     const UsdVolParticleField3DGaussianSplat splat(prim);
-    utils::SplatCloud                        original;
-    UsdAttribute                             radianceAttr;
-    if (!splat || !readSplatCloudFromPrim(splat, &original, &radianceAttr)) {
+    if (!splat) {
         *reason = "the particles of the prim could not be read";
         return false;
     }
-    fixSplatCloudForMaya(&original);
-    edits->numPoints = original.count();
-    edits->coefficientsPerParticle = size_t(original.shCoeffCount());
-
     MDagPath shapePath;
     if (MDagPath::getAPathTo(shape, shapePath) != MS::kSuccess) {
         *reason = "the splat shape is not in the DAG";
         return false;
     }
-    utils::SplatCloud         current;
-    std::vector<unsigned int> pointIndices;
-    std::string               error;
-    if (!getSplatCloudFromShape(shapePath, &current, &pointIndices, &error)) {
-        *reason = error;
-        return false;
-    }
-    if (!pointIndices.empty() && pointIndices.back() >= edits->numPoints) {
-        *reason = "the splats of the shape don't match the particles of the prim";
-        return false;
-    }
-    if (!pointIndices.empty() && current._shDegree != original._shDegree) {
-        *reason = "the spherical harmonics degree of the shape is not the one of the prim";
+    MStatus                 status;
+    const MFnGaussianSplats fn(shapePath, &status);
+    if (status != MS::kSuccess) {
+        *reason = "not a Gaussian splat shape";
         return false;
     }
 
-    // Maya may normalize the quaternions, and q and -q are the same rotation.
-    const auto sameRotation = [](const float* a, const float* b) {
-        const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
-        const float lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
-        const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-        return std::fabs(dot) >= (1.0f - 1e-6f) * la * lb;
-    };
-    const auto same3 = [](const float* a, const float* b) {
-        return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-    };
-    // Maya stores the base color as a color, so it comes back with a rounding error.
-    const auto sameBase = [](const float* a, const float* b) {
-        for (int c = 0; c < 3; ++c) {
-            const float scale = std::max(1.0f, std::max(std::fabs(a[c]), std::fabs(b[c])));
-            if (std::fabs(a[c] - b[c]) > 1e-5f * scale) {
-                return false;
-            }
-        }
+    SplatDiff diff(splat, fn);
+    diff.count = fn.numPoints(&status);
+    if (status != MS::kSuccess) {
+        *reason = "could not count the Gaussian splats";
+        return false;
+    }
+    if (diff.count > 0
+        && (fn.getPointIndices(diff.pointIndices) != MS::kSuccess
+            || diff.pointIndices.length() != diff.count)) {
+        *reason = "could not read the Gaussian splat point indices";
+        return false;
+    }
+    diff.editedSlots.assign(diff.count, false);
+    diff.colorSlots.assign(diff.count, false);
+
+    // Pass 1: find the edited splats, one channel at a time. The positions come first, as they
+    // give the particle count.
+    bool positionsEdited = false;
+    if (!diffPositions(&diff, &positionsEdited, reason)) {
+        return false;
+    }
+    edits->numPoints = diff.numPoints;
+    findDeletedSplats(diff.pointIndices, diff.numPoints, &edits->deleted);
+    if (diff.count == 0) {
         return true;
-    };
-
-    const size_t perSplat = 3 * size_t(original.shCoeffCount());
-    struct Edited
-    {
-        size_t slot, index;
-        bool   position, orientation, scale, opacity, color;
-    };
-    std::vector<Edited> edited;
-    size_t              nextDeleted = 0;
-    for (size_t slot = 0; slot < pointIndices.size(); ++slot) {
-        const size_t index = pointIndices[slot];
-        for (; nextDeleted < index; ++nextDeleted) {
-            edits->deleted.push_back(int(nextDeleted));
-        }
-        nextDeleted = index + 1;
-
-        const float* currentColor = &current._shCoeffs[perSplat * slot];
-        const float* originalColor = &original._shCoeffs[perSplat * index];
-        const Edited e = {
-            slot,
-            index,
-            !same3(&current._positions[3 * slot], &original._positions[3 * index]),
-            !sameRotation(&current._rotations[4 * slot], &original._rotations[4 * index]),
-            !same3(&current._scales[3 * slot], &original._scales[3 * index]),
-            current._opacities[slot] != original._opacities[index],
-            !sameBase(currentColor, originalColor)
-                || !std::equal(currentColor + 3, currentColor + perSplat, originalColor + 3),
-        };
-        if (e.position || e.orientation || e.scale || e.opacity || e.color) {
-            edited.push_back(e);
-            edits->indices.push_back(int(index));
-        }
-    }
-    // The splats after the last one listed are deleted: a shape created by the reader has all the
-    // particles, and deleting splats does not renumber the others.
-    for (; nextDeleted < edits->numPoints; ++nextDeleted) {
-        edits->deleted.push_back(int(nextDeleted));
     }
 
-    // A channel is written for all the edited splats if any of them changed it, as the edits of
-    // a channel have one value per index.
-    const auto any = [&edited](bool Edited::* member) {
-        return std::any_of(
-            edited.begin(), edited.end(), [member](const Edited& e) { return e.*member; });
-    };
-    const bool positionsEdited = any(&Edited::position);
-    const bool orientationsEdited = any(&Edited::orientation);
-    const bool scalesEdited = any(&Edited::scale);
-    const bool opacitiesEdited = any(&Edited::opacity);
-    const bool colorsEdited = any(&Edited::color);
-    for (const Edited& e : edited) {
-        if (positionsEdited) {
-            const float* p = &current._positions[3 * e.slot];
-            edits->positions.emplace_back(p[0], p[1], p[2]);
-        }
-        if (orientationsEdited) {
-            // SplatCloud stores the rotations as (w, x, y, z).
-            const float* q = &current._rotations[4 * e.slot];
-            edits->orientations.emplace_back(q[0], q[1], q[2], q[3]);
-        }
-        if (scalesEdited) {
-            const float* s = &current._scales[3 * e.slot];
-            edits->scales.emplace_back(s[0], s[1], s[2]);
-        }
-        if (opacitiesEdited) {
-            edits->opacities.push_back(current._opacities[e.slot]);
-        }
-        if (colorsEdited) {
-            // The color of a splat that was not edited is the one of the prim, not the one read
-            // back from Maya with its rounding error.
-            const float* c = e.color ? &current._shCoeffs[perSplat * e.slot]
-                                     : &original._shCoeffs[perSplat * e.index];
-            for (size_t k = 0; k < perSplat; k += 3) {
-                edits->coefficients.emplace_back(c[k], c[k + 1], c[k + 2]);
-            }
-        }
+    bool orientationsEdited = false;
+    bool scalesEdited = false;
+    bool opacitiesEdited = false;
+    bool colorsEdited = false;
+    int  shDegree = 0;
+    if (!diffOrientations(&diff, &orientationsEdited, reason)
+        || !diffScales(&diff, &scalesEdited, reason)
+        || !diffOpacities(&diff, &opacitiesEdited, reason)
+        || !diffColors(&diff, &shDegree, &colorsEdited, reason)) {
+        return false;
+    }
+    edits->coefficientsPerParticle = size_t(utils::splatShCoeffCount(shDegree));
+
+    // Pass 2: collect the values of the edited splats. A channel is written for all the edited
+    // splats if any of them changed it, as the edits of a channel have one value per index.
+    collectIndices(diff, &edits->indices);
+    if ((positionsEdited && !collectPositions(diff, &edits->positions, reason))
+        || (orientationsEdited && !collectOrientations(diff, &edits->orientations, reason))
+        || (scalesEdited && !collectScales(diff, &edits->scales, reason))
+        || (opacitiesEdited && !collectOpacities(diff, &edits->opacities, reason))
+        || (colorsEdited && !collectColors(diff, shDegree, &edits->coefficients, reason))) {
+        return false;
     }
     return true;
 }

@@ -15,28 +15,21 @@
 //
 #include "gaussianSplatData.h"
 
-#include <pxr/base/gf/quatf.h>
+#include <mayaUsd/fileio/utils/gaussianSplatPly.h>
+
 #include <pxr/base/gf/quath.h>
-#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/vt/array.h>
-#include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/usd/timeCode.h>
 
-#include <maya/MDagPath.h>
-#ifdef MAYA_HAS_GAUSSIAN_SPLATS_API
-#include <maya/MFloatArray.h>
-#include <maya/MFloatPointArray.h>
-#include <maya/MFloatVectorArray.h>
-#include <maya/MFnGaussianSplats.h>
-#include <maya/MUintArray.h>
-#endif
+#include <maya/MFloatPoint.h>
+#include <maya/MFloatVector.h>
 
 #include <algorithm>
 #include <cmath>
-#include <string>
-#include <vector>
+#include <iterator>
+#include <limits>
 
 // The TF diagnostic macros expect the pxr namespace.
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -48,7 +41,7 @@ namespace {
 // Reads per-particle data the way the UsdVol schema specifies: an array longer than expected is
 // truncated, and a missing or shorter one is ignored, in which case the caller uses the default.
 template <typename T>
-bool fitToParticleCount(const PXR_NS::UsdAttribute& attr, size_t expectedSize, T* array)
+bool fitToParticleCount(const UsdAttribute& attr, size_t expectedSize, T* array)
 {
     if (array->empty()) {
         return false;
@@ -65,35 +58,16 @@ bool fitToParticleCount(const PXR_NS::UsdAttribute& attr, size_t expectedSize, T
     return true;
 }
 
-// Reads an attribute into a fresh array. The result is empty if the attribute is invalid, has no
-// value, or its value cannot be converted to the array type.
-template <typename T> T readArray(const PXR_NS::UsdAttribute& attr, const PXR_NS::UsdTimeCode& time)
+// Reads an attribute into a fresh array, at the default time. The result is empty if the
+// attribute is invalid, has no value, or its value cannot be converted to the array type. Values
+// are read as VtValue and cast, so the half arrays are converted to float.
+template <typename T> T readArray(const UsdAttribute& attr)
 {
-    PXR_NS::VtValue value;
-    if (!attr || !attr.Get(&value, time)) {
+    VtValue value;
+    if (!attr || !attr.Get(&value, UsdTimeCode::Default())) {
         return T();
     }
-    return PXR_NS::VtValue::Cast<T>(value).template GetWithDefault<T>();
-}
-
-void fill(const PXR_NS::VtVec3fArray& array, std::vector<float>* out)
-{
-    static_assert(
-        sizeof(PXR_NS::GfVec3f) == 3 * sizeof(float), "PXR_NS::GfVec3f must be tightly packed");
-    const float* data = array.empty() ? nullptr : array.cdata()->data();
-    out->assign(data, data + 3 * array.size());
-}
-
-// GfQuat stores (imaginary, real); SplatCloud stores (w, x, y, z).
-void fill(const PXR_NS::VtQuatfArray& array, std::vector<float>* out)
-{
-    out->clear();
-    out->reserve(4 * array.size());
-    for (const PXR_NS::GfQuatf& q : array) {
-        const PXR_NS::GfVec3f& im = q.GetImaginary();
-        out->push_back(q.GetReal());
-        out->insert(out->end(), im.data(), im.data() + 3);
-    }
+    return VtValue::Cast<T>(value).template GetWithDefault<T>();
 }
 
 // The smallest scale given to a splat which has none, as Maya needs scales above 0.
@@ -102,146 +76,270 @@ constexpr float kMinScale = 1e-6f;
 // MFnGaussianSplats::create() rejects a quaternion shorter than this.
 constexpr double kMinQuaternionLength2 = 1e-24;
 
-#ifdef MAYA_HAS_GAUSSIAN_SPLATS_API
-
-// Converts the coefficients of a splat from the SplatCloud layout, where each coefficient has its
-// red, green and blue, to the one of MFnGaussianSplats: the base color (red, green, blue), then
-// the other coefficients channel major: all the red, then all the green, then all the blue.
-void toMayaCoefficients(const float* cloud, unsigned int coeffCount, float* maya)
+// A position that is not finite becomes the origin. The caller makes the splat transparent.
+bool fixPosition(GfVec3f* p)
 {
-    for (unsigned int c = 0; c < 3; ++c) {
-        maya[c] = cloud[c];
-        for (unsigned int k = 1; k < coeffCount; ++k) {
-            maya[3 + c * (coeffCount - 1) + (k - 1)] = cloud[3 * k + c];
+    if (std::isfinite((*p)[0]) && std::isfinite((*p)[1]) && std::isfinite((*p)[2])) {
+        return false;
+    }
+    *p = GfVec3f(0.0f);
+    return true;
+}
+
+// A rotation, (x, y, z, w), that is not finite or has no length becomes the identity.
+bool fixQuaternion(float q[4])
+{
+    const double length2
+        = double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2] + double(q[3]) * q[3];
+    if (std::isfinite(length2) && length2 > kMinQuaternionLength2) {
+        return false;
+    }
+    q[0] = q[1] = q[2] = 0.0f;
+    q[3] = 1.0f;
+    return true;
+}
+
+// A scale that is not finite becomes 1, a negative one its absolute value, and a zero one a tiny
+// positive value.
+bool fixScale(float* s)
+{
+    if (!std::isfinite(*s)) {
+        *s = 1.0f;
+        return true;
+    }
+    if (!(*s > 0.0f)) {
+        *s = std::max(std::fabs(*s), kMinScale);
+        return true;
+    }
+    return false;
+}
+
+// An opacity that is not finite becomes 1, and one outside [0, 1] is clamped.
+bool fixOpacity(float* o)
+{
+    if (!std::isfinite(*o)) {
+        *o = 1.0f;
+        return true;
+    }
+    if (*o < 0.0f || *o > 1.0f) {
+        *o = std::min(std::max(*o, 0.0f), 1.0f);
+        return true;
+    }
+    return false;
+}
+
+// A spherical harmonics coefficient that is not finite becomes 0.
+bool fixCoefficient(float* c)
+{
+    if (std::isfinite(*c)) {
+        return false;
+    }
+    *c = 0.0f;
+    return true;
+}
+
+// Writes the quaternions as (x, y, z, w). GfQuatf and GfQuath store (imaginary, real), which is
+// the same order. The half ones are converted one by one, as VtValue has no half to float cast
+// for quaternions.
+template <typename QUAT_ARRAY>
+void toMayaOrientations(
+    const QUAT_ARRAY&  quaternions,
+    MFloatArray*       out,
+    std::vector<bool>* fixedSplats)
+{
+    out->setLength(4 * static_cast<unsigned int>(quaternions.size()));
+    MFloatArray::Iterator o = out->begin();
+    size_t                i = 0;
+    for (typename QUAT_ARRAY::const_iterator q = quaternions.cbegin(); q != quaternions.cend();
+         ++q, ++i) {
+        float v[4] = { float(q->GetImaginary()[0]),
+                       float(q->GetImaginary()[1]),
+                       float(q->GetImaginary()[2]),
+                       float(q->GetReal()) };
+        if (fixQuaternion(v)) {
+            (*fixedSplats)[i] = true;
         }
+        o = std::copy(std::begin(v), std::end(v), o);
     }
 }
 
-// The reverse of toMayaCoefficients.
-void fromMayaCoefficients(const float* maya, unsigned int coeffCount, float* cloud)
+// Writes one coefficient value and advances \p out. Returns true if the value was replaced.
+bool putCoefficient(float value, MFloatArray::Iterator& out)
 {
-    for (unsigned int c = 0; c < 3; ++c) {
-        cloud[c] = maya[c];
-        for (unsigned int k = 1; k < coeffCount; ++k) {
-            cloud[3 * k + c] = maya[3 + c * (coeffCount - 1) + (k - 1)];
-        }
-    }
+    const bool fixed = fixCoefficient(&value);
+    *out = value;
+    ++out;
+    return fixed;
 }
 
-#endif
+// Writes the coefficients of one splat, one GfVec3f per coefficient, in the layout of
+// MFnGaussianSplats: the base color (red, green, blue), then the other coefficients channel
+// major. Advances \p out by 3 * \p coeffCount. Returns true if a value was replaced.
+bool toMayaCoefficients(
+    VtVec3fArray::const_iterator splat,
+    unsigned int                 coeffCount,
+    MFloatArray::Iterator&       out)
+{
+    bool fixed = false;
+    for (unsigned int c = 0; c < 3; ++c) {
+        if (putCoefficient(splat[0][c], out)) {
+            fixed = true;
+        }
+    }
+    for (unsigned int c = 0; c < 3; ++c) {
+        for (unsigned int k = 1; k < coeffCount; ++k) {
+            if (putCoefficient(splat[k][c], out)) {
+                fixed = true;
+            }
+        }
+    }
+    return fixed;
+}
+
+// Fills the orientations with the identity, (0, 0, 0, 1).
+void fillIdentityOrientations(unsigned int count, MFloatArray* orientations)
+{
+    const float identity[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    orientations->setLength(4 * count);
+    MFloatArray::Iterator o = orientations->begin();
+    for (unsigned int i = 0; i < count; ++i) {
+        o = std::copy(std::begin(identity), std::end(identity), o);
+    }
+}
 
 } // namespace
 
-size_t fixSplatCloudForMaya(utils::SplatCloud* cloud)
+bool readSplatPositions(
+    const UsdVolParticleField3DGaussianSplat& splat,
+    MFloatPointArray*                         out,
+    std::vector<bool>*                        fixedSplats,
+    std::vector<unsigned int>*                hiddenSplats)
 {
-    size_t       changed = 0;
-    const size_t count = cloud->count();
-    const size_t perSplat = 3 * size_t(cloud->shCoeffCount());
-    for (size_t i = 0; i < count; ++i) {
-        bool fixed = false;
-
-        float& opacity = cloud->_opacities[i];
-        if (!std::isfinite(opacity)) {
-            opacity = 1.0f;
-            fixed = true;
-        } else if (opacity < 0.0f || opacity > 1.0f) {
-            opacity = std::min(std::max(opacity, 0.0f), 1.0f);
-            fixed = true;
-        }
-
-        for (size_t k = 0; k < 3; ++k) {
-            float& scale = cloud->_scales[3 * i + k];
-            if (!std::isfinite(scale)) {
-                scale = 1.0f;
-                fixed = true;
-            } else if (!(scale > 0.0f)) {
-                scale = std::max(std::fabs(scale), kMinScale);
-                fixed = true;
-            }
-        }
-
-        float*       q = &cloud->_rotations[4 * i];
-        const double length2
-            = double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2] + double(q[3]) * q[3];
-        if (!std::isfinite(length2) || !(length2 > kMinQuaternionLength2)) {
-            q[0] = 1.0f;
-            q[1] = q[2] = q[3] = 0.0f;
-            fixed = true;
-        }
-
-        for (size_t k = 0; k < perSplat; ++k) {
-            float& coeff = cloud->_shCoeffs[perSplat * i + k];
-            if (!std::isfinite(coeff)) {
-                coeff = 0.0f;
-                fixed = true;
-            }
-        }
-
-        float* p = &cloud->_positions[3 * i];
-        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
-            p[0] = p[1] = p[2] = 0.0f;
-            opacity = 0.0f;
-            fixed = true;
-        }
-
-        if (fixed) {
-            ++changed;
-        }
-    }
-    return changed;
-}
-
-bool readSplatCloudFromPrim(
-    const PXR_NS::UsdVolParticleField3DGaussianSplat& splat,
-    utils::SplatCloud*                                cloud,
-    PXR_NS::UsdAttribute*                             radianceAttr)
-{
-    // The UsesFloat* methods pick the float or half attribute, whichever is authored. Values
-    // are read as PXR_NS::VtValue and cast, so the half arrays are converted to float.
-    const PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default();
-    PXR_NS::UsdAttribute      attr;
-
+    UsdAttribute attr;
     splat.UsesFloatPositions(&attr);
-    const PXR_NS::VtVec3fArray positions = readArray<PXR_NS::VtVec3fArray>(attr, time);
+    const VtVec3fArray positions = readArray<VtVec3fArray>(attr);
     if (positions.empty()) {
         TF_WARN("%s: could not read the Gaussian splat positions.", splat.GetPath().GetText());
         return false;
     }
-    const size_t count = positions.size();
-    fill(positions, &cloud->_positions);
-
-    splat.UsesFloatScales(&attr);
-    PXR_NS::VtVec3fArray scales = readArray<PXR_NS::VtVec3fArray>(attr, time);
-    if (!fitToParticleCount(attr, count, &scales)) {
-        scales.assign(count, PXR_NS::GfVec3f(1.0f));
+    if (positions.size() > std::numeric_limits<unsigned int>::max()) {
+        TF_WARN("%s: has more Gaussian splats than Maya supports.", splat.GetPath().GetText());
+        return false;
     }
-    fill(scales, &cloud->_scales);
 
-    // PXR_NS::VtValue has no half to float cast for quaternions, so convert them here.
-    PXR_NS::VtQuatfArray orientations;
+    const unsigned int count = static_cast<unsigned int>(positions.size());
+    out->setLength(count);
+    fixedSplats->assign(count, false);
+    hiddenSplats->clear();
+    MFloatPointArray::Iterator o = out->begin();
+    unsigned int               i = 0;
+    for (VtVec3fArray::const_iterator p = positions.cbegin(); p != positions.cend();
+         ++p, ++o, ++i) {
+        GfVec3f value = *p;
+        if (fixPosition(&value)) {
+            (*fixedSplats)[i] = true;
+            hiddenSplats->push_back(i);
+        }
+        *o = MFloatPoint(value[0], value[1], value[2]);
+    }
+    return true;
+}
+
+void readSplatOrientations(
+    const UsdVolParticleField3DGaussianSplat& splat,
+    unsigned int                              count,
+    MFloatArray*                              out,
+    std::vector<bool>*                        fixedSplats)
+{
+    UsdAttribute attr;
     if (splat.UsesFloatOrientations(&attr)) {
-        orientations = readArray<PXR_NS::VtQuatfArray>(attr, time);
+        VtQuatfArray orientations = readArray<VtQuatfArray>(attr);
+        if (fitToParticleCount(attr, count, &orientations)) {
+            toMayaOrientations(orientations, out, fixedSplats);
+            return;
+        }
     } else {
-        const PXR_NS::VtQuathArray halfOrientations = readArray<PXR_NS::VtQuathArray>(attr, time);
-        orientations.assign(halfOrientations.cbegin(), halfOrientations.cend());
+        VtQuathArray orientations = readArray<VtQuathArray>(attr);
+        if (fitToParticleCount(attr, count, &orientations)) {
+            toMayaOrientations(orientations, out, fixedSplats);
+            return;
+        }
     }
-    if (!fitToParticleCount(attr, count, &orientations)) {
-        orientations.assign(count, PXR_NS::GfQuatf::GetIdentity());
-    }
-    fill(orientations, &cloud->_rotations);
+    fillIdentityOrientations(count, out);
+}
 
+void readSplatScales(
+    const UsdVolParticleField3DGaussianSplat& splat,
+    unsigned int                              count,
+    MFloatVectorArray*                        out,
+    std::vector<bool>*                        fixedSplats)
+{
+    UsdAttribute attr;
+    splat.UsesFloatScales(&attr);
+    VtVec3fArray scales = readArray<VtVec3fArray>(attr);
+    if (!fitToParticleCount(attr, count, &scales)) {
+        scales.assign(count, GfVec3f(1.0f));
+    }
+
+    out->setLength(count);
+    MFloatVectorArray::Iterator o = out->begin();
+    unsigned int                i = 0;
+    for (VtVec3fArray::const_iterator s = scales.cbegin(); s != scales.cend(); ++s, ++o, ++i) {
+        GfVec3f value = *s;
+        for (size_t k = 0; k < 3; ++k) {
+            if (fixScale(&value[k])) {
+                (*fixedSplats)[i] = true;
+            }
+        }
+        *o = MFloatVector(value[0], value[1], value[2]);
+    }
+}
+
+void readSplatOpacities(
+    const UsdVolParticleField3DGaussianSplat& splat,
+    unsigned int                              count,
+    const std::vector<unsigned int>&          hiddenSplats,
+    MFloatArray*                              out,
+    std::vector<bool>*                        fixedSplats)
+{
+    UsdAttribute attr;
     splat.UsesFloatOpacities(&attr);
-    PXR_NS::VtFloatArray opacities = readArray<PXR_NS::VtFloatArray>(attr, time);
+    VtFloatArray opacities = readArray<VtFloatArray>(attr);
     if (!fitToParticleCount(attr, count, &opacities)) {
         opacities.assign(count, 1.0f);
     }
-    cloud->_opacities.assign(opacities.cbegin(), opacities.cend());
 
+    out->setLength(count);
+    MFloatArray::Iterator                     o = out->begin();
+    std::vector<unsigned int>::const_iterator nextHidden = hiddenSplats.cbegin();
+    unsigned int                              i = 0;
+    for (VtFloatArray::const_iterator it = opacities.cbegin(); it != opacities.cend();
+         ++it, ++o, ++i) {
+        float value = *it;
+        if (fixOpacity(&value)) {
+            (*fixedSplats)[i] = true;
+        }
+        // A splat whose position was replaced is made transparent.
+        if (nextHidden != hiddenSplats.cend() && *nextHidden == i) {
+            value = 0.0f;
+            ++nextHidden;
+        }
+        *o = value;
+    }
+}
+
+int readSplatHarmonics(
+    const UsdVolParticleField3DGaussianSplat& splat,
+    unsigned int                              count,
+    MFloatArray*                              out,
+    UsdAttribute*                             radianceAttr,
+    std::vector<bool>*                        fixedSplats)
+{
     // The schema fallback for the degree is 3.
     int shDegree = 3;
-    splat.GetRadianceSphericalHarmonicsDegreeAttr().Get(&shDegree, time);
+    splat.GetRadianceSphericalHarmonicsDegreeAttr().Get(&shDegree, UsdTimeCode::Default());
     splat.UsesFloatRadianceCoefficients(radianceAttr);
-    PXR_NS::VtVec3fArray coeffs = readArray<PXR_NS::VtVec3fArray>(*radianceAttr, time);
+    VtVec3fArray coeffs = readArray<VtVec3fArray>(*radianceAttr);
     if (shDegree < 0 || shDegree > 3) {
         TF_WARN(
             "%s: spherical harmonics degree %d is not supported; using the default color.",
@@ -249,160 +347,198 @@ bool readSplatCloudFromPrim(
             shDegree);
         coeffs.clear();
     } else if (!fitToParticleCount(
-                   *radianceAttr, count * utils::splatShCoeffCount(shDegree), &coeffs)) {
+                   *radianceAttr, size_t(count) * utils::splatShCoeffCount(shDegree), &coeffs)) {
         coeffs.clear();
     }
     if (coeffs.empty()) {
         // The schema default is a DC signal of (0.5, 0.5, 0.5). The color is
         // 0.5 + C0 * coefficient, so that is a zero coefficient at degree 0.
         shDegree = 0;
-        coeffs.assign(count, PXR_NS::GfVec3f(0.0f));
-        *radianceAttr = PXR_NS::UsdAttribute();
+        coeffs.assign(count, GfVec3f(0.0f));
+        *radianceAttr = UsdAttribute();
     }
-    cloud->_shDegree = shDegree;
-    fill(coeffs, &cloud->_shCoeffs);
-    return true;
-}
 
-#ifdef MAYA_HAS_GAUSSIAN_SPLATS_API
-
-MObject
-createSplatShape(const utils::SplatCloud& cloud, const MObject& parentTransform, MStatus* status)
-{
-    const unsigned int count = static_cast<unsigned int>(cloud.count());
-    const unsigned int coeffCount = static_cast<unsigned int>(cloud.shCoeffCount());
-    const unsigned int perSplat = 3 * coeffCount;
-
-    MFloatPointArray  positions(count);
-    MFloatArray       orientations(4 * count);
-    MFloatVectorArray scales(count);
-    MFloatArray       opacities(count);
-    MFloatArray       harmonics(perSplat * count);
+    const unsigned int coeffCount = static_cast<unsigned int>(utils::splatShCoeffCount(shDegree));
+    out->setLength(3 * coeffCount * count);
+    MFloatArray::Iterator        o = out->begin();
+    VtVec3fArray::const_iterator splatCoeffs = coeffs.cbegin();
     for (unsigned int i = 0; i < count; ++i) {
-        const float* p = &cloud._positions[3 * i];
-        positions[i] = MFloatPoint(p[0], p[1], p[2]);
-
-        // SplatCloud stores the rotations as (w, x, y, z), Maya as (x, y, z, w).
-        const float* q = &cloud._rotations[4 * i];
-        orientations[4 * i] = q[1];
-        orientations[4 * i + 1] = q[2];
-        orientations[4 * i + 2] = q[3];
-        orientations[4 * i + 3] = q[0];
-
-        const float* s = &cloud._scales[3 * i];
-        scales[i] = MFloatVector(s[0], s[1], s[2]);
-        opacities[i] = cloud._opacities[i];
-
-        toMayaCoefficients(
-            &cloud._shCoeffs[size_t(perSplat) * i], coeffCount, &harmonics[perSplat * i]);
+        if (toMayaCoefficients(splatCoeffs, coeffCount, o)) {
+            (*fixedSplats)[i] = true;
+        }
+        std::advance(splatCoeffs, coeffCount);
     }
-
-    MFnGaussianSplats fn;
-    return fn.create(
-        positions, orientations, scales, opacities, harmonics, parentTransform, status);
+    return shDegree;
 }
 
-bool getSplatCloudFromShape(
-    const MDagPath&            shapePath,
-    utils::SplatCloud*         cloud,
-    std::vector<unsigned int>* pointIndices,
-    std::string*               errorMsg)
+bool getShapePositions(
+    const MFnGaussianSplats& fn,
+    unsigned int             count,
+    MFloatPointArray*        positions,
+    std::string*             errorMsg)
 {
-    *cloud = utils::SplatCloud();
-
-    MStatus           status;
-    MFnGaussianSplats fn(shapePath, &status);
-    if (status != MS::kSuccess) {
-        *errorMsg = "not a Gaussian splat shape";
-        return false;
-    }
-    const unsigned int count = fn.numPoints(&status);
-    if (status != MS::kSuccess) {
-        *errorMsg = "could not count the Gaussian splats";
-        return false;
-    }
-    if (count == 0) {
-        return true;
-    }
-
-    MUintArray        indices;
-    MFloatPointArray  positions;
-    MFloatArray       orientations;
-    MFloatVectorArray scales;
-    MFloatArray       opacities;
-    MFloatArray       harmonics;
-    MFloatArray       baseColor;
-    if (fn.getPointIndices(indices) != MS::kSuccess || fn.getPositions(positions) != MS::kSuccess) {
+    if (fn.getPositions(*positions) != MS::kSuccess) {
         *errorMsg = "could not read the Gaussian splat positions";
         return false;
     }
-    if (fn.getOpacities(opacities) != MS::kSuccess) {
-        *errorMsg = "could not read the Gaussian splat opacities";
-        return false;
-    }
-    // A shape without orientations or scales gets the identity or a scale of 1.
-    const bool hasOrientations = fn.getOrientations(orientations) == MS::kSuccess;
-    const bool hasScales = fn.getScales(scales) == MS::kSuccess;
-    const int  shDegree = fn.shDegree();
-    const bool hasColor = fn.getSphericalHarmonics(harmonics) == MS::kSuccess
-        && fn.getBaseColorCoefficients(baseColor) == MS::kSuccess;
-    if (indices.length() != count || positions.length() != count || opacities.length() != count
-        || (hasOrientations && orientations.length() != 4 * count)
-        || (hasScales && scales.length() != count)) {
+    if (positions->length() != count) {
         *errorMsg = "the Gaussian splat arrays have inconsistent sizes";
         return false;
-    }
-
-    cloud->_shDegree = hasColor ? shDegree : 0;
-    const unsigned int coeffCount = static_cast<unsigned int>(cloud->shCoeffCount());
-    const unsigned int perSplat = 3 * coeffCount;
-    if (hasColor && (harmonics.length() != perSplat * count || baseColor.length() != 3 * count)) {
-        *errorMsg = "the Gaussian splat harmonics have an inconsistent size";
-        return false;
-    }
-
-    cloud->_positions.reserve(3 * count);
-    cloud->_rotations.reserve(4 * count);
-    cloud->_scales.reserve(3 * count);
-    cloud->_opacities.reserve(count);
-    cloud->_shCoeffs.assign(static_cast<size_t>(perSplat) * count, 0.0f);
-    for (unsigned int i = 0; i < count; ++i) {
-        const MFloatPoint& p = positions[i];
-        cloud->_positions.insert(cloud->_positions.end(), { p.x, p.y, p.z });
-
-        // Maya stores the rotations as (x, y, z, w), SplatCloud as (w, x, y, z).
-        if (hasOrientations) {
-            const float* q = &orientations[4 * i];
-            cloud->_rotations.insert(cloud->_rotations.end(), { q[3], q[0], q[1], q[2] });
-        } else {
-            cloud->_rotations.insert(cloud->_rotations.end(), { 1.0f, 0.0f, 0.0f, 0.0f });
-        }
-
-        if (hasScales) {
-            const MFloatVector& s = scales[i];
-            cloud->_scales.insert(cloud->_scales.end(), { s.x, s.y, s.z });
-        } else {
-            cloud->_scales.insert(cloud->_scales.end(), { 1.0f, 1.0f, 1.0f });
-        }
-
-        cloud->_opacities.push_back(opacities[i]);
-
-        if (hasColor) {
-            float* out = &cloud->_shCoeffs[static_cast<size_t>(perSplat) * i];
-            fromMayaCoefficients(&harmonics[perSplat * i], coeffCount, out);
-            // The base color of getSphericalHarmonics is clamped, this one is not.
-            for (unsigned int c = 0; c < 3; ++c) {
-                out[c] = baseColor[3 * i + c];
-            }
-        }
-    }
-
-    if (pointIndices) {
-        pointIndices->assign(&indices[0], &indices[0] + count);
     }
     return true;
 }
 
-#endif
+bool getShapeOrientations(
+    const MFnGaussianSplats& fn,
+    unsigned int             count,
+    MFloatArray*             orientations,
+    std::string*             errorMsg)
+{
+    if (fn.getOrientations(*orientations) != MS::kSuccess) {
+        fillIdentityOrientations(count, orientations);
+    }
+    if (orientations->length() != 4 * count) {
+        *errorMsg = "the Gaussian splat arrays have inconsistent sizes";
+        return false;
+    }
+    return true;
+}
+
+bool getShapeScales(
+    const MFnGaussianSplats& fn,
+    unsigned int             count,
+    MFloatVectorArray*       scales,
+    std::string*             errorMsg)
+{
+    if (fn.getScales(*scales) != MS::kSuccess) {
+        scales->setLength(count);
+        std::fill(scales->begin(), scales->end(), MFloatVector(1.0f, 1.0f, 1.0f));
+    }
+    if (scales->length() != count) {
+        *errorMsg = "the Gaussian splat arrays have inconsistent sizes";
+        return false;
+    }
+    return true;
+}
+
+bool getShapeOpacities(
+    const MFnGaussianSplats& fn,
+    unsigned int             count,
+    MFloatArray*             opacities,
+    std::string*             errorMsg)
+{
+    if (fn.getOpacities(*opacities) != MS::kSuccess) {
+        *errorMsg = "could not read the Gaussian splat opacities";
+        return false;
+    }
+    if (opacities->length() != count) {
+        *errorMsg = "the Gaussian splat arrays have inconsistent sizes";
+        return false;
+    }
+    return true;
+}
+
+bool getShapeHarmonics(
+    const MFnGaussianSplats& fn,
+    unsigned int             count,
+    int*                     shDegree,
+    MFloatArray*             harmonics,
+    MFloatArray*             baseColor,
+    std::string*             errorMsg)
+{
+    const bool hasColor = fn.getSphericalHarmonics(*harmonics) == MS::kSuccess
+        && fn.getBaseColorCoefficients(*baseColor) == MS::kSuccess;
+    *shDegree = hasColor ? fn.shDegree() : 0;
+    const unsigned int perSplat
+        = 3 * static_cast<unsigned int>(utils::splatShCoeffCount(*shDegree));
+    if (!hasColor) {
+        harmonics->setLength(perSplat * count);
+        std::fill(harmonics->begin(), harmonics->end(), 0.0f);
+        baseColor->setLength(3 * count);
+        std::fill(baseColor->begin(), baseColor->end(), 0.0f);
+        return true;
+    }
+    if (harmonics->length() != perSplat * count || baseColor->length() != 3 * count) {
+        *errorMsg = "the Gaussian splat harmonics have an inconsistent size";
+        return false;
+    }
+    return true;
+}
+
+void toUsdPositions(const MFloatPointArray& positions, VtVec3fArray* out)
+{
+    out->resize(positions.length());
+    VtVec3fArray::iterator o = out->begin();
+    for (MFloatPointArray::ConstIterator p = positions.cbegin(); p != positions.cend(); ++p, ++o) {
+        const MFloatPoint& point = *p;
+        *o = GfVec3f(point.x, point.y, point.z);
+    }
+}
+
+void toUsdOrientations(const MFloatArray& orientations, VtQuatfArray* out)
+{
+    out->resize(orientations.length() / 4);
+    MFloatArray::ConstIterator q = orientations.cbegin();
+    for (VtQuatfArray::iterator o = out->begin(); o != out->end(); ++o) {
+        float value[4];
+        takeQuaternion(q, value);
+        *o = toUsdQuaternion(value);
+    }
+}
+
+void toUsdScales(const MFloatVectorArray& scales, VtVec3fArray* out)
+{
+    out->resize(scales.length());
+    VtVec3fArray::iterator o = out->begin();
+    for (MFloatVectorArray::ConstIterator s = scales.cbegin(); s != scales.cend(); ++s, ++o) {
+        const MFloatVector& scale = *s;
+        *o = GfVec3f(scale.x, scale.y, scale.z);
+    }
+}
+
+void toUsdOpacities(const MFloatArray& opacities, VtFloatArray* out)
+{
+    out->resize(opacities.length());
+    std::copy(opacities.cbegin(), opacities.cend(), out->begin());
+}
+
+void toUsdCoefficients(
+    const MFloatArray& harmonics,
+    const MFloatArray& baseColor,
+    unsigned int       coeffCount,
+    VtVec3fArray*      out)
+{
+    const unsigned int count = baseColor.length() / 3;
+    out->resize(size_t(coeffCount) * count);
+    MFloatArray::ConstIterator h = harmonics.cbegin();
+    MFloatArray::ConstIterator b = baseColor.cbegin();
+    VtVec3fArray::iterator     splat = out->begin();
+    for (unsigned int i = 0; i < count; ++i) {
+        takeSplatCoefficients(h, coeffCount, splat);
+        // The base color of the harmonics is clamped, this one is not.
+        *splat = takeVec3(b);
+        std::advance(splat, coeffCount);
+    }
+}
+
+void takeQuaternion(MFloatArray::ConstIterator& it, float q[4])
+{
+    for (int k = 0; k < 4; ++k) {
+        q[k] = *it;
+        ++it;
+    }
+}
+
+GfQuatf toUsdQuaternion(const float q[4]) { return GfQuatf(q[3], q[0], q[1], q[2]); }
+
+GfVec3f takeVec3(MFloatArray::ConstIterator& it)
+{
+    GfVec3f v;
+    for (int k = 0; k < 3; ++k) {
+        v[k] = *it;
+        ++it;
+    }
+    return v;
+}
 
 } // namespace MAYAUSD_NS_DEF

@@ -45,6 +45,15 @@ _DEGREE = 1
 _COEFFS_PER_SPLAT = (_DEGREE + 1) ** 2
 
 
+def _elements(values):
+    """
+    Returns the elements of a Vt array or a Gf vector as a list, read by index. Iterating them
+    makes the USD Python bindings create a static object which is destroyed after Python is
+    finalized, and that crashes Maya on exit with a debug Python.
+    """
+    return [values[i] for i in range(len(values))]
+
+
 def _hasGaussianSplatsApi():
     try:
         return (hasattr(om, 'MFnGaussianSplats')
@@ -129,8 +138,10 @@ class testEditAsMayaGaussianSplat(unittest.TestCase):
         return om.MFnGaussianSplats(om.MSelectionList().add(shape).getDagPath(0))
 
     def _assertVectorsClose(self, actual, expected, places=4):
+        actual = _elements(actual)
         self.assertEqual(len(actual), len(expected))
-        for i, (a, e) in enumerate(zip(actual, expected)):
+        for i in range(len(expected)):
+            a, e = actual[i], expected[i]
             for k in range(len(e)):
                 self.assertAlmostEqual(a[k], e[k], places=places, msg='at %d' % i)
 
@@ -167,7 +178,7 @@ class testEditAsMayaGaussianSplat(unittest.TestCase):
         expectedPositions = [_POSITIONS[0], (11.0, 6.0, 0.0), _POSITIONS[3]]
         self._assertVectorsClose(splat.GetPositionsAttr().Get(), expectedPositions)
         self._assertVectorsClose(splat.GetScalesAttr().Get(), [_SCALES[0], _SCALES[1], _SCALES[3]])
-        self.assertEqual(list(splat.GetOpacitiesAttr().Get()),
+        self.assertEqual(_elements(splat.GetOpacitiesAttr().Get()),
                          [_OPACITIES[0], _OPACITIES[1], _OPACITIES[3]])
         expectedCoeffs = [c for i, c in enumerate(self._coeffs)
                           if i // _COEFFS_PER_SPLAT != 2]
@@ -185,11 +196,13 @@ class testEditAsMayaGaussianSplat(unittest.TestCase):
                 self.assertFalse(layer.GetAttributeAtPath('/Splat.' + name), name)
 
     def _assertQuaternionsClose(self, actual, expected, places=4):
+        actual = _elements(actual)
         self.assertEqual(len(actual), len(expected))
-        for i, (a, e) in enumerate(zip(actual, expected)):
+        for i in range(len(expected)):
+            a, e = actual[i], expected[i]
             self._assertVectorsClose(
-                [(a.GetReal(),) + tuple(a.GetImaginary())],
-                [(e.GetReal(),) + tuple(e.GetImaginary())], places)
+                [[a.GetReal()] + _elements(a.GetImaginary())],
+                [[e.GetReal()] + _elements(e.GetImaginary())], places)
 
     def testRotateIsSparse(self):
         proxyShape, stage = mayaUtils.createProxyFromFile(self._createStage())
@@ -237,7 +250,7 @@ class testEditAsMayaGaussianSplat(unittest.TestCase):
         splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
         expected = list(_OPACITIES)
         expected[3] = 0.125
-        self.assertEqual(list(splat.GetOpacitiesAttr().Get()), expected)
+        self.assertEqual(_elements(splat.GetOpacitiesAttr().Get()), expected)
 
     def testColorIsSparse(self):
         proxyShape, stage = mayaUtils.createProxyFromFile(self._createStage())
@@ -273,7 +286,7 @@ class testEditAsMayaGaussianSplat(unittest.TestCase):
             self._assertIsArrayEdit(stage.GetRootLayer(), '/Splat.' + name)
         splat = UsdVol.ParticleField3DGaussianSplat(stage.GetPrimAtPath('/Splat'))
         self._assertVectorsClose(splat.GetPositionsAttr().Get(), _POSITIONS[:3])
-        self.assertEqual(list(splat.GetOpacitiesAttr().Get()), _OPACITIES[:3])
+        self.assertEqual(_elements(splat.GetOpacitiesAttr().Get()), _OPACITIES[:3])
         self._assertVectorsClose(splat.GetRadianceSphericalHarmonicsCoefficientsAttr().Get(),
                                  self._coeffs[:3 * _COEFFS_PER_SPLAT])
 

@@ -17,7 +17,6 @@
 
 #include <mayaUsd/fileio/primReaderRegistry.h>
 #include <mayaUsd/fileio/translators/translatorUtil.h>
-#include <mayaUsd/fileio/utils/gaussianSplatPly.h>
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/token.h>
@@ -27,16 +26,37 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usdVol/particleField3DGaussianSplat.h>
 
+#include <maya/MFloatArray.h>
+#include <maya/MFloatPointArray.h>
+#include <maya/MFloatVectorArray.h>
 #include <maya/MFnDependencyNode.h>
+#include <maya/MFnGaussianSplats.h>
 #include <maya/MObject.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace MAYAUSD_NS_DEF {
 
 namespace {
 
 const char* const _kShapeNameSuffix = "Shape";
+
+// Warns about the splats whose values were replaced, each counted once.
+void warnFixedSplats(const PXR_NS::SdfPath& primPath, const std::vector<bool>& fixedSplats)
+{
+    const size_t fixedCount = size_t(std::count(fixedSplats.begin(), fixedSplats.end(), true));
+    if (fixedCount == 0) {
+        return;
+    }
+    TF_WARN(
+        "%s: %zu splats had values Maya does not accept (an opacity outside 0 to 1, a scale "
+        "that is not above 0, a rotation without length, or a value that is not finite); the "
+        "values were clamped or replaced.",
+        primPath.GetText(),
+        fixedCount);
+}
 
 } // namespace
 
@@ -51,28 +71,27 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
 
     const UsdVolParticleField3DGaussianSplat splat(prim);
 
-    MayaUsd::utils::SplatCloud cloud;
-    UsdAttribute               radianceAttr;
-    if (!MayaUsd::readSplatCloudFromPrim(splat, &cloud, &radianceAttr)) {
+    // Maya rejects the whole shape if a single value is out of range, so the read functions
+    // replace such values rather than skipping the prim. The splats keep their index.
+    MFloatPointArray          positions;
+    std::vector<bool>         fixedSplats;
+    std::vector<unsigned int> hiddenSplats;
+    if (!MayaUsd::readSplatPositions(splat, &positions, &fixedSplats, &hiddenSplats)) {
         TF_WARN("%s: could not read the Gaussian splat data; skipping.", primPath.GetText());
         return false;
     }
-    if (cloud.count() == 0 || !cloud.isValid()) {
-        TF_WARN("%s: contains no valid splat data; skipping.", primPath.GetText());
-        return false;
-    }
+    const unsigned int count = positions.length();
 
-    // Maya rejects the whole shape if a single value is out of range, so such values are replaced
-    // rather than skipping the prim. The splats keep their index.
-    const size_t fixedCount = MayaUsd::fixSplatCloudForMaya(&cloud);
-    if (fixedCount > 0) {
-        TF_WARN(
-            "%s: %zu splats had values Maya does not accept (an opacity outside 0 to 1, a scale "
-            "that is not above 0, a rotation without length, or a value that is not finite); the "
-            "values were clamped or replaced.",
-            primPath.GetText(),
-            fixedCount);
-    }
+    MFloatArray orientations;
+    MayaUsd::readSplatOrientations(splat, count, &orientations, &fixedSplats);
+    MFloatVectorArray scales;
+    MayaUsd::readSplatScales(splat, count, &scales, &fixedSplats);
+    MFloatArray opacities;
+    MayaUsd::readSplatOpacities(splat, count, hiddenSplats, &opacities, &fixedSplats);
+    MFloatArray  harmonics;
+    UsdAttribute radianceAttr;
+    MayaUsd::readSplatHarmonics(splat, count, &harmonics, &radianceAttr, &fixedSplats);
+    MayaUsd::warnFixedSplats(primPath, fixedSplats);
 
     MStatus status;
     MObject parentNode = context.GetMayaNode(primPath.GetParentPath(), true);
@@ -85,7 +104,10 @@ PXRUSDMAYA_DEFINE_READER(UsdVolParticleField3DGaussianSplat, args, context)
     // MFnGaussianSplats::create() is not undoable, so no undo item is recorded for it. The read
     // job does not use the undo items anyway: it deletes the nodes registered with the context
     // on undo, and brings them back on redo, so the shape only has to be registered below.
-    MObject shapeObj = MayaUsd::createSplatShape(cloud, transformObj, &status);
+    // The splat k is the point index k of the shape.
+    MFnGaussianSplats splatsFn;
+    MObject           shapeObj = splatsFn.create(
+        positions, orientations, scales, opacities, harmonics, transformObj, &status);
     CHECK_MSTATUS_AND_RETURN(status, false);
     if (shapeObj.isNull()) {
         TF_RUNTIME_ERROR("%s: could not create the Gaussian splat shape.", primPath.GetText());
