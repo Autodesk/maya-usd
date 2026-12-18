@@ -66,6 +66,7 @@ TEST_F(LayerEditorTestFixture, Widget_GetSelectedLayers_UnresolvedSublayer_IsSki
     _sessionState.stage()->GetRootLayer()->InsertSubLayerPath("does_not_exist.usda", 0);
     QApplication::processEvents();
     selectRow(firstSublayerIndex());
+    ASSERT_TRUE(_window->isInvalidLayer());
 
     EXPECT_TRUE(_widget->getSelectedLayers().empty());
 }
