@@ -17,11 +17,20 @@
 #include <mayaUsd/render/vp2RenderDelegate/sceneIndexProducer.h>
 
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/renderIndex.h>
+#include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/selection.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/unitTestNullRenderDelegate.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/pathExpression.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/scope.h>
@@ -36,6 +45,8 @@
 #include <ostream>
 #include <string>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -290,4 +301,371 @@ TEST(HdVP2SceneIndexProducer, selectedGprimDoesNotSelectGprimBelowIt)
     EXPECT_EQ(selected, SdfPathVector({ fixture.producer->ToIndexPath(parent) }));
 
     fixture.producer->ClearSelection();
+}
+
+// -----------------------------------------------------------------------------
+// Render pass: SetRenderPassCollections gives each of the two filters of the
+// producer its part of the pass, one ahead of instancing and one after it.
+// -----------------------------------------------------------------------------
+
+namespace {
+
+const SdfPath kCube("/Geo/Cube");
+
+const SdfPath kInstances[] = { SdfPath("/Inst_1"), SdfPath("/Inst_2"), SdfPath("/Inst_3") };
+
+// A pass that filters nothing: the visibility collections of a render pass
+// include everything unless told otherwise.
+HdVP2RenderPassCollections renderPass()
+{
+    HdVP2RenderPassCollections collections;
+    collections.active = true;
+    collections.renderVisibility = SdfPathExpression::Everything();
+    collections.cameraVisibility = SdfPathExpression::Everything();
+    return collections;
+}
+
+HdVP2RenderPassCollections pruning(const std::string& expression)
+{
+    HdVP2RenderPassCollections collections = renderPass();
+    collections.prune = SdfPathExpression(expression);
+    return collections;
+}
+
+HdVP2RenderPassCollections showing(const std::string& expression)
+{
+    HdVP2RenderPassCollections collections = renderPass();
+    collections.renderVisibility = SdfPathExpression(expression);
+    return collections;
+}
+
+HdVP2RenderPassCollections matte(const std::string& expression)
+{
+    HdVP2RenderPassCollections collections = renderPass();
+    collections.matte = SdfPathExpression(expression);
+    return collections;
+}
+
+// Three native instances of a cube.
+UsdStageRefPtr makeInstancesStage()
+{
+    UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    stage->CreateClassPrim(SdfPath("/Prototype"));
+    UsdGeomCube::Define(stage, SdfPath("/Prototype/Cube"));
+    for (const SdfPath& path : kInstances) {
+        UsdPrim instance = stage->DefinePrim(path, TfToken("Xform"));
+        instance.GetReferences().AddInternalReference(SdfPath("/Prototype"));
+        instance.SetInstanceable(true);
+    }
+    return stage;
+}
+
+// The prim the render index is given for a prim of the stage.
+HdSceneIndexPrim terminalPrim(Fixture& fixture, const SdfPath& usdPath)
+{
+    return fixture.renderIndex->GetTerminalSceneIndex()->GetPrim(
+        fixture.producer->ToIndexPath(usdPath));
+}
+
+bool hasRprim(Fixture& fixture, const SdfPath& usdPath)
+{
+    return fixture.renderIndex->HasRprim(fixture.producer->ToIndexPath(usdPath));
+}
+
+bool isVisible(Fixture& fixture, const SdfPath& usdPath)
+{
+    HdVisibilitySchema schema
+        = HdVisibilitySchema::GetFromParent(terminalPrim(fixture, usdPath).dataSource);
+    const HdBoolDataSourceHandle visibility = schema ? schema.GetVisibility() : nullptr;
+    return !visibility || visibility->GetTypedValue(0.0f);
+}
+
+bool bindsMaterial(Fixture& fixture, const SdfPath& usdPath)
+{
+    HdMaterialBindingsSchema bindings
+        = HdMaterialBindingsSchema::GetFromParent(terminalPrim(fixture, usdPath).dataSource);
+    if (!bindings) {
+        return false;
+    }
+    HdMaterialBindingSchema      binding = bindings.GetMaterialBinding();
+    const HdPathDataSourceHandle path = binding ? binding.GetPath() : nullptr;
+    return path && !path->GetTypedValue(0.0f).IsEmpty();
+}
+
+// The constant displayColor of a prim, or black when it has none.
+GfVec3f displayColor(Fixture& fixture, const SdfPath& usdPath)
+{
+    HdPrimvarsSchema primvars
+        = HdPrimvarsSchema::GetFromParent(terminalPrim(fixture, usdPath).dataSource);
+    HdPrimvarSchema primvar
+        = primvars ? primvars.GetPrimvar(HdTokens->displayColor) : HdPrimvarSchema(nullptr);
+    const HdSampledDataSourceHandle value = primvar ? primvar.GetPrimvarValue() : nullptr;
+    const VtValue                   colors = value ? value->GetValue(0.0f) : VtValue();
+    if (colors.IsHolding<VtArray<GfVec3f>>()
+        && colors.UncheckedGet<VtArray<GfVec3f>>().size() == 1) {
+        return colors.UncheckedGet<VtArray<GfVec3f>>()[0];
+    }
+    return GfVec3f(0.0f);
+}
+
+// How many instances the rprim that is instanced is drawn for.
+size_t instanceCount(Fixture& fixture)
+{
+    HdSceneIndexBaseRefPtr terminal = fixture.renderIndex->GetTerminalSceneIndex();
+    for (const SdfPath& id : fixture.renderIndex->GetRprimIds()) {
+        HdInstancedBySchema instancedBy
+            = HdInstancedBySchema::GetFromParent(terminal->GetPrim(id).dataSource);
+        const HdPathArrayDataSourceHandle pathsSource
+            = instancedBy ? instancedBy.GetPaths() : nullptr;
+        const VtArray<SdfPath> paths
+            = pathsSource ? pathsSource->GetTypedValue(0.0f) : VtArray<SdfPath>();
+        if (paths.empty()) {
+            continue;
+        }
+        HdInstancerTopologySchema topology
+            = HdInstancerTopologySchema::GetFromParent(terminal->GetPrim(paths[0]).dataSource);
+        return topology ? topology.ComputeInstanceIndicesForProto(id).size() : 0;
+    }
+    return 0;
+}
+
+// The numbers, among the instances that are drawn, of those that selecting a
+// prim of the stage highlights.
+std::vector<int> selectedInstances(Fixture& fixture, const SdfPath& usdPath)
+{
+    HdSelectionSharedPtr selection = std::make_shared<HdSelection>();
+    fixture.producer->PopulateSelection(usdPath, -1, selection);
+
+    std::vector<int> selected;
+    for (const SdfPath& path : selection->GetSelectedPrimPaths(HdSelection::HighlightModeSelect)) {
+        const HdSelection::PrimSelectionState* const state
+            = selection->GetPrimSelectionState(HdSelection::HighlightModeSelect, path);
+        if (!state) {
+            continue;
+        }
+        for (const VtIntArray& ids : state->instanceIndices) {
+            selected.insert(selected.end(), ids.begin(), ids.end());
+        }
+    }
+
+    fixture.producer->ClearSelection();
+    return selected;
+}
+
+} // namespace
+
+TEST(HdVP2SceneIndexProducer, renderPassThatFiltersNothing)
+{
+    Fixture fixture(Binding::OnGprim);
+
+    fixture.producer->SetRenderPassCollections(renderPass());
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_TRUE(isVisible(fixture, kCube));
+    EXPECT_TRUE(bindsMaterial(fixture, kCube));
+    EXPECT_TRUE(fixture.hasMaterial());
+}
+
+// What is pruned is removed, and comes back when the pass is no longer active.
+TEST(HdVP2SceneIndexProducer, renderPassPruneRemovesAndRestoresGprim)
+{
+    Fixture fixture(Binding::OnGprim);
+    ASSERT_TRUE(hasRprim(fixture, kCube));
+
+    fixture.producer->SetRenderPassCollections(pruning("/Geo"));
+    EXPECT_FALSE(hasRprim(fixture, kCube));
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_TRUE(isVisible(fixture, kCube));
+}
+
+// As for exclusions: a material that a pass pruned, itself or with its scope, is not left
+// pruned by the unbound material pruning when the pass is no longer active.
+TEST_P(RestoredMaterial, isNotPrunedAfterRenderPass)
+{
+    Fixture fixture(std::get<0>(GetParam()));
+    ASSERT_TRUE(fixture.hasMaterial());
+
+    fixture.producer->SetRenderPassCollections(pruning(std::get<1>(GetParam()).GetString()));
+    EXPECT_FALSE(fixture.hasMaterial());
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_TRUE(fixture.hasMaterial());
+}
+
+// The same when what was pruned is the only prim that binds the material.
+TEST(HdVP2SceneIndexProducer, renderPassRestoredGprimKeepsItsMaterial)
+{
+    const std::pair<Binding, const char*> cases[] = { { Binding::OnGprim, "/Geo/Cube" },
+                                                      { Binding::OnParent, "/Geo" },
+                                                      { Binding::InNativeInstance, "/Instance" } };
+    for (const auto& entry : cases) {
+        SCOPED_TRACE(name(entry.first));
+        Fixture fixture(entry.first);
+        ASSERT_TRUE(fixture.hasMaterial());
+
+        fixture.producer->SetRenderPassCollections(pruning(entry.second));
+        fixture.producer->SetRenderPassCollections({});
+        EXPECT_TRUE(fixture.hasMaterial());
+    }
+}
+
+// Going from a pass straight to another applies the second one only.
+TEST(HdVP2SceneIndexProducer, renderPassSwitchingCollections)
+{
+    const SdfPath other("/Other/Cube");
+
+    UsdStageRefPtr stage = makeStage(Binding::OnGprim);
+    UsdGeomXform::Define(stage, SdfPath("/Other"));
+    UsdGeomCube::Define(stage, other);
+
+    Fixture fixture(stage);
+    ASSERT_TRUE(hasRprim(fixture, kCube));
+    ASSERT_TRUE(hasRprim(fixture, other));
+
+    fixture.producer->SetRenderPassCollections(pruning("/Geo"));
+    EXPECT_FALSE(hasRprim(fixture, kCube));
+    EXPECT_TRUE(hasRprim(fixture, other));
+
+    fixture.producer->SetRenderPassCollections(pruning("/Other"));
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_FALSE(hasRprim(fixture, other));
+    EXPECT_TRUE(fixture.hasMaterial());
+
+    fixture.producer->SetRenderPassCollections(showing("/Other//"));
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_FALSE(isVisible(fixture, kCube));
+    EXPECT_TRUE(hasRprim(fixture, other));
+    EXPECT_TRUE(isVisible(fixture, other));
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_TRUE(isVisible(fixture, kCube));
+    EXPECT_TRUE(isVisible(fixture, other));
+}
+
+// A gprim that is not in a visibility collection is hidden, not removed.
+TEST(HdVP2SceneIndexProducer, renderPassHiddenGprimIsKeptInvisible)
+{
+    Fixture fixture(Binding::OnGprim);
+    ASSERT_TRUE(isVisible(fixture, kCube));
+
+    fixture.producer->SetRenderPassCollections(showing("/Looks//"));
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_FALSE(isVisible(fixture, kCube));
+    // Hidden, it still binds its material.
+    EXPECT_TRUE(fixture.hasMaterial());
+
+    HdVP2RenderPassCollections camera = renderPass();
+    camera.cameraVisibility = SdfPathExpression("/Looks//");
+    fixture.producer->SetRenderPassCollections(camera);
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_FALSE(isVisible(fixture, kCube));
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_TRUE(isVisible(fixture, kCube));
+}
+
+// Native instances share an rprim, so the ones that are not visible are removed ahead of
+// instancing: the rprim is drawn for the others only.
+TEST(HdVP2SceneIndexProducer, renderPassHiddenNativeInstanceIsRemoved)
+{
+    Fixture fixture(makeInstancesStage());
+    ASSERT_EQ(instanceCount(fixture), 3u);
+
+    fixture.producer->SetRenderPassCollections(showing("// - /Inst_1//"));
+    EXPECT_EQ(instanceCount(fixture), 2u);
+
+    fixture.producer->SetRenderPassCollections(pruning("/Inst_2"));
+    EXPECT_EQ(instanceCount(fixture), 2u);
+
+    HdVP2RenderPassCollections camera = renderPass();
+    camera.cameraVisibility = SdfPathExpression("/Inst_3//");
+    fixture.producer->SetRenderPassCollections(camera);
+    EXPECT_EQ(instanceCount(fixture), 1u);
+
+    fixture.producer->SetRenderPassCollections(renderPass());
+    EXPECT_EQ(instanceCount(fixture), 3u);
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_EQ(instanceCount(fixture), 3u);
+}
+
+// An instance is filtered by its own path: the paths of what is inside it do not count.
+TEST(HdVP2SceneIndexProducer, renderPassInstanceIsFilteredByItsOwnPath)
+{
+    Fixture fixture(makeInstancesStage());
+    ASSERT_EQ(instanceCount(fixture), 3u);
+
+    // What is inside the instance is in the collection, the instance is not.
+    fixture.producer->SetRenderPassCollections(showing("/Inst_1// + /Inst_2/Cube"));
+    EXPECT_EQ(instanceCount(fixture), 1u);
+
+    // The instance is in the collection, what is inside it is not.
+    fixture.producer->SetRenderPassCollections(showing("// - /Inst_2/Cube"));
+    EXPECT_EQ(instanceCount(fixture), 3u);
+
+    fixture.producer->SetRenderPassCollections(pruning("/Inst_2/Cube"));
+    EXPECT_EQ(instanceCount(fixture), 3u);
+}
+
+// The instance that is highlighted is the one that is selected, whichever of the instances
+// before it a pass removes: they change its number among the instances that are drawn.
+TEST(HdVP2SceneIndexProducer, renderPassSelectedInstanceAfterEarlierOneIsHidden)
+{
+    Fixture fixture(makeInstancesStage());
+    EXPECT_EQ(selectedInstances(fixture, kInstances[0]), std::vector<int>({ 0 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[1]), std::vector<int>({ 1 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[2]), std::vector<int>({ 2 }));
+
+    fixture.producer->SetRenderPassCollections(showing("// - /Inst_1//"));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[0]), std::vector<int>());
+    EXPECT_EQ(selectedInstances(fixture, kInstances[1]), std::vector<int>({ 0 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[2]), std::vector<int>({ 1 }));
+
+    fixture.producer->SetRenderPassCollections(pruning("/Inst_2"));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[0]), std::vector<int>({ 0 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[1]), std::vector<int>());
+    EXPECT_EQ(selectedInstances(fixture, kInstances[2]), std::vector<int>({ 1 }));
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_EQ(selectedInstances(fixture, kInstances[0]), std::vector<int>({ 0 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[1]), std::vector<int>({ 1 }));
+    EXPECT_EQ(selectedInstances(fixture, kInstances[2]), std::vector<int>({ 2 }));
+}
+
+// Matte is applied after instancing, where the gprims are what is drawn: the gprim loses its
+// material and gets the matte colour, and gets its material back afterwards.
+TEST(HdVP2SceneIndexProducer, renderPassMatteReplacesMaterialByColor)
+{
+    const SdfPath other("/Other/Cube");
+
+    UsdStageRefPtr stage = makeStage(Binding::OnGprim);
+    UsdGeomXform::Define(stage, SdfPath("/Other"));
+    UsdGeomCube::Define(stage, other);
+    UsdShadeMaterialBindingAPI::Apply(stage->GetPrimAtPath(other))
+        .Bind(UsdShadeMaterial(stage->GetPrimAtPath(kMaterial)));
+
+    Fixture fixture(stage);
+    ASSERT_TRUE(bindsMaterial(fixture, kCube));
+    ASSERT_TRUE(bindsMaterial(fixture, other));
+
+    fixture.producer->SetRenderPassCollections(matte("/Geo//"));
+    EXPECT_TRUE(hasRprim(fixture, kCube));
+    EXPECT_TRUE(isVisible(fixture, kCube));
+    EXPECT_FALSE(bindsMaterial(fixture, kCube));
+    EXPECT_EQ(displayColor(fixture, kCube), GfVec3f(0.0f, 1.0f, 0.0f));
+    // The other gprim is not matte, and still binds the material.
+    EXPECT_TRUE(bindsMaterial(fixture, other));
+    EXPECT_TRUE(fixture.hasMaterial());
+
+    // Both of the gprims that bind the material are matte.
+    fixture.producer->SetRenderPassCollections(matte("/Geo// + /Other//"));
+    EXPECT_FALSE(bindsMaterial(fixture, kCube));
+    EXPECT_FALSE(bindsMaterial(fixture, other));
+
+    fixture.producer->SetRenderPassCollections({});
+    EXPECT_TRUE(bindsMaterial(fixture, kCube));
+    EXPECT_TRUE(bindsMaterial(fixture, other));
+    EXPECT_NE(displayColor(fixture, kCube), GfVec3f(0.0f, 1.0f, 0.0f));
+    EXPECT_TRUE(fixture.hasMaterial());
 }

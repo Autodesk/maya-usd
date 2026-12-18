@@ -24,6 +24,8 @@ TF_REGISTRY_FUNCTION(TfDebug)
     TF_DEBUG_ENVIRONMENT_SYMBOL(HDVP2_DEBUG_MATERIAL, "Debug material");
     TF_DEBUG_ENVIRONMENT_SYMBOL(HDVP2_DEBUG_MESH, "Debug mesh");
     TF_DEBUG_ENVIRONMENT_SYMBOL(
+        HDVP2_DEBUG_RENDER_PASS, "Debug the filtering of the viewport by the active render pass");
+    TF_DEBUG_ENVIRONMENT_SYMBOL(
         HDVP2_DEBUG_SELECTION, "Report where each selection change spends its time");
 }
 

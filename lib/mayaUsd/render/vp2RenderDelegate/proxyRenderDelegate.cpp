@@ -15,13 +15,19 @@
 //
 #include "proxyRenderDelegate.h"
 
+#include "activeRenderPass.h"
 #include "drawItem.h"
 #include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
+#include "renderPassSupport.h"
 #include "selectionProfiler.h"
 #include "tokens.h"
 #include "usdProducer.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+#include "renderPassResolver.h"
+#endif
 
 #include <mayaUsd/base/tokens.h>
 #include <mayaUsd/nodes/proxyShapeBase.h>
@@ -683,6 +689,9 @@ void ProxyRenderDelegate::_ClearRenderDelegate()
 {
     // The order of deletion matters. Some orders cause crashes.
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    _renderPassResolver.reset();
+#endif
     _producer.reset();
     _taskController.reset();
     _renderIndex.reset();
@@ -918,6 +927,11 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
         _proxyShapeData->ExcludePrimsUpdated();
     }
 
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    // Here for the same reason: the prune collection of a render pass removes rprims.
+    _UpdateRenderPass();
+#endif
+
     _producer->ApplyPendingUpdates();
 
     {
@@ -973,6 +987,44 @@ void ProxyRenderDelegate::_UpdateSceneDelegate()
         _producer->SetRefineLevelFallback(refineLevel);
     }
 }
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+//! \brief  Filter what is drawn by the active render pass, if it is one of this proxy shape's
+//! stage.
+void ProxyRenderDelegate::_UpdateRenderPass()
+{
+    // The resolver goes away with the producer, so a new producer, whose filter
+    // has no collections yet, always gets them.
+    if (!_renderPassResolver) {
+        _renderPassResolver = std::make_unique<HdVP2RenderPassResolver>();
+        _activeRenderPassVersion = 0;
+    }
+
+    // The pass bound to the active render layer of the stage. Which one that is
+    // only changes with the stage, or with who answers the question.
+    const size_t version = MayaUsd::getActiveRenderPassFnVersion();
+    if (version != _activeRenderPassVersion || _renderPassResolver->ConsumeRenderPassChange()) {
+        _activeRenderPassVersion = version;
+        const UsdStageRefPtr stage = _proxyShapeData->UsdStage();
+        _renderPassResolver->SetRenderPass(stage, MayaUsd::getActiveRenderPass(stage));
+    }
+
+    // Dirty when the path changed, and when the stage changed the pass or a collection.
+    if (_renderPassResolver->IsDirty()) {
+        MProfilingScope subProfilingScope(
+            HdVP2RenderDelegate::sProfilerCategory, MProfiler::kColorC_L1, "UpdateRenderPass");
+        bool changed = false;
+        _producer->SetRenderPassCollections(_renderPassResolver->Resolve(&changed));
+
+        // The selection names instances by their number among the drawn ones,
+        // which a pass that shows or hides instances changes: build it again,
+        // or another instance than the selected one would be highlighted.
+        if (changed) {
+            _selectionChanged = true;
+        }
+    }
+}
+#endif // MAYAUSD_VP2_RENDER_PASS_FILTER
 
 void ProxyRenderDelegate::_PopulateCleanup()
 {

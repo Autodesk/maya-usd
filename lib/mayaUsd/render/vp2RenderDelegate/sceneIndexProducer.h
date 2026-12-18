@@ -19,6 +19,7 @@
 #include "sceneIndex/fallbackExtentSceneIndex.h"
 #include "sceneIndex/implicitDoubleSidedSceneIndex.h"
 #include "sceneIndex/legacyMaterialBindingsSceneIndex.h"
+#include "sceneIndex/renderPassSceneIndex.h"
 #include "sceneIndex/subtreeScopingSceneIndex.h"
 #include "usdProducer.h"
 
@@ -126,6 +127,8 @@ public:
     bool CanSetExcludedPaths() const override { return true; }
     void SetExcludedPaths(const SdfPathVector& excludedPaths) override;
 
+    void SetRenderPassCollections(const HdVP2RenderPassCollections& collections) override;
+
     void ApplyPendingUpdates() override;
     bool FlushDeferredUpdates() override;
 
@@ -223,7 +226,10 @@ private:
 
 #if PXR_VERSION < 2608
     //! The instance ids, as HdVP2Mesh indexes instances, one selection covers.
-    VtIntArray _SelectedInstanceIds(const HdSelectionSchema& selection);
+    //! \param selectedPath The path that was selected, which native instances
+    //!        are looked up by in their instancer.
+    VtIntArray
+    _SelectedInstanceIds(const HdSelectionSchema& selection, const SdfPath& selectedPath);
 #endif
 
     /*! \brief  Converts a render index path back into a path in this chain.
@@ -287,6 +293,13 @@ private:
     //! resyncs all fall in excluded subtrees adds those prims anyway. They have
     //! no data and draw nothing. See Initialize.
     HdsiPrefixPathPruningSceneIndexRefPtr _exclusionPruning;
+
+    //! Applies the collections of the render pass the proxy shape previews.
+    //! Sits just after the UsdImaging chain, on stage paths, so the expressions
+    //! of the collections apply as authored, and ahead of the material binding
+    //! resolving, so the materials only pruned prims bind are pruned too.
+    HdVP2RenderPassSceneIndexRefPtr _renderPassPruning;
+    HdVP2RenderPassSceneIndexRefPtr _renderPassFilter;
 
     //! Pass-through just above the material binding resolving and the unbound material pruning,
     //! where the resolved bindings exist and a dirty notice reaches both. Null when the material

@@ -365,6 +365,11 @@ protected:
         UpdatePrimvarInfoFunc& updatePrimvarInfo,
         ErasePrimvarInfoFunc&  erasePrimvarInfo);
 
+    //! Whether the prim, or its instancer, has a primvar of that name. The primvar sources
+    //! are updated from the primvars that exist only, so one that went away has to be looked
+    //! for to be forgotten.
+    bool _HasPrimvar(HdSceneDelegate* sceneDelegate, HdRprim& refThis, const TfToken& name);
+
     //! Resolve any HdExtComputation which supplies one of \p requiredPrimvars, and feed the
     //! computed value back through \p updatePrimvarInfo, replacing the authored primvar.
     //! This is how UsdSkel delivers deformed points to the render delegate: UsdImaging

@@ -1415,8 +1415,16 @@ void HdVP2BasisCurves::_UpdatePrimvarSources(
     ErasePrimvarInfoFunc erasePrimvarInfo
         = [this](const TfToken& name) { _curvesSharedData._primvarSourceMap.erase(name); };
 
+    bool displayColorUpdated = false;
+    bool displayOpacityUpdated = false;
+
     UpdatePrimvarInfoFunc updatePrimvarInfo
-        = [this](const TfToken& name, const VtValue& value, const HdInterpolation interpolation) {
+        = [&](const TfToken& name, const VtValue& value, const HdInterpolation interpolation) {
+              if (name == HdTokens->displayColor) {
+                  displayColorUpdated = true;
+              } else if (name == HdTokens->displayOpacity) {
+                  displayOpacityUpdated = true;
+              }
               _curvesSharedData._primvarSourceMap[name] = { value, interpolation };
           };
 
@@ -1427,6 +1435,19 @@ void HdVP2BasisCurves::_UpdatePrimvarSources(
     // there are any HdExtComputation which should replace primvar data or fill in for a
     // missing primvar. This is what makes UsdSkel-skinned curves deform.
     _UpdateComputedPrimvarSourcesGeneric(sceneDelegate, requiredPrimvars, *this, updatePrimvarInfo);
+
+    // Only the primvars the prim has are looked at above, so a colour or an opacity it no
+    // longer has would be kept, and the curves would stay drawn with it. Without it, the
+    // default is used again.
+    const auto forgetIfRemoved = [&](const TfToken& name, bool updated) {
+        if (!updated && HdChangeTracker::IsPrimvarDirty(dirtyBits, GetId(), name)
+            && _curvesSharedData._primvarSourceMap.count(name) != 0
+            && !_HasPrimvar(sceneDelegate, *this, name)) {
+            erasePrimvarInfo(name);
+        }
+    };
+    forgetIfRemoved(HdTokens->displayColor, displayColorUpdated);
+    forgetIfRemoved(HdTokens->displayOpacity, displayOpacityUpdated);
 }
 
 /*! \brief  Create render item for smoothHull repr.
