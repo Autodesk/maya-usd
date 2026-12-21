@@ -431,7 +431,13 @@ void LayerEditorWidget::updateTreeContainerBorder(QWidget*, QWidget* now)
     if (!_treeContainer)
         return;
 
-    const bool focused = now && _treeContainer->isAncestorOf(now);
+    // Setting a style sheet repolishes every descendant, including an open dialog parented
+    // inside the container, which can drop a click in progress. Only restyle on a change.
+    static const char* kFocusedProperty = "treeContainerFocused";
+    const bool         focused = now && _treeContainer->isAncestorOf(now);
+    if (focused == _treeContainer->property(kFocusedProperty).toBool())
+        return;
+    _treeContainer->setProperty(kFocusedProperty, focused);
     updateTreeContainerStyle(focused);
 }
 
