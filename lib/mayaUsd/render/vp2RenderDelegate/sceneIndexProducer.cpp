@@ -182,7 +182,7 @@ void HdVP2SceneIndexProducer::Initialize(
         // through native and point instancing. After the scope and the exclusions, so it sees
         // only what is in scope. See the restoring scene index after the implicit surface
         // conversion further down.
-        _doubleSidedTagging = HdVP2DoubleSidedTaggingSceneIndex::New(_rootOverrides);
+        _doubleSidedTagging = HdVP2DoubleSidedTaggingSceneIndex::New(_renderPassPruning);
 
         // UsdImagingDelegate honored a material:binding on a prim that does not apply
         // MaterialBindingAPI; UsdImagingStageSceneIndex does not. This restores what it would
@@ -198,7 +198,6 @@ void HdVP2SceneIndexProducer::Initialize(
         // paths, ahead of the extent resolution, instancing and the draw mode scene index,
         // which read the extent there.
         _fallbackExtent = HdVP2FallbackExtentSceneIndex::New(_legacyMaterialBindings);
-
         return _fallbackExtent;
     };
 

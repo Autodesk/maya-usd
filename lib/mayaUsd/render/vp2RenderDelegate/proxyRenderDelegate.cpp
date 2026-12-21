@@ -20,7 +20,6 @@
 #include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
-#include "renderPassResolver.h"
 #include "renderPassSupport.h"
 #include "selectionProfiler.h"
 #include "tokens.h"

@@ -21,7 +21,6 @@ target_sources(${PROJECT_NAME}
         renderParam.cpp
         sampler.cpp
         selectionProfiler.cpp
-        sceneIndex/renderPassSceneIndex.cpp
         shader.cpp
         tokens.cpp
         usdImagingDelegateProducer.cpp
