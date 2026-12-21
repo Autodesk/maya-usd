@@ -22,6 +22,7 @@
 #include <mayaUsdUI/ui/mayaBatchRenderAllHandler.h>
 #include <mayaUsdUI/ui/mayaBatchRenderHandler.h>
 #include <mayaUsdUI/ui/mayaBatchRenderQueue.h>
+#include <usdLayerEditor/lib/utilSerialization.h>
 
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
@@ -734,8 +735,9 @@ protected:
     {
         previousEditsLocation
             = MGlobal::optionVarIntValue(kEditsLocationOptionVar, &hadEditsLocation);
-        // kIgnoreUSDEdits (3): Maya saves write no USD files or dialogs during the test.
-        MGlobal::setOptionVarValue(kEditsLocationOptionVar, 3);
+        // Maya saves write no USD files or dialogs during the test.
+        MGlobal::setOptionVarValue(
+            kEditsLocationOptionVar, UsdLayerEditor::Serialization::kIgnoreUSDEdits);
 
         resetScene();
         stage = createProxyShapeStage();
@@ -771,7 +773,7 @@ protected:
         }
         std::error_code ignored;
         std::filesystem::remove(sceneFile, ignored);
-        MGlobal::executeCommand("catchQuiet(eval(\"source \\\"saveChanges.mel\\\"\"))");
+        EXPECT_TRUE(MGlobal::executeCommand("source \"saveChanges.mel\""));
     }
 
     const MString kEditsLocationOptionVar {
@@ -785,7 +787,7 @@ protected:
     int                   saveCount { 0 };
 };
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSkipsACleanStage)
+TEST_F(SaveForBatchRenderTest, SkipsACleanStage)
 {
     ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
     ASSERT_FALSE(stage->GetSessionLayer()->IsDirty());
@@ -795,7 +797,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSkipsACleanStage)
     EXPECT_EQ(saveCount, 0);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderIgnoresDirtySessionLayer)
+TEST_F(SaveForBatchRenderTest, IgnoresDirtySessionLayer)
 {
     ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
     stage->GetSessionLayer()->SetComment("edited");
@@ -806,7 +808,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderIgnoresDirtySessionLayer)
     EXPECT_EQ(saveCount, 0);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderPromptsOnDirtySessionSubLayer)
+TEST_F(SaveForBatchRenderTest, PromptsOnDirtySessionSubLayer)
 {
     ASSERT_FALSE(stage->GetRootLayer()->IsDirty());
     auto subLayer = SdfLayer::CreateAnonymous("sessionSubLayer");
@@ -819,7 +821,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderPromptsOnDirtySessionSubLayer)
     EXPECT_EQ(saveCount, 1);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSavesAtMostOnce)
+TEST_F(SaveForBatchRenderTest, SavesAtMostOnce)
 {
     stage->GetRootLayer()->SetComment("edited");
 
@@ -828,7 +830,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderSavesAtMostOnce)
     EXPECT_EQ(saveCount, 1);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderDoesNotSaveOnDontSave)
+TEST_F(SaveForBatchRenderTest, DoesNotSaveOnDontSave)
 {
     stage->GetRootLayer()->SetComment("edited");
     setSaveChangesAnswer("dontSave");
@@ -839,7 +841,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderDoesNotSaveOnDontSave)
     EXPECT_EQ(sceneModified(), 1);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderStopsOnCancel)
+TEST_F(SaveForBatchRenderTest, StopsOnCancel)
 {
     stage->GetRootLayer()->SetComment("edited");
     setSaveChangesAnswer("cancel");
@@ -850,7 +852,7 @@ TEST_F(SaveForBatchRenderTest, SaveForBatchRenderStopsOnCancel)
     EXPECT_EQ(sceneModified(), 1);
 }
 
-TEST_F(SaveForBatchRenderTest, SaveForBatchRenderAsksWhenOnlyUsdIsModified)
+TEST_F(SaveForBatchRenderTest, AsksWhenOnlyUsdIsModified)
 {
     stage->GetRootLayer()->SetComment("edited");
     ASSERT_TRUE(MGlobal::executeCommand("file -modified 0"));

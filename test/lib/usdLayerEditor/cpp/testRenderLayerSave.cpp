@@ -664,49 +664,9 @@ TEST(RenderLayerSave, SaveLayerWithFormat_RootWrittenToAnotherFileIsReanchored)
 
 class RenderLayerSaveDialogTest : public LayerEditorTestFixture
 {
-};
-
-// Each row derives its suggested file from its own layer's number suffix, so a render
-// layer and a plain anonymous layer whose names end in the same digit land on the same
-// not-yet-existing path. okToSave would then reject the whole save.
-TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_CollidingSuggestedPathsAreDisambiguated)
-{
-    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_0");
-    stubRenderLayers({ renderLayer });
-
-    SaveLayersDialog dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
-
-    std::set<std::string> paths;
-    int                   rowCount = 0;
-    for (auto* pathEdit : dlg.findChildren<QLineEdit*>()) {
-        ++rowCount;
-        paths.insert(pathEdit->text().toStdString());
-    }
-
-    EXPECT_GE(rowCount, 2) << "the stub stage's anonymous layer plus the render layer";
-    EXPECT_EQ(paths.size(), static_cast<size_t>(rowCount)) << "suggested paths must be unique";
-}
-
-TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_ActiveRenderLayerIsListedOnce)
-{
-    auto stage = _sessionState.stageEntry()._stage;
-    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
-    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
-    stubRenderLayers({ renderLayer });
-
-    PXR_NS::TfErrorMark mark;
-    SaveLayersDialog    dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
-
-    EXPECT_EQ(dlg.stageLayers().count(renderLayer), 1u);
-    EXPECT_NE(dlg.findEntry(renderLayer), nullptr);
-    EXPECT_TRUE(mark.IsClean()) << "no 'Failed verification' from SaveLayerPathRow";
-}
-
-TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_SaveAll_SavesTargetedRenderLayerOnce)
-{
-    for (const bool anonymousRoot : { false, true }) {
-        SCOPED_TRACE(anonymousRoot ? "anonymous root" : "file-backed root");
-
+protected:
+    void saveAllWithTargetedRenderLayer(bool anonymousRoot)
+    {
         ScopedTempDir saveDir(anonymousRoot ? "le_save_all_anon_root" : "le_save_all_file_root");
         FileSystemFns fsFns = layerEditorDCCFunctions().fileSystem;
         fsFns.getDCCSceneDir = [&saveDir]() { return saveDir.path(); };
@@ -753,9 +713,8 @@ TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_SaveAll_SavesTargetedRenderLa
         EXPECT_TRUE(dlg.layersWithErrorPairs().isEmpty());
         EXPECT_TRUE(dlg.layersNotSaved().isEmpty());
 
-        const auto   usdFiles = usdFilesInDir(saveDir.path());
-        const size_t expectedFiles = anonymousRoot ? 2u : 1u;
-        EXPECT_EQ(usdFiles.size(), expectedFiles);
+        // The anonymous root is saved as well.
+        EXPECT_EQ(usdFilesInDir(saveDir.path()).size(), anonymousRoot ? 2u : 1u);
 
         const auto subPaths = stage->GetSessionLayer()->GetSubLayerPaths();
         ASSERT_EQ(subPaths.size(), 1u);
@@ -764,6 +723,54 @@ TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_SaveAll_SavesTargetedRenderLa
         EXPECT_TRUE(fs::filesystem::exists(savedLayer->GetRealPath()));
         EXPECT_EQ(stage->GetEditTarget().GetLayer(), savedLayer);
     }
+};
+
+// Each row derives its suggested file from its own layer's number suffix, so a render
+// layer and a plain anonymous layer whose names end in the same digit land on the same
+// not-yet-existing path. okToSave would then reject the whole save.
+TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_CollidingSuggestedPathsAreDisambiguated)
+{
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_0");
+    stubRenderLayers({ renderLayer });
+
+    SaveLayersDialog dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
+
+    std::set<std::string> paths;
+    int                   rowCount = 0;
+    for (auto* pathEdit : dlg.findChildren<QLineEdit*>()) {
+        ++rowCount;
+        paths.insert(pathEdit->text().toStdString());
+    }
+
+    EXPECT_GE(rowCount, 2) << "the stub stage's anonymous layer plus the render layer";
+    EXPECT_EQ(paths.size(), static_cast<size_t>(rowCount)) << "suggested paths must be unique";
+}
+
+TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_ActiveRenderLayerIsListedOnce)
+{
+    auto stage = _sessionState.stageEntry()._stage;
+    auto renderLayer = PXR_NS::SdfLayer::CreateAnonymous("RenderLayer_1");
+    setActiveRenderLayer(stage, renderLayer->GetIdentifier());
+    stubRenderLayers({ renderLayer });
+
+    PXR_NS::TfErrorMark mark;
+    SaveLayersDialog    dlg(&_sessionState, _mainWindow, /*isExporting=*/false);
+
+    EXPECT_EQ(dlg.stageLayers().count(renderLayer), 1u);
+    EXPECT_NE(dlg.findEntry(renderLayer), nullptr);
+    EXPECT_TRUE(mark.IsClean()) << "no 'Failed verification' from SaveLayerPathRow";
+}
+
+TEST_F(RenderLayerSaveDialogTest, SaveLayersDialog_SaveAll_SavesTargetedRenderLayerOnce)
+{
+    saveAllWithTargetedRenderLayer(/*anonymousRoot=*/false);
+}
+
+TEST_F(
+    RenderLayerSaveDialogTest,
+    SaveLayersDialog_SaveAll_AnonymousRoot_SavesTargetedRenderLayerOnce)
+{
+    saveAllWithTargetedRenderLayer(/*anonymousRoot=*/true);
 }
 
 } // namespace UsdLayerEditor
