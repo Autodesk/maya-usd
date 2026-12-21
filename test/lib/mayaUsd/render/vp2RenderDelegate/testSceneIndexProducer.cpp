@@ -17,13 +17,17 @@
 #include <mayaUsd/render/vp2RenderDelegate/sceneIndexProducer.h>
 
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/selection.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/unitTestNullRenderDelegate.h>
+#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/cube.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdShade/material.h>
@@ -32,10 +36,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <ostream>
+#include <set>
 #include <string>
 #include <tuple>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -50,6 +58,7 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace {
 
 const SdfPath kMaterial("/Looks/Red");
+const SdfPath kProducerId("/Producer");
 
 enum class Binding
 {
@@ -117,7 +126,7 @@ struct Fixture
         : renderIndex(HdRenderIndex::New(&delegate, HdDriverVector()))
         , producer(new HdVP2SceneIndexProducer())
     {
-        producer->Initialize(renderIndex.get(), SdfPath("/Producer"), false);
+        producer->Initialize(renderIndex.get(), kProducerId, false);
         producer->Populate(stage, SdfPath::AbsoluteRootPath(), {});
     }
 
@@ -164,6 +173,156 @@ void PrintTo(Binding binding, std::ostream* os) { *os << name(binding); }
 class RestoredMaterial : public testing::TestWithParam<std::tuple<Binding, SdfPath>>
 {
 };
+
+// Authors a native instance of prototype at path.
+void addNativeInstance(const UsdStageRefPtr& stage, const SdfPath& path, const SdfPath& prototype)
+{
+    UsdPrim instance = stage->DefinePrim(path, TfToken("Xform"));
+    instance.GetReferences().AddInternalReference(prototype);
+    instance.SetInstanceable(true);
+}
+
+// Authors a point instancer at path drawing count copies of a cube, with the given ids hidden.
+void addPointInstancer(
+    const UsdStageRefPtr&       stage,
+    const SdfPath&              path,
+    int                         count,
+    const std::vector<int64_t>& invisibleIds)
+{
+    const SdfPath prototype = path.AppendPath(SdfPath("Protos/Proto"));
+    UsdGeomXform::Define(stage, prototype.GetParentPath());
+    UsdGeomXform::Define(stage, prototype);
+    UsdGeomCube::Define(stage, prototype.AppendChild(TfToken("Cube")));
+
+    UsdGeomPointInstancer instancer = UsdGeomPointInstancer::Define(stage, path);
+    instancer.CreatePrototypesRel().AddTarget(prototype);
+    instancer.CreateProtoIndicesAttr().Set(VtIntArray(count, 0));
+    VtVec3fArray positions(count);
+    for (int i = 0; i < count; ++i) {
+        positions[i] = GfVec3f(static_cast<float>(i), 0.0f, 0.0f);
+    }
+    instancer.CreatePositionsAttr().Set(positions);
+    instancer.CreateInvisibleIdsAttr().Set(VtInt64Array(invisibleIds.begin(), invisibleIds.end()));
+}
+
+// Nested native instancing and point instancing:
+// - /Outers/O0..O2 are native instances of /Outer, which holds a cube, a native instance of
+//   /Inner (two nesting levels) and a point instancer.
+// - /Trees is a point instancer with one hidden instance, so its mask matters.
+UsdStageRefPtr makeInstancingStage()
+{
+    UsdStageRefPtr stage = UsdStage::CreateInMemory();
+
+    stage->CreateClassPrim(SdfPath("/Inner"));
+    UsdGeomCube::Define(stage, SdfPath("/Inner/Cube"));
+
+    stage->CreateClassPrim(SdfPath("/Outer"));
+    UsdGeomCube::Define(stage, SdfPath("/Outer/Body"));
+    addNativeInstance(stage, SdfPath("/Outer/Nested"), SdfPath("/Inner"));
+    addPointInstancer(stage, SdfPath("/Outer/Scatter"), 2, {});
+
+    UsdGeomXform::Define(stage, SdfPath("/Outers"));
+    for (int i = 0; i < 3; ++i) {
+        addNativeInstance(stage, SdfPath("/Outers/O" + std::to_string(i)), SdfPath("/Outer"));
+    }
+
+    addPointInstancer(stage, SdfPath("/Trees"), 4, { 2 });
+    return stage;
+}
+
+// How many instances Hydra draws the rprim with: the product, over the instancers above it, of
+// the instances each draws the level below with. 1 for an rprim that is not instanced.
+size_t drawnInstanceCount(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& rprim)
+{
+    size_t  count = 1;
+    SdfPath path = rprim;
+    for (int depth = 0; depth < 16; ++depth) {
+        const HdPathArrayDataSourceHandle instancedBy
+            = HdInstancedBySchema::GetFromParent(sceneIndex->GetPrim(path).dataSource).GetPaths();
+        const VtArray<SdfPath> instancers
+            = instancedBy ? instancedBy->GetTypedValue(0.0f) : VtArray<SdfPath>();
+        if (instancers.empty()) {
+            break;
+        }
+        const SdfPath             instancer = instancers.AsConst()[0];
+        HdInstancerTopologySchema topology
+            = HdInstancerTopologySchema::GetFromParent(sceneIndex->GetPrim(instancer).dataSource);
+        count *= topology.ComputeInstanceIndicesForProto(path).size();
+        path = instancer;
+    }
+    return count;
+}
+
+struct ScenePath
+{
+    SdfPath            path;
+    HdInstancerContext instancerContext;
+};
+
+// What HdxPrimOriginInfo resolves for one instance of an rprim: the answer the producer must
+// match.
+ScenePath hdxScenePath(const Fixture& fixture, const SdfPath& rprim, int instanceIndex)
+{
+    HdxPickHit hit {};
+    hit.objectId = rprim;
+    hit.instanceIndex = instanceIndex;
+    const HdxPrimOriginInfo info
+        = HdxPrimOriginInfo::FromPickHit(fixture.renderIndex->GetTerminalSceneIndex(), hit);
+
+    SdfPath path = info.GetFullPath();
+    if (path.IsEmpty()) {
+        // Without a primOrigin, the producer answers with the rprim's path in its chain.
+        path = rprim.ReplacePrefix(kProducerId, SdfPath::AbsoluteRootPath());
+    }
+    return { path, info.ComputeInstancerContext() };
+}
+
+// What the producer resolved for all instances of all its rprims.
+struct Resolved
+{
+    std::set<SdfPath> paths;
+    std::set<SdfPath> instancers; //!< From the instancer contexts.
+};
+
+// Checks the producer against HdxPrimOriginInfo for every instance of every rprim, both one at a
+// time (with the instancer context) and in one batch.
+Resolved expectScenePathsMatchHdx(const Fixture& fixture)
+{
+    const HdSceneIndexBaseRefPtr terminal = fixture.renderIndex->GetTerminalSceneIndex();
+
+    Resolved resolved;
+    for (const SdfPath& rprim : fixture.renderIndex->GetRprimIds()) {
+        if (!rprim.HasPrefix(kProducerId)) {
+            continue;
+        }
+        SCOPED_TRACE(rprim.GetString());
+
+        std::vector<int> instanceIndexes;
+        SdfPathVector    expectedPaths;
+        const int        count = static_cast<int>(drawnInstanceCount(terminal, rprim));
+        for (int i = 0; i < count; ++i) {
+            const ScenePath    expected = hdxScenePath(fixture, rprim, i);
+            HdInstancerContext instancerContext;
+            EXPECT_EQ(
+                fixture.producer->GetScenePrimPath(rprim, i, &instancerContext), expected.path)
+                << "instance " << i;
+            EXPECT_EQ(instancerContext, expected.instancerContext) << "instance " << i;
+
+            instanceIndexes.push_back(i);
+            expectedPaths.push_back(expected.path);
+            resolved.paths.insert(expected.path);
+            for (const auto& entry : expected.instancerContext) {
+                resolved.instancers.insert(entry.first);
+            }
+        }
+
+        // In one batch, in reverse order, since callers read the result by position.
+        std::reverse(instanceIndexes.begin(), instanceIndexes.end());
+        std::reverse(expectedPaths.begin(), expectedPaths.end());
+        EXPECT_EQ(fixture.producer->GetScenePrimPaths(rprim, instanceIndexes), expectedPaths);
+    }
+    return resolved;
+}
 
 } // namespace
 
@@ -251,4 +410,68 @@ TEST(HdVP2SceneIndexProducer, selectedGprimDoesNotSelectGprimBelowIt)
     EXPECT_EQ(selected, SdfPathVector({ fixture.producer->ToIndexPath(parent) }));
 
     fixture.producer->ClearSelection();
+}
+
+// GetScenePrimPath(s) must give the same answers as HdxPrimOriginInfo (FromPickHit, GetFullPath,
+// ComputeInstancerContext), with path caching off, on, and re-enabled after a stage edit. This
+// catches a USD upgrade that changes HdxPrimOriginInfo's results.
+TEST(HdVP2SceneIndexProducer, scenePrimPathsMatchHdxPrimOriginInfo)
+{
+    UsdStageRefPtr stage = makeInstancingStage();
+    Fixture        fixture(stage);
+
+    // Guards against both sides agreeing on wrong or empty answers.
+    const auto expectResolves = [](const Resolved& resolved, int outerInstances) {
+        for (int i = 0; i < outerInstances; ++i) {
+            const SdfPath outer("/Outers/O" + std::to_string(i));
+            EXPECT_EQ(resolved.paths.count(outer.AppendPath(SdfPath("Body"))), 1u) << outer;
+            EXPECT_EQ(resolved.paths.count(outer.AppendPath(SdfPath("Nested/Cube"))), 1u) << outer;
+            EXPECT_EQ(
+                resolved.paths.count(outer.AppendPath(SdfPath("Scatter/Protos/Proto/Cube"))), 1u)
+                << outer;
+            EXPECT_EQ(resolved.instancers.count(outer.AppendChild(TfToken("Scatter"))), 1u)
+                << outer;
+        }
+        EXPECT_EQ(resolved.paths.count(SdfPath("/Trees/Protos/Proto/Cube")), 1u);
+        EXPECT_EQ(resolved.instancers.count(SdfPath("/Trees")), 1u);
+    };
+
+    {
+        SCOPED_TRACE("caching off");
+        expectResolves(expectScenePathsMatchHdx(fixture), 3);
+    }
+
+    fixture.producer->SetPathCachingEnabled(true);
+    {
+        SCOPED_TRACE("caching on, filling the cache");
+        expectScenePathsMatchHdx(fixture);
+    }
+    {
+        SCOPED_TRACE("caching on, reading the cache");
+        expectResolves(expectScenePathsMatchHdx(fixture), 3);
+    }
+
+    // Add an outer instance and show every tree. A cache kept from before the edit would miss
+    // O3 and use the old instance counts.
+    addNativeInstance(stage, SdfPath("/Outers/O3"), SdfPath("/Outer"));
+    UsdGeomPointInstancer(stage->GetPrimAtPath(SdfPath("/Trees")))
+        .GetInvisibleIdsAttr()
+        .Set(VtInt64Array());
+    fixture.producer->ApplyPendingUpdates();
+
+    fixture.producer->SetPathCachingEnabled(true);
+    {
+        SCOPED_TRACE("caching re-enabled after a stage edit");
+        expectResolves(expectScenePathsMatchHdx(fixture), 4);
+    }
+    {
+        SCOPED_TRACE("caching re-enabled after a stage edit, reading the cache");
+        expectScenePathsMatchHdx(fixture);
+    }
+
+    fixture.producer->SetPathCachingEnabled(false);
+    {
+        SCOPED_TRACE("caching off after a stage edit");
+        expectResolves(expectScenePathsMatchHdx(fixture), 4);
+    }
 }
