@@ -143,18 +143,18 @@ TEST(SessionLayerIdsTest, NestedHierarchy_OnlyContainsSessionLayersAndTheirSubla
 #if PXR_VERSION >= 2308
 TEST(SessionLayerIdsTest, SubLayerExpression_IsResolved)
 {
-    // The active render layer is a session sublayer set through an expression.
+    // A session sub-layer given through an expression is resolved.
     auto stage = UsdStage::CreateInMemory();
     auto session = stage->GetSessionLayer();
-    auto renderLayer = SdfLayer::CreateAnonymous("RenderLayer_1");
+    auto subLayer = SdfLayer::CreateAnonymous("Layer_1");
     session->SetExpressionVariables(
-        VtDictionary { { "adskActiveRenderLayer", VtValue(renderLayer->GetIdentifier()) } });
-    session->GetSubLayerPaths().Insert(0, "`${adskActiveRenderLayer}`");
-    ASSERT_TRUE(stage->HasLocalLayer(renderLayer));
+        VtDictionary { { "layerVar", VtValue(subLayer->GetIdentifier()) } });
+    session->GetSubLayerPaths().Insert(0, "`${layerVar}`");
+    ASSERT_TRUE(stage->HasLocalLayer(subLayer));
 
     EXPECT_EQ(
         Layers::getSessionLayerIds(stage),
-        (std::set<std::string> { session->GetIdentifier(), renderLayer->GetIdentifier() }));
+        (std::set<std::string> { session->GetIdentifier(), subLayer->GetIdentifier() }));
 }
 
 TEST(SessionLayerIdsTest, UnresolvedSubLayers_AreSkipped)

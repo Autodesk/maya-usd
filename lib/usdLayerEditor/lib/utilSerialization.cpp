@@ -567,6 +567,10 @@ SdfLayerRefPtr saveAnonymousLayer(
     if (std::find(renderLayers.begin(), renderLayers.end(), anonLayer) != renderLayers.end()) {
         UsdLayerEditor::renderLayerSaved(
             stage, anonLayer->GetIdentifier(), newLayer->GetIdentifier());
+        // The render layer manager swaps the session sub-layer, which drops the edit target.
+        if (wasTargetLayer) {
+            updateTargetLayer(stage, newLayer);
+        }
     }
 
     // Now replace the layer in the parent, using a relative path if requested.
@@ -639,21 +643,31 @@ void ensureUSDFileExtension(std::string& filePath)
     }
 }
 
-// Render layers are registry-owned, so a layer stack walk misses the inactive ones.
+// Render layers are registry-owned, so a layer stack walk misses the inactive ones. The active
+// one is also a session sub-layer the walk found: the registry entry replaces it, as the render
+// layer manager repoints that sub-layer when the layer is saved.
 void appendRenderLayers(const UsdStageRefPtr& stage, StageLayersToSave& layersInfo)
 {
+    auto& anonLayers = layersInfo._anonLayers;
+    auto& dirtyLayers = layersInfo._dirtyFileBackedLayers;
     for (const auto& layer : getSaveableRenderLayers(stage)) {
         if (layer->IsAnonymous()) {
+            anonLayers.erase(
+                std::remove_if(
+                    anonLayers.begin(),
+                    anonLayers.end(),
+                    [&layer](const LayerInfo& info) { return info.layer == layer; }),
+                anonLayers.end());
             LayerInfo info;
             info.stage = stage;
             info.layer = layer;
             info.parent._layerParent = nullptr;
             // Saved before the root layer: the render layer registry is root layer metadata
             // holding the render layers' identifiers, and is updated as each one is saved.
-            layersInfo._anonLayers.insert(layersInfo._anonLayers.begin(), info);
-        } else {
+            anonLayers.insert(anonLayers.begin(), info);
+        } else if (std::find(dirtyLayers.begin(), dirtyLayers.end(), layer) == dirtyLayers.end()) {
             // Saved in place, so the registry entry stays valid.
-            layersInfo._dirtyFileBackedLayers.push_back(layer);
+            dirtyLayers.push_back(layer);
         }
     }
 }

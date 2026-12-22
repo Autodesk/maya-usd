@@ -40,8 +40,10 @@ bool isStageDirty(const PXR_NS::UsdStageRefPtr& stage)
     if (!stage)
         return false;
 
+    // MayaUSD writes the session layer into the scene without saving it, so it stays dirty.
+    const PXR_NS::SdfLayerHandle session = stage->GetSessionLayer();
     for (auto layer : stage->GetUsedLayers()) {
-        if (layer->IsDirty()) {
+        if (layer != session && layer->IsDirty()) {
             return true;
         }
     }
@@ -71,8 +73,10 @@ bool saveForBatchRender(const PXR_NS::UsdStageRefPtr& stage)
         return true;
     }
 
+    // saveChanges only asks when the scene is modified, and USD edits do not mark it.
+    MGlobal::executeCommand("file -modified 1");
     int     saveDialogResult = 0;
-    MStatus status = MGlobal::executeCommand("saveChanges(\"file -save\")", saveDialogResult);
+    MStatus status = MGlobal::executeCommand("saveChanges(\"\")", saveDialogResult);
     if (!status || !saveDialogResult) {
         MGlobal::displayInfo(MString("Batch render canceled by user."));
         return false;

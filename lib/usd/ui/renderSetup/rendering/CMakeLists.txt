@@ -28,6 +28,7 @@ target_sources(${PROJECT_NAME}
 mayaUsd_promoteHeaderList(
     HEADERS
         childProcesses.h
+        mayaBatchRender.h
         mayaBatchRenderAllHandler.h
         mayaBatchRenderHandler.h
         mayaBatchRenderQueue.h

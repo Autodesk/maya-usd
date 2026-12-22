@@ -17,6 +17,8 @@
 #ifndef MAYAUSDUI_USD_RENDERSETUP_MAYABATCHRENDER_H
 #define MAYAUSDUI_USD_RENDERSETUP_MAYABATCHRENDER_H
 
+#include <mayaUsdUI/ui/api.h>
+
 #include <pxr/usd/usd/stage.h>
 
 #include <maya/MString.h>
@@ -33,7 +35,7 @@ MString utf8ToMString(const std::string& text);
 
 //! Offers to save the scene when a layer used by `stage` is dirty, since the batch process
 //! renders the saved files. Returns false when the user cancels.
-bool saveForBatchRender(const PXR_NS::UsdStageRefPtr& stage);
+MAYAUSD_UI_PUBLIC bool saveForBatchRender(const PXR_NS::UsdStageRefPtr& stage);
 
 //! The batchRender command for the current renderer, with `extraOptions` appended to the Render
 //! flags. It renders `sceneFile` when given, otherwise a copy of the scene Maya writes for it.
