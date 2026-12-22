@@ -229,9 +229,6 @@ bool finalize(bool exiting)
     UsdUfe::setRegisterStringFn(nullptr);
     UsdUfe::setTranslateStringFn(nullptr);
 
-    // Same for the duplicate extras hook.
-    UsdUfe::setDuplicateExtrasFn(nullptr);
-
     return true;
 }
 

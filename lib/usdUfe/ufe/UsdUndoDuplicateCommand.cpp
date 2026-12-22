@@ -108,6 +108,8 @@ UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 
 void UsdUndoDuplicateCommand::execute()
 {
+    InAddOrDeleteOperation ad;
+
     UsdUndoBlock undoBlock(&_undoableItem);
 
     UsdPrim prim = ufePathToPrim(_ufeSrcPath, _srcStage);
@@ -198,8 +200,18 @@ void UsdUndoDuplicateCommand::execute()
     }
 }
 
-void UsdUndoDuplicateCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateCommand::undo()
+{
+    InAddOrDeleteOperation ad;
 
-void UsdUndoDuplicateCommand::redo() { _undoableItem.redo(); }
+    _undoableItem.undo();
+}
+
+void UsdUndoDuplicateCommand::redo()
+{
+    InAddOrDeleteOperation ad;
+
+    _undoableItem.redo();
+}
 
 } // namespace USDUFE_NS_DEF
