@@ -16,50 +16,91 @@
 #ifndef HDVP2_GAUSSIAN_SPLAT_H
 #define HDVP2_GAUSSIAN_SPLAT_H
 
+#include "material.h"
 #include "mayaPrimCommon.h"
 #include "renderDelegate.h"
+#include "shader.h"
 
 #include <pxr/imaging/hd/enums.h>
 #include <pxr/imaging/hd/rprim.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/pxr.h>
+#include <pxr/usd/usd/prim.h>
 
 #include <maya/MHWGeometry.h>
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace MAYAUSD_NS_DEF {
+
+//! The customData values the splat prims read, to tell whether an edit concerns them.
+std::vector<PXR_NS::VtValue> HdVP2GaussianSplatReadCustomData(const PXR_NS::UsdPrim& prim);
+
+//! The arrays fetched by one Sync, and the splats kept for drawing. Defined in the source file.
+struct HdVP2GaussianSplatUpdateData;
+
+//! What a splat prim draws, from its draw mode customData.
+enum class HdVP2GaussianSplatDrawMode
+{
+    kFollowViewport,
+    kSplats,
+    kPoints,
+    kSplatsAndPoints,
+    kBoundingBox
+};
+
+//! SH texture of a splat prim, only touched in commits.
+struct HdVP2GaussianSplatSHTexture
+{
+    PXR_NS::HdVP2TextureUniquePtr _texture;
+};
+
+//! Highest SH degree the splats are drawn with. The value of each quality is its SH degree.
+enum class HdVP2GaussianSplatRadianceQuality
+{
+    kStatic = 0,
+    kLow = 1,
+    kMed = 2,
+    kHigh = 3
+};
 
 /*! \brief  HdVP2GaussianSplat-specific data shared among all its draw items.
     \class  HdVP2GaussianSplatSharedData
 */
 struct HdVP2GaussianSplatSharedData
 {
-    //! Number of splats. Zero when there are no usable positions.
+    //! Number of drawn splats. Zero when there are no usable positions.
     size_t _numSplats { 0 };
 
     //! Position buffer.
     std::shared_ptr<MHWRender::MVertexBuffer> _positionsBuffer = nullptr;
 
-    //! Color (SH0 rgb) and opacity buffer (float4). Null when it cannot be acquired.
+    //! Color (SH0 rgb) and opacity buffer (float4).
     std::shared_ptr<MHWRender::MVertexBuffer> _colorOpacityBuffer = nullptr;
 
-    //! Whether the splats are drawn with their colors: they have usable SH coefficients and their
-    //! opacities, scales and orientations are coherent, else they are drawn with the default color.
-    //! An attribute is coherent when it is usable, or not authored (the default then applies). An
-    //! authored attribute that has too few values or an unsupported type is not coherent.
-    bool _hasSplatColors { false };
-
-    //! Diagonal of the object-space covariance matrix (float3, xx yy zz). Null when it cannot be
-    //! acquired.
+    //! Diagonal of the object-space covariance matrix (float3, xx yy zz).
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceDiagonalBuffer = nullptr;
 
-    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy). Null when it
-    //! cannot be acquired.
+    //! Bottom left triangle of the object-space covariance matrix (float3, yx zx zy).
     std::shared_ptr<MHWRender::MVertexBuffer> _covarianceBottomLeftBuffer = nullptr;
 
-    //! Render tag of the Rprim.
+    //! Index of each drawn splat (float), to read its SH texels.
+    std::shared_ptr<MHWRender::MVertexBuffer> _splatIndexBuffer = nullptr;
+
+    //! Opaque SH0 color (float4) of each point. Null when the points use the constant color shader.
+    std::shared_ptr<MHWRender::MVertexBuffer> _pointsColorBuffer = nullptr;
+
+    //! Effective draw mode: the authored one, or the bounding box when the data is invalid.
+    HdVP2GaussianSplatDrawMode _drawMode { HdVP2GaussianSplatDrawMode::kFollowViewport };
+
+    HdVP2GaussianSplatRadianceQuality _radianceQuality { HdVP2GaussianSplatRadianceQuality::kHigh };
+
+    //! SH degree the splats are drawn with. Above 0 the splat item uses the Rprim's own shader,
+    //! which evaluates the SH texture.
+    size_t _shDegree { 0 };
+
     PXR_NS::TfToken _renderTag;
 };
 
@@ -67,6 +108,10 @@ struct HdVP2GaussianSplatSharedData
     \class  HdVP2GaussianSplat
 
     Splats are drawn as quads expanded by a geometry shader, with stochastic opacity.
+
+    One repr owns the draw items: the splat item, the bounding box item, the points item and the
+    selection bounding box item. The draw mode customData decides which of the first three are
+    enabled. When it follows the viewport, each item is drawn in the display style it stands for.
 */
 class HdVP2GaussianSplat final
     : public PXR_NS::HdRprim
@@ -95,27 +140,81 @@ protected:
     PXR_NS::TfToken& _RenderTag() override { return _splatSharedData._renderTag; }
 
 private:
-    void _UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate, const PXR_NS::TfToken& reprToken);
+    enum DrawItemIndex : size_t
+    {
+        kSplatItem = 0,
+        kBoundingBoxItem = 1,
+        kPointsItem = 2,
+        kSelectionBBoxItem = 3
+    };
 
-    void _UpdateDrawItem(PXR_NS::HdSceneDelegate* sceneDelegate, PXR_NS::HdVP2DrawItem* drawItem);
+    PXR_NS::HdReprSharedPtr _GetOwningRepr() const;
 
-    size_t _UpdatePositionsShaderBuffer(PXR_NS::HdSceneDelegate* sceneDelegate);
+    void _UpdateRepr(PXR_NS::HdSceneDelegate* sceneDelegate);
 
-    bool _UpdateColorOpacityShaderBuffer(
+    void _UpdateDrawItem(
         PXR_NS::HdSceneDelegate* sceneDelegate,
-        size_t                   numSplats,
-        bool                     validCovariance);
+        PXR_NS::HdVP2DrawItem*   drawItem,
+        DrawItemIndex            itemIndex);
 
-    bool _UpdateCovarianceShaderBuffers(PXR_NS::HdSceneDelegate* sceneDelegate, size_t numSplats);
+    MHWRender::MShaderInstance* _GetItemShader(DrawItemIndex itemIndex);
+
+    bool _ShouldEnableItem(const PXR_NS::HdVP2DrawItem* drawItem, DrawItemIndex itemIndex) const;
+
+    MHWRender::MGeometry::DrawMode _GetItemDrawMode(DrawItemIndex itemIndex) const;
+
+    HdVP2GaussianSplatUpdateData
+    _FetchUpdateData(PXR_NS::HdSceneDelegate* sceneDelegate, double density);
+
+    bool _UpdateSplatBuffers(const HdVP2GaussianSplatUpdateData& data);
+
+    void _ReleaseSplatBuffers();
+
+    void _ResetSplatShaderBuffers();
+
+    bool _UpdatePositionsShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdateColorOpacityShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdateSplatIndexShaderBuffer(const HdVP2GaussianSplatUpdateData& data);
+
+    void _UpdateSHTexture(const HdVP2GaussianSplatUpdateData& data, size_t degree);
+
+    void _ReleaseSHTexture();
+
+    bool _UpdateCovarianceShaderBuffers(const HdVP2GaussianSplatUpdateData& data);
+
+    bool _UpdatePointsShaderBuffers(const HdVP2GaussianSplatUpdateData& data);
 
     MHWRender::MRenderItem* _CreateSplatRenderItem(const MString& name) const;
 
+    MHWRender::MRenderItem* _CreateSplatBoundingBoxRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateSplatPointsRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateSelectionBBoxRenderItem(const MString& name) const;
+
+    MHWRender::MRenderItem* _CreateMaterialRenderItem(
+        const MString&                  name,
+        MHWRender::MGeometry::Primitive primitive,
+        MHWRender::MShaderInstance*     shader) const;
+
     enum DirtyBits : PXR_NS::HdDirtyBits
     {
-        DirtySelectionHighlight = PXR_NS::MayaUsdRPrim::DirtySelectionHighlight
+        DirtySelectionHighlight = PXR_NS::MayaUsdRPrim::DirtySelectionHighlight,
+        DirtyDisplayLayers = PXR_NS::MayaUsdRPrim::DirtyDisplayLayers
     };
 
     HdVP2GaussianSplatSharedData _splatSharedData;
+
+    //! Whether the missing extent was already warned about.
+    bool _warnedNoExtent { false };
+
+    //! Clone of the per-splat color shader, which holds the SH texture.
+    PXR_NS::HdVP2ShaderUniquePtr _shShader;
+
+    //! SH texture bound to _shShader, null when there is none.
+    std::shared_ptr<HdVP2GaussianSplatSHTexture> _shTexture;
 };
 
 } // namespace MAYAUSD_NS_DEF

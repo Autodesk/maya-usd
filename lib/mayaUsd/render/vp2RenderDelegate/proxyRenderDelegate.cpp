@@ -23,6 +23,10 @@
 #include "tokens.h"
 #include "usdProducer.h"
 
+#if PXR_VERSION >= 2605
+#include "gaussianSplatCustomDataListener.h"
+#endif
+
 #include <mayaUsd/base/tokens.h>
 #include <mayaUsd/nodes/proxyShapeBase.h>
 #include <mayaUsd/nodes/stageData.h>
@@ -683,6 +687,10 @@ void ProxyRenderDelegate::_ClearRenderDelegate()
 {
     // The order of deletion matters. Some orders cause crashes.
 
+#if PXR_VERSION >= 2605
+    _splatCustomDataListener.reset();
+#endif
+
     _producer.reset();
     _taskController.reset();
     _renderIndex.reset();
@@ -895,6 +903,15 @@ bool ProxyRenderDelegate::_Populate()
             _proxyShapeData->UsdStage(),
             _proxyShapeData->ProxyShape()->getPrimPath(),
             excludePrimPaths);
+#if PXR_VERSION >= 2605
+        if (_isPopulated) {
+            _splatCustomDataListener
+                = std::make_unique<MAYAUSD_NS::GaussianSplatCustomDataListener>(
+                    _proxyShapeData->UsdStage(), *_producer, *_renderIndex, [this]() {
+                        _RequestRefresh();
+                    });
+        }
+#endif
     }
 
     return _isPopulated;
@@ -2429,6 +2446,11 @@ MColor ProxyRenderDelegate::GetSelectionHighlightColor(const TfToken& className)
     } else if (className == HdPrimTypeTokens->points) {
         colorCache = &_activePointsColorCache;
         queryName = "particle";
+#if PXR_VERSION >= 2605
+    } else if (className == HdPrimTypeTokens->particleField) {
+        colorCache = &_activePointsColorCache;
+        queryName = "particle";
+#endif
     } else {
         TF_WARN(
             "ProxyRenderDelegate::GetSelectionHighlightColor - unsupported class: '%s'",
