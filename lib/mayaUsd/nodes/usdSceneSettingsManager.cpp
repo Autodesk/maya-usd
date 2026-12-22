@@ -92,6 +92,10 @@ void UsdSceneSettingsManager::callPopulator(
     }
     auto it = registry().find(nodeName);
     if (it != registry().end() && it->second) {
+        // Populating writes node plugs (e.g. activeRenderDescriptionPath); the
+        // stage is materialized lazily, often from UI refreshes, so this must
+        // not mark the scene as having unsaved changes.
+        MayaUsd::utils::BlockSceneModificationContext blockModContext;
         it->second(stage, node);
     }
 }
@@ -139,7 +143,13 @@ MObject UsdSceneSettingsManager::findOrCreate(const std::string& nodeName)
 /* static */
 PXR_NS::UsdStageRefPtr UsdSceneSettingsManager::getStage(const std::string& nodeName)
 {
-    MObject obj = findOrCreate(nodeName);
+    // Mid New / Open (reachable from queued UI refreshes) the instances map still
+    // references the previous scene's deleted node, and the incoming node holding
+    // the canonical name is only adopted in onAfterNew / onAfterOpen, so a node
+    // created here would collide with that name.
+    const bool sceneChanging
+        = MFileIO::isOpeningFile() || MFileIO::isNewingFile() || MFileIO::isReadingFile();
+    MObject obj = sceneChanging ? find(nodeName) : findOrCreate(nodeName);
     if (obj.isNull()) {
         return nullptr;
     }

@@ -16,6 +16,7 @@
 #
 
 from maya import cmds
+from maya import OpenMaya
 from maya import standalone
 
 import mayaUsd.lib as mayaUsdLib
@@ -313,6 +314,51 @@ class testSceneRenderDescription(unittest.TestCase):
                 stage.GetPrimAtPath('/Render/SceneRenderSettings').IsValid(),
                 "Populator content should be present after open even when "
                 "the stage was never materialized before save")
+        finally:
+            cmds.file(new=True, force=True)
+            shutil.rmtree(tmpDir, ignore_errors=True)
+
+    def testMaterializingStageDoesNotModifyScene(self):
+        '''Lazily materializing the stage runs the populator, which writes node
+        plugs. That must not mark a fresh scene as modified, otherwise any UI
+        that queries the stage triggers a save prompt.'''
+        self.assertFalse(cmds.file(query=True, modified=True))
+        self.assertIsNotNone(UsdDefaultRenderDescription.getUsdStage())
+        self.assertFalse(cmds.file(query=True, modified=True),
+                         "Materializing the stage must not dirty the scene")
+
+    def testGetUsdStageDuringFileOpenDoesNotCreateNode(self):
+        '''Querying the stage mid-open (e.g. from a queued UI refresh) must not
+        create a settings node: the file's node already holds the canonical
+        name, so a second node would fail to take it.'''
+        tmpDir = tempfile.mkdtemp(prefix='testSceneRenderDescription_')
+        try:
+            tmpFile = os.path.join(tmpDir, 'getStageDuringOpen.ma')
+            cmds.file(rename=tmpFile)
+            cmds.file(save=True, type='mayaAscii')
+            cmds.file(new=True, force=True)
+
+            addedNodes = []
+            queried = []
+
+            def onNodeAdded(node, clientData):
+                addedNodes.append(OpenMaya.MFnDependencyNode(node).name())
+                # Query once: a node created by the query would re-enter here.
+                if OpenMaya.MFileIO.isReadingFile() and not queried:
+                    queried.append(True)
+                    UsdDefaultRenderDescription.getUsdStage()
+
+            callbackId = OpenMaya.MDGMessage.addNodeAddedCallback(
+                onNodeAdded, 'UsdDefaultSettings')
+            try:
+                cmds.file(tmpFile, open=True, force=True)
+            finally:
+                OpenMaya.MMessage.removeCallback(callbackId)
+
+            self.assertEqual(addedNodes, ['UsdDefaultRenderDescription'],
+                             "Only the file's settings node should be created")
+            self.assertEqual(UsdDefaultRenderDescription.find(),
+                             'UsdDefaultRenderDescription')
         finally:
             cmds.file(new=True, force=True)
             shutil.rmtree(tmpDir, ignore_errors=True)
