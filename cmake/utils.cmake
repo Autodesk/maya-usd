@@ -121,7 +121,10 @@ function(mayaUsd_gen_schema schemaPath codeGenPath)
     get_pxr_usd_python_module_location(pxr_usd_python_location)
     set(pxr_usd_python_location "${PXR_USD_LOCATION}/${pxr_usd_python_location}")
 
-    # Append existing pythonpath value, normalize path for the platform and use proper path separator for the platform.
+    # Normalize path for the platform.
+    file(TO_NATIVE_PATH "${pxr_usd_python_location}" pxr_usd_python_location)
+
+    # Append existing pythonpath value, and use proper path separator for the platform.
     if(DEFINED ENV{PYTHONPATH})
         if(IS_WINDOWS)
             set(pxr_usd_python_location "${pxr_usd_python_location};$ENV{PYTHONPATH}")
@@ -129,7 +132,6 @@ function(mayaUsd_gen_schema schemaPath codeGenPath)
             set(pxr_usd_python_location "${pxr_usd_python_location}:$ENV{PYTHONPATH}")
         endif()
     endif()
-    file(TO_NATIVE_PATH "${pxr_usd_python_location}" pxr_usd_python_location)
 
     # Adjust PATH
     # For windows, we need to add the bin and lib directories to the PATH so that the USD python
