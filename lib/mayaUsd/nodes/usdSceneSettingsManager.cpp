@@ -143,12 +143,10 @@ MObject UsdSceneSettingsManager::findOrCreate(const std::string& nodeName)
 /* static */
 PXR_NS::UsdStageRefPtr UsdSceneSettingsManager::getStage(const std::string& nodeName)
 {
-    // During File > New / Open the instances map still references the previous
-    // scene's deleted nodes, and the incoming file's node (already carrying the
-    // canonical name) is only adopted in onAfterNew / onAfterOpen. Creating a
-    // node here would collide with that name, so defer until the scene settles.
-    // Qt events (e.g. queued UI refreshes) are processed mid-open, so this is
-    // reachable from callers that are otherwise idle-time.
+    // Mid New / Open (reachable from queued UI refreshes) the instances map still
+    // references the previous scene's deleted node, and the incoming node holding
+    // the canonical name is only adopted in onAfterNew / onAfterOpen, so a node
+    // created here would collide with that name.
     const bool sceneChanging
         = MFileIO::isOpeningFile() || MFileIO::isNewingFile() || MFileIO::isReadingFile();
     MObject obj = sceneChanging ? find(nodeName) : findOrCreate(nodeName);

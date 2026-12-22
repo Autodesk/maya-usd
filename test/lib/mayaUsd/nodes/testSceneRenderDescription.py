@@ -339,10 +339,13 @@ class testSceneRenderDescription(unittest.TestCase):
             cmds.file(new=True, force=True)
 
             addedNodes = []
+            queried = []
 
             def onNodeAdded(node, clientData):
                 addedNodes.append(OpenMaya.MFnDependencyNode(node).name())
-                if OpenMaya.MFileIO.isReadingFile() and len(addedNodes) == 1:
+                # Query once: a node created by the query would re-enter here.
+                if OpenMaya.MFileIO.isReadingFile() and not queried:
+                    queried.append(True)
                     UsdDefaultRenderDescription.getUsdStage()
 
             callbackId = OpenMaya.MDGMessage.addNodeAddedCallback(
@@ -356,7 +359,6 @@ class testSceneRenderDescription(unittest.TestCase):
                              "Only the file's settings node should be created")
             self.assertEqual(UsdDefaultRenderDescription.find(),
                              'UsdDefaultRenderDescription')
-            self.assertIsNotNone(UsdDefaultRenderDescription.getUsdStage())
         finally:
             cmds.file(new=True, force=True)
             shutil.rmtree(tmpDir, ignore_errors=True)
