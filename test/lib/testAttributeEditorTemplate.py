@@ -34,6 +34,16 @@ import mayaUsd.ufe
 
 import ufe
 
+try:
+    from pxr import UsdVol
+except ImportError:
+    UsdVol = None
+
+SPLAT_SCHEMA_NAME = 'ParticleField3DGaussianSplat'
+DRAW_MODE_KEY = 'AdskMayaGSplats:drawMode'
+DENSITY_KEY = 'AdskMayaGSplats:density'
+RADIANCE_QUALITY_KEY = 'AdskMayaGSplats:radianceQuality'
+
 class AttributeEditorTemplateTestCase(unittest.TestCase):
 
     @classmethod
@@ -745,6 +755,339 @@ class AttributeEditorTemplateTestCase(unittest.TestCase):
         # check for the proxyPrim relationship property in the Extra attributes section
         proxyPrimControl = self.searchForMayaControl(frameLayout, cmds.text, 'Proxy Prim')
         self.assertIsNotNone(proxyPrimControl, 'Could not find Proxy Prim relationship property in Extra attributes section')
+
+    # Gaussian splat section
+
+    def _requireSplatSchema(self):
+        if UsdVol is None or not hasattr(UsdVol, SPLAT_SCHEMA_NAME):
+            self.skipTest('Test only available if USD has the %s schema.' % SPLAT_SCHEMA_NAME)
+
+    def _showPrimInAE(self, proxyShape, primPath, typeName):
+        '''Select the prim, show the AE, and return the start layout of the prim type.'''
+        cmds.select(proxyShape + ',' + primPath, r=True)
+        mel.eval('openAEWindow')
+        formLayout = self.attrEdFormLayoutName(typeName)
+        self.assertTrue(cmds.formLayout(formLayout, exists=True))
+        return cmds.formLayout(formLayout, query=True, fullPathName=True)
+
+    def _findSplatSection(self, startLayout):
+        '''Return the Gaussian splat section frame layout, or None.'''
+        sectionName = getMayaUsdLibString('kLabelGaussianSplat')
+        return self.searchForMayaControl(startLayout, cmds.frameLayout, sectionName)
+
+    def testGaussianSplatSectionShownForSplatPrim(self):
+        '''The Gaussian splat section is shown for a splat prim.'''
+        self._requireSplatSchema()
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        stage.DefinePrim('/Splat', SPLAT_SCHEMA_NAME)
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        self.assertIsNotNone(self._findSplatSection(startLayout))
+
+    def testGaussianSplatSectionNotShownForMesh(self):
+        '''The Gaussian splat section is not shown for a prim that is not a splat.'''
+        self._requireSplatSchema()
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        stage.DefinePrim('/Mesh', 'Mesh')
+        startLayout = self._showPrimInAE(proxyShape, '/Mesh', 'Mesh')
+        self.assertIsNone(self._findSplatSection(startLayout))
+
+    def testSetCustomDataParameterWritesToSessionLayerAndUndoes(self):
+        '''A customData row is written to the session layer only, and one undo removes it.'''
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import ParameterRow, STORAGE_CUSTOM_DATA
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import setCustomDataParameter
+
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        prim = stage.DefinePrim('/Prim', 'Xform')
+        row = ParameterRow(
+            name='Test:value', usdType='string', widget=None, choices=(), range=None, default='a',
+            storage=STORAGE_CUSTOM_DATA, labelKey='', annKey='')
+        self.assertIsNone(prim.GetCustomDataByKey(row.name))
+
+        setCustomDataParameter(prim, row, 'b')
+
+        self.assertEqual('b', prim.GetCustomDataByKey(row.name))
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Prim')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('b', sessionSpec.customData['Test']['value'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Prim')
+        self.assertNotIn('Test', rootSpec.customData)
+
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(row.name))
+
+    def _findSplatSectionControl(self, startLayout):
+        '''Return the Draw mode drop-down in the Gaussian splat section, or None.'''
+        sectionName = getMayaUsdLibString('kLabelGaussianSplat')
+        # The section is open by default, so the AE is not rebuilt here.
+        frameLayout = self.searchForMayaControl(startLayout, cmds.frameLayout, sectionName)
+        if not frameLayout:
+            return None
+        return self.searchForMayaControl(
+            frameLayout, cmds.optionMenuGrp, getMayaUsdLibString('kLabelSplatDrawMode'))
+
+    def _createSplatInAE(self):
+        '''Create a stage with a splat prim shown in the AE. Return the proxy, the stage, the prim and its draw mode drop-down.'''
+        cmds.file(new=True, force=True)
+        proxyShape, stage = mayaUtils.createProxyAndStage()
+        prim = stage.DefinePrim('/Splat', SPLAT_SCHEMA_NAME)
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        dropDown = self._findSplatSectionControl(startLayout)
+        # Let the AE delete the controls of its previous build, so their listeners are gone.
+        cmds.flushIdleQueue()
+        return proxyShape, stage, prim, dropDown
+
+    def _findParametersControl(self, prim):
+        '''Return the live parameters control that was created for the prim by the AE.'''
+        import gc
+        from ufe_ae.usd.nodes.usdschemabase.parametersCustomControl import ParametersCustomControl
+        found = [o for o in gc.get_objects()
+                 if isinstance(o, ParametersCustomControl) and o.prim == prim
+                 and any(cmds.optionMenuGrp(w, exists=True) for w in o._widgets.values())]
+        self.assertTrue(found, 'Could not find the parameters control of the prim')
+        return found[-1]
+
+    def _shownDrawMode(self, dropDown):
+        return cmds.optionMenuGrp(dropDown, query=True, value=True)
+
+    def _label(self, choiceValue):
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DRAW_MODE
+        for value, labelKey in GAUSSIAN_SPLAT_DRAW_MODE.choices:
+            if value == choiceValue:
+                return getMayaUsdLibString(labelKey)
+
+    def test_TP_01_draw_mode_control_shown_for_splat_prim(self):
+        '''The draw mode drop-down is shown for a splat prim, with the default selected.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown, 'Could not find the Draw mode control of the splat prim')
+        self.assertEqual(self._label('followViewport'), self._shownDrawMode(dropDown))
+
+        # Follow viewport is the first item of the menu.
+        items = cmds.optionMenuGrp(dropDown, query=True, itemListLong=True)
+        labels = [cmds.menuItem(item, query=True, label=True) for item in items]
+        self.assertEqual(
+            ['Follow viewport', 'Gaussians', 'Points', 'Gaussians and points', 'Bounding box'],
+            labels)
+
+    def test_TP_03_pick_is_written_to_session_layer(self):
+        '''A pick is saved in the session layer only, and a second pick updates the value.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        control = self._findParametersControl(prim)
+        control.onParameterChanged(DRAW_MODE_KEY, 'points')
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('points', sessionSpec.customData['AdskMayaGSplats']['drawMode'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Splat')
+        self.assertNotIn('AdskMayaGSplats', rootSpec.customData)
+        self.assertEqual(self._label('points'), self._shownDrawMode(dropDown))
+
+        control.onParameterChanged(DRAW_MODE_KEY, 'boundingBox')
+        self.assertEqual('boundingBox', stage.GetSessionLayer().GetPrimAtPath('/Splat').customData['AdskMayaGSplats']['drawMode'])
+        self.assertNotIn('AdskMayaGSplats', stage.GetRootLayer().GetPrimAtPath('/Splat').customData)
+        self.assertEqual(self._label('boundingBox'), self._shownDrawMode(dropDown))
+
+    def test_TP_04_undo_restores_drop_down_and_custom_data(self):
+        '''Undo of the first pick restores the drop-down and the customData.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+
+        self._findParametersControl(prim).onParameterChanged(DRAW_MODE_KEY, 'points')
+        self.assertEqual('points', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        self.assertEqual(self._label('followViewport'), self._shownDrawMode(dropDown))
+
+    def test_TP_36_redo_shows_mode_again(self):
+        '''Redo of the first pick shows the mode again in the drop-down and the customData.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+
+        self._findParametersControl(prim).onParameterChanged(DRAW_MODE_KEY, 'splatsAndPoints')
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        cmds.redo()
+        self.assertEqual('splatsAndPoints', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        self.assertEqual(self._label('splatsAndPoints'), self._shownDrawMode(dropDown))
+
+    def testDrawModeMenuPickWritesTheSelectedChoice(self):
+        '''A menu pick writes the choice of the selected item; picking the shown one writes nothing.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        control = self._findParametersControl(prim)
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DRAW_MODE
+
+        # Points is the third item of the menu.
+        cmds.optionMenuGrp(dropDown, edit=True, select=3)
+        control._onMenuChanged(GAUSSIAN_SPLAT_DRAW_MODE)
+        self.assertEqual('points', prim.GetCustomDataByKey(DRAW_MODE_KEY))
+
+        # Picking the default again on a prim with no opinion writes no session-layer opinion.
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DRAW_MODE_KEY))
+        cmds.optionMenuGrp(dropDown, edit=True, select=1)
+        control._onMenuChanged(GAUSSIAN_SPLAT_DRAW_MODE)
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertTrue(sessionSpec is None or 'AdskMayaGSplats' not in sessionSpec.customData)
+
+    def _densitySlider(self, prim):
+        '''Return the density slider of the live parameters control of the prim, and its row.'''
+        from ufe_ae.usd.nodes.usdschemabase.parameterTable import GAUSSIAN_SPLAT_DENSITY
+        control = self._findParametersControl(prim)
+        return control, control._widgets[GAUSSIAN_SPLAT_DENSITY.name], GAUSSIAN_SPLAT_DENSITY
+
+    def testDensitySliderShownWithDefaultAndRange(self):
+        '''The density slider is shown in the splat section with the default 100 and a 0 to 100 range.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNotNone(dropDown)
+        control, slider, row = self._densitySlider(prim)
+
+        self.assertTrue(cmds.floatSliderGrp(slider, exists=True))
+        self.assertEqual(getMayaUsdLibString('kLabelSplatDensity'), cmds.floatSliderGrp(slider, query=True, label=True))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+        self.assertAlmostEqual(0.0, cmds.floatSliderGrp(slider, query=True, minValue=True))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, maxValue=True))
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+
+    def testDensitySliderValueIsWrittenToSessionLayer(self):
+        '''A value set on the slider is written, in 0 to 100, to the session layer only.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        cmds.floatSliderGrp(slider, edit=True, value=25.0)
+        control._onChanged(row, 25.0)
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertAlmostEqual(25.0, sessionSpec.customData['AdskMayaGSplats']['density'])
+        self.assertNotIn('AdskMayaGSplats', stage.GetRootLayer().GetPrimAtPath('/Splat').customData)
+        self.assertAlmostEqual(25.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # A value out of the range is clamped.
+        control._onChanged(row, 250.0)
+        self.assertAlmostEqual(100.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+        cmds.undo()
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+    def testDensitySliderDragIsOneUndoStep(self):
+        '''Several preview values then a final one leave exactly one undo step.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        # Start from an authored value, so that the undo has something to go back to.
+        control._onChanged(row, 80.0)
+        self.assertAlmostEqual(80.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+        for value in (70.0, 50.0, 30.0):
+            control._onDrag(row, value)
+            self.assertAlmostEqual(value, prim.GetCustomDataByKey(DENSITY_KEY))
+        control._onChanged(row, 20.0)
+        self.assertAlmostEqual(20.0, prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(20.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # One undo returns to the value from before the drag, not to a preview.
+        cmds.undo()
+        self.assertAlmostEqual(80.0, prim.GetCustomDataByKey(DENSITY_KEY))
+        self.assertAlmostEqual(80.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        # The next undo is the first edit: the drag added nothing else.
+        cmds.undo()
+        self.assertIsNone(prim.GetCustomDataByKey(DENSITY_KEY))
+
+        cmds.redo()
+        cmds.redo()
+        self.assertAlmostEqual(20.0, prim.GetCustomDataByKey(DENSITY_KEY))
+
+    def testDensitySliderReadValueValidatesTheCustomData(self):
+        '''A value that is not a number shows the default, and one out of range is clamped.'''
+        from pxr import Usd
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.SetCustomDataByKey(DENSITY_KEY, 'half')
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, float('nan'))
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, -5.0)
+            self.assertAlmostEqual(0.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, 400)
+            self.assertAlmostEqual(100.0, control.readValue(row))
+            prim.SetCustomDataByKey(DENSITY_KEY, 40)
+            self.assertAlmostEqual(40.0, control.readValue(row))
+
+    def testDensitySliderFollowsOutsideChanges(self):
+        '''A script edit of the density, then clearing it, updates the slider.'''
+        from pxr import Usd
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        control, slider, row = self._densitySlider(prim)
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.SetCustomDataByKey(DENSITY_KEY, 75.0)
+        self.assertAlmostEqual(75.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            prim.ClearCustomDataByKey(DENSITY_KEY)
+        self.assertAlmostEqual(100.0, cmds.floatSliderGrp(slider, query=True, value=True))
+
+    def _findRadianceQualityControl(self, startLayout):
+        '''Return the Radiance quality drop-down in the Gaussian splat section, or None.'''
+        frameLayout = self.searchForMayaControl(
+            startLayout, cmds.frameLayout, getMayaUsdLibString('kLabelGaussianSplat'))
+        if not frameLayout:
+            return None
+        return self.searchForMayaControl(
+            frameLayout, cmds.optionMenuGrp, getMayaUsdLibString('kLabelSplatRadianceQuality'))
+
+    def testRadianceQualityControlShownForSplatPrimOnly(self):
+        '''The Radiance quality drop-down shows Full by default on a splat prim, and is absent on a mesh.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        startLayout = self._showPrimInAE(proxyShape, '/Splat', SPLAT_SCHEMA_NAME)
+        quality = self._findRadianceQualityControl(startLayout)
+        self.assertIsNotNone(quality, 'Could not find the Radiance quality control of the splat prim')
+        self.assertEqual('Full', cmds.optionMenuGrp(quality, query=True, value=True))
+        items = cmds.optionMenuGrp(quality, query=True, itemListLong=True)
+        self.assertEqual(
+            ['Diffuse only', 'Low', 'Medium', 'Full'],
+            [cmds.menuItem(i, query=True, label=True) for i in items])
+
+        stage.DefinePrim('/Mesh', 'Mesh')
+        meshLayout = self._showPrimInAE(proxyShape, '/Mesh', 'Mesh')
+        self.assertIsNone(self._findRadianceQualityControl(meshLayout))
+
+    def testRadianceQualityPickIsWrittenToSessionLayer(self):
+        '''A Radiance quality pick is saved in the session layer customData only.'''
+        self._requireSplatSchema()
+        proxyShape, stage, prim, dropDown = self._createSplatInAE()
+        self.assertIsNone(prim.GetCustomDataByKey(RADIANCE_QUALITY_KEY))
+
+        self._findParametersControl(prim).onParameterChanged(RADIANCE_QUALITY_KEY, 'low')
+
+        sessionSpec = stage.GetSessionLayer().GetPrimAtPath('/Splat')
+        self.assertIsNotNone(sessionSpec)
+        self.assertEqual('low', sessionSpec.customData['AdskMayaGSplats']['radianceQuality'])
+        rootSpec = stage.GetRootLayer().GetPrimAtPath('/Splat')
+        self.assertNotIn('AdskMayaGSplats', rootSpec.customData)
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

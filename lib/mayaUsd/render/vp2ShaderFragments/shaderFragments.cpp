@@ -121,7 +121,6 @@ TF_DEFINE_PRIVATE_TOKENS(
     _gaussianSplatTokens,
 
     (SplatFallbackCPVShader)
-    (SplatFallbackShader)
     (GaussianSplatGeometry)
     (SplatPixel)
 );
@@ -198,7 +197,7 @@ static const TfTokenVector _GaussianSplatLanguageSpecificFragmentNames
     = { _gaussianSplatTokens->GaussianSplatGeometry, _gaussianSplatTokens->SplatPixel };
 
 static const TfTokenVector _GaussianSplatFragmentGraphNames
-    = { _gaussianSplatTokens->SplatFallbackCPVShader, _gaussianSplatTokens->SplatFallbackShader };
+    = { _gaussianSplatTokens->SplatFallbackCPVShader };
 
 namespace {
 //! Get the file path of the shader fragment.
@@ -302,8 +301,8 @@ void _RegisterGaussianSplatFragments(
             continue;
         }
 
-        const std::string fragGraphXmlPath
-            = _GetResourcePath(TfStringPrintf("%s.xml", fragGraphName.asChar()));
+        const std::string fragGraphXmlPath = _GetResourcePath(
+            TfStringPrintf("%s_%s.xml", fragGraphName.asChar(), language.c_str()));
         const MString addedName
             = fragmentManager.addFragmentGraphFromFile(fragGraphXmlPath.c_str());
         if (addedName != fragGraphName) {

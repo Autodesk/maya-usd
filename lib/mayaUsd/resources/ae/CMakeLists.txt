@@ -32,6 +32,8 @@ foreach(_SUBDIR ${MAYAUSD_AE_TEMPLATES})
         ${_SUBDIR}/imageCustomControl.py
         ${_SUBDIR}/materialCustomControl.py
         ${_SUBDIR}/metadataCustomControl.py
+        ${_SUBDIR}/parameterTable.py
+        ${_SUBDIR}/parametersCustomControl.py
         ${_SUBDIR}/relationshipCustomControl.py
         ${_SUBDIR}/observers.py
         ${_SUBDIR}/dragAndDropTextField.py
