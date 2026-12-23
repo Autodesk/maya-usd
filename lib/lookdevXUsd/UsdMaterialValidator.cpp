@@ -188,6 +188,7 @@ enum class ErrId
     kMxIndexBased,
     kMxOldDef,
     kBadMatParent,
+    kDeprecatedConverter,
 
     // Connection level errors:
     kTypeMismatch,
@@ -225,6 +226,7 @@ const ErrorTable& errorTable()
         {ErrId::kMxIndexBased, "N008: Index based node '@' is not supported in a name based renderer."},
         {ErrId::kMxOldDef, "N009: Consider using the more recent '@' node definition."},
         {ErrId::kBadMatParent, "N010: Material cannot be child of connectable node '@'."},
+        {ErrId::kDeprecatedConverter, "N011: Converter node '@' is deprecated."},
 
         // Connection level errors:
         {ErrId::kTypeMismatch, "C001: Type mismatch between a '@' source and a '@' destination."},
@@ -659,6 +661,15 @@ bool UsdMaterialValidator::validateShader(const UsdShadeShader& shader)
     {
         m_log->addEntry({m_currentSeverity, errorStr(ErrId::kNoIdentifier), {1, toUfe(shader.GetPrim())}});
         return false;
+    }
+    // Legacy LookdevX converter nodes still work but should be upgraded to native MaterialX nodes. Checked before the
+    // registry lookup as these definitions may not be registered. Always a warning: deprecated is not invalid.
+    // LookdevX relies on the N011 code to offer the upgrade.
+    if (shaderId.GetString().rfind("ND_adsk_converter_", 0) == 0)
+    {
+        m_log->addEntry({LookdevXUfe::Log::Severity::kWarning,
+                         errorStr(ErrId::kDeprecatedConverter, shaderId.GetString()),
+                         {1, toUfe(shader.GetPrim())}});
     }
     SdrShaderNodeConstPtr shaderNode = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(shaderId);
     if (!shaderNode)
