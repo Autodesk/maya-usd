@@ -10,6 +10,7 @@ set(TEST_SCRIPT_FILES
     testImportWithNamespace.py
     testPythonWrapperConstruction.py
     testJobContextRegistry.py
+    testMeshConverter.py
     testDisplayLayerSaveRestore.py
     testSaveMutedAnonLayer.py
     testSaveLockedAnonLayer.py

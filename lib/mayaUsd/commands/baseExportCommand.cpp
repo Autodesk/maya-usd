@@ -158,6 +158,8 @@ MSyntax MayaUSDExportCommand::createSyntax()
         UsdMayaJobExportArgsTokens->exportComponentTags.GetText(),
         MSyntax::kBoolean);
     syntax.addFlag(
+        kRestPoseFlag, UsdMayaJobExportArgsTokens->restPose.GetText(), MSyntax::kBoolean);
+    syntax.addFlag(
         kExportStagesAsRefsFlag,
         UsdMayaJobExportArgsTokens->exportStagesAsRefs.GetText(),
         MSyntax::kBoolean);

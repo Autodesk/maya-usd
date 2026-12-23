@@ -94,6 +94,7 @@ TF_DECLARE_PUBLIC_TOKENS(
     (exportVisibility) \
     (jobContext) \
     (exportComponentTags) \
+    (restPose) \
     (exportStagesAsRefs) \
     (exportStageEdits) \
     (file) \
@@ -270,6 +271,7 @@ struct UsdMayaJobExportArgs
     const bool        exportBlendShapes;
     const bool        exportVisibility;
     const bool        exportComponentTags;
+    const bool        restPose;
     const bool        exportStagesAsRefs;
     const bool        exportStageEdits;
     const std::string file;
