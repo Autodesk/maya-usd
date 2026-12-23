@@ -108,6 +108,8 @@ UsdSceneItem::Ptr UsdUndoDuplicateCommand::duplicatedItem() const
 
 void UsdUndoDuplicateCommand::execute()
 {
+    InAddOrDeleteOperation ad;
+
     UsdUndoBlock undoBlock(&_undoableItem);
 
     UsdPrim prim = ufePathToPrim(_ufeSrcPath, _srcStage);
@@ -191,12 +193,25 @@ void UsdUndoDuplicateCommand::execute()
     // Now that the destination is complete, tell UFE about it, once. When there is no
     // destination path, this is a temporary stage that UFE does not know about.
     notifGuard.reset();
-    if (!_ufeDstPath.getSegments().empty())
-        sendObjectAddNotification(duplicatedItem());
+    if (!_ufeDstPath.getSegments().empty()) {
+        const auto dstItem = duplicatedItem();
+        sendObjectAddNotification(dstItem);
+        duplicateExtras(_ufeSrcPath, dstItem->path());
+    }
 }
 
-void UsdUndoDuplicateCommand::undo() { _undoableItem.undo(); }
+void UsdUndoDuplicateCommand::undo()
+{
+    InAddOrDeleteOperation ad;
 
-void UsdUndoDuplicateCommand::redo() { _undoableItem.redo(); }
+    _undoableItem.undo();
+}
+
+void UsdUndoDuplicateCommand::redo()
+{
+    InAddOrDeleteOperation ad;
+
+    _undoableItem.redo();
+}
 
 } // namespace USDUFE_NS_DEF
