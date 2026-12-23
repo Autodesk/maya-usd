@@ -16,7 +16,12 @@
 #ifndef HD_VP2_USD_IMAGING_DELEGATE_PRODUCER
 #define HD_VP2_USD_IMAGING_DELEGATE_PRODUCER
 
+#include "renderPassSupport.h"
 #include "usdProducer.h"
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+#include "sceneIndex/renderPassSceneIndex.h"
+#endif
 
 #include <pxr/pxr.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
@@ -35,7 +40,7 @@ class HdVP2UsdImagingDelegateProducer final : public HdVP2UsdProducer
 {
 public:
     HdVP2UsdImagingDelegateProducer() = default;
-    ~HdVP2UsdImagingDelegateProducer() override = default;
+    ~HdVP2UsdImagingDelegateProducer() override;
 
     void Initialize(
         HdRenderIndex* renderIndex,
@@ -45,6 +50,10 @@ public:
         const UsdStageRefPtr& stage,
         const SdfPath&        rootPath,
         const SdfPathVector&  excludedPaths) override;
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    void SetRenderPassCollections(const HdVP2RenderPassCollections& collections) override;
+#endif
 
     void ApplyPendingUpdates() override;
     bool FlushDeferredUpdates() override;
@@ -85,8 +94,35 @@ public:
     UsdImagingDelegate* GetUsdImagingDelegate() const override;
 
 private:
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    //! Puts _renderPassFilter between the prims the scene delegates of the
+    //! render index emulate and the rest of the render index.
+    void _InsertRenderPassFilter();
+#endif
+
     HdRenderIndex*                      _renderIndex { nullptr };
+    SdfPath                             _producerId;
     std::unique_ptr<UsdImagingDelegate> _delegate;
+
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    //! Filters the emulated prims by the collections of a render pass. Null if
+    //! it could not be inserted, in which case nothing is filtered.
+    HdVP2RenderPassSceneIndexRefPtr _renderPassFilter;
+#endif
+
+    //! The instance indices an rprim is drawn with, and the ones the scene
+    //! delegate gives for it. They differ when the render pass filter masks
+    //! instances, and VP2 numbers the instances it draws, whereas the scene
+    //! delegate numbers the ones it gives. False when they are the same.
+    //!
+    //! Nothing used to remove instances between the scene delegate and VP2, so
+    //! the two numberings were one: even the excluded prims are left out by
+    //! the scene delegate itself, which numbers what is left. The filter is
+    //! the first thing to mask instances after the scene delegate numbered
+    //! them. GetScenePrimPath(s) and PopulateSelection, where a number goes
+    //! from one side to the other, translate it.
+    bool
+    _GetMaskedInstanceIndices(const SdfPath& rprimId, VtIntArray* drawn, VtIntArray* given) const;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

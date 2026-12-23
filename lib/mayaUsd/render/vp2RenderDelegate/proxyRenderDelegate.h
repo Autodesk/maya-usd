@@ -16,6 +16,8 @@
 #ifndef PROXY_RENDER_DELEGATE
 #define PROXY_RENDER_DELEGATE
 
+#include "renderPassSupport.h"
+
 #include <mayaUsd/base/api.h>
 #include <mayaUsd/utils/util.h>
 
@@ -62,6 +64,9 @@ class HdRenderDelegate;
 class HdRenderIndex;
 class HdRprimCollection;
 class HdSceneDelegate;
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+class HdVP2RenderPassResolver;
+#endif
 class HdVP2UsdProducer;
 class UsdImagingDelegate;
 class MayaUsdProxyShapeBase;
@@ -324,6 +329,9 @@ private:
     void _InitRenderDelegate();
     bool _Populate();
     void _UpdateSceneDelegate();
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    void _UpdateRenderPass();
+#endif
     void _Execute(const MHWRender::MFrameContext& frameContext);
     void _PopulateCleanup();
 
@@ -410,9 +418,19 @@ private:
                          //!< really need it, but there doesn't seem to be a way to get
                          //!< synchronization running without it)
     std::unique_ptr<HdVP2UsdProducer> _producer; //!< Source of the USD scene data
-    const MHWRender::MFrameContext*   _currentFrameContext = nullptr;
-    std::map<TfToken, uint64_t>       _combinedDisplayStyles;
-    bool                              _needTexturedMaterials = false;
+
+    //! Reads the collections of the render pass the viewport previews, which is
+    //! the one bound to the active render layer of the stage of this proxy
+    //! shape. Lives as long as the producer it feeds.
+#ifdef MAYAUSD_VP2_RENDER_PASS_FILTER
+    std::unique_ptr<HdVP2RenderPassResolver> _renderPassResolver;
+    //! Version of the active render pass function the resolver was last given the answer of.
+    size_t _activeRenderPassVersion { 0 };
+#endif
+
+    const MHWRender::MFrameContext* _currentFrameContext = nullptr;
+    std::map<TfToken, uint64_t>     _combinedDisplayStyles;
+    bool                            _needTexturedMaterials = false;
 
     // maps from a path in USD prototype to the corresponding rprim paths
     std::multimap<InstancePrototypePath, SdfPath> _instancingMap;

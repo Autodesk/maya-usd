@@ -14,6 +14,7 @@ target_sources(${PROJECT_NAME}
         mesh.cpp
         meshViewportCompute.cpp
         points.cpp
+        activeRenderPass.cpp
         proxyRenderDelegate.cpp
         colorManagementPreferences.cpp
         renderDelegate.cpp
@@ -35,6 +36,15 @@ if(PXR_VERSION GREATER_EQUAL 2605)
     )
 endif()
 
+# Filtering by the active render pass needs USD 24.08 (see renderPassSupport.h).
+if(USD_VERSION VERSION_GREATER_EQUAL "0.24.08")
+    target_sources(${PROJECT_NAME}
+        PRIVATE
+            renderPassResolver.cpp
+            sceneIndex/renderPassSceneIndex.cpp
+    )
+endif()
+
 if(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
     target_sources(${PROJECT_NAME}
         PRIVATE
@@ -48,7 +58,9 @@ if(CMAKE_WANT_MAYAUSD_VP2_USE_SCENE_INDEX)
 endif()
 
 set(HEADERS
+    activeRenderPass.h
     proxyRenderDelegate.h
+    renderPassSupport.h
     colorManagementPreferences.h
 )
 
